@@ -23,6 +23,7 @@ set(CHIAKI_UNIT_SOURCES
 				test_log.c
 				test_log.h
 				bitstream.c
+				discovery.c
 				regist.c
 				packetstats.c
 				launchspec.c)
