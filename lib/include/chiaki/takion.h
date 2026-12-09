@@ -154,6 +154,11 @@ typedef struct chiaki_takion_t
 	ChiakiGKCrypt *gkcrypt_remote; // if NULL (default), remote gmacs are IGNORED (!) and everything is expected to be unencrypted
 
 	ChiakiReorderQueue data_queue;
+	/**
+	 * Since when (monotonic ms) data_queue has been stuck: the next DATA packet
+	 * in order is missing while later ones are held or did not fit. 0 if not stuck.
+	 */
+	uint64_t data_queue_stuck_since_ms;
 	ChiakiTakionVideoQueue video_queue; // only used by the Takion thread
 	ChiakiTakionSendBuffer send_buffer;
 	/**
