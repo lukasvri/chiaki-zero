@@ -24,6 +24,7 @@ set(CHIAKI_UNIT_SOURCES
 				test_log.h
 				bitstream.c
 				holepunch.c
+				streamconnection.c
 				regist.c
 				packetstats.c
 				launchspec.c)
