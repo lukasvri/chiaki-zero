@@ -222,6 +222,37 @@ static MunitResult test_reorder_queue_drop(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+static MunitResult test_reorder_queue_16_wraparound(const MunitParameter params[], void *test_user)
+{
+	(void)params;
+	(void)test_user;
+
+	ChiakiReorderQueue queue;
+	ChiakiErrorCode err = chiaki_reorder_queue_init_16(&queue, 4, 0xfffe);
+	munit_assert_int(err, ==, CHIAKI_ERR_SUCCESS);
+
+	// Push across the 16-bit 0xffff -> 0x0000 boundary out of order
+	chiaki_reorder_queue_push(&queue, 0x0001, (void *)4);
+	chiaki_reorder_queue_push(&queue, 0x0000, (void *)3);
+	chiaki_reorder_queue_push(&queue, 0xffff, (void *)2);
+	chiaki_reorder_queue_push(&queue, 0xfffe, (void *)1);
+
+	const uint64_t expected_seq[] = { 0xfffe, 0xffff, 0x0000, 0x0001 };
+	for(size_t i = 0; i < 4; i++)
+	{
+		uint64_t seq_num = 0;
+		void *user = NULL;
+		munit_assert_true(chiaki_reorder_queue_pull(&queue, &seq_num, &user));
+		munit_assert_uint64(seq_num, ==, expected_seq[i]);
+		munit_assert_uint64((uint64_t)(size_t)user, ==, i + 1);
+	}
+	munit_assert_uint64(chiaki_reorder_queue_count(&queue), ==, 0);
+	munit_assert_uint64(queue.begin, ==, 0x0002);
+
+	chiaki_reorder_queue_fini(&queue);
+	return MUNIT_OK;
+}
+
 
 MunitTest tests_reorder_queue[] = {
 	{
@@ -235,6 +266,14 @@ MunitTest tests_reorder_queue[] = {
 	{
 		"/reorder_queue_drop",
 		test_reorder_queue_drop,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/reorder_queue_16_wraparound",
+		test_reorder_queue_16_wraparound,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,

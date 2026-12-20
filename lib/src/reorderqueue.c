@@ -9,8 +9,8 @@
 #define ge(a, b) ((a) == (b) || gt((a), (b)))
 #define le(a, b) ((a) == (b) || lt((a), (b)))
 #define add(a, b) (queue->seq_num_add((a), (b)))
-#define QUEUE_SIZE (1 << queue->size_exp)
-#define IDX_MASK ((1 << queue->size_exp) - 1)
+#define QUEUE_SIZE (((size_t)1) << queue->size_exp)
+#define IDX_MASK (QUEUE_SIZE - 1)
 #define idx(seq_num) ((seq_num) & IDX_MASK)
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_reorder_queue_init(ChiakiReorderQueue *queue, size_t size_exp,
@@ -25,7 +25,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_reorder_queue_init(ChiakiReorderQueue *queu
 	queue->drop_strategy = CHIAKI_REORDER_QUEUE_DROP_STRATEGY_END;
 	queue->drop_cb = NULL;
 	queue->drop_cb_user = NULL;
-	queue->queue = calloc(1 << size_exp, sizeof(ChiakiReorderQueueEntry));
+	queue->queue = calloc(((size_t)1) << size_exp, sizeof(ChiakiReorderQueueEntry));
 	if(!queue->queue)
 		return CHIAKI_ERR_MEMORY;
 	return CHIAKI_ERR_SUCCESS;
@@ -34,7 +34,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_reorder_queue_init(ChiakiReorderQueue *queu
 #define REORDER_QUEUE_INIT(bits) \
 static bool seq_num_##bits##_gt(uint64_t a, uint64_t b) { return chiaki_seq_num_##bits##_gt((ChiakiSeqNum##bits)a, (ChiakiSeqNum##bits)b); } \
 static bool seq_num_##bits##_lt(uint64_t a, uint64_t b) { return chiaki_seq_num_##bits##_lt((ChiakiSeqNum##bits)a, (ChiakiSeqNum##bits)b); } \
-static uint64_t seq_num_##bits##_add(uint64_t a, uint64_t b) { return (uint64_t)((ChiakiSeqNum##bits)a + (ChiakiSeqNum##bits)b); } \
+static uint64_t seq_num_##bits##_add(uint64_t a, uint64_t b) { return (uint64_t)(ChiakiSeqNum##bits)(a + b); } \
 \
 CHIAKI_EXPORT ChiakiErrorCode chiaki_reorder_queue_init_##bits(ChiakiReorderQueue *queue, size_t size_exp, ChiakiSeqNum##bits seq_num_start) \
 { \
@@ -167,8 +167,10 @@ CHIAKI_EXPORT bool chiaki_reorder_queue_peek(ChiakiReorderQueue *queue, uint64_t
 	if(!entry->set)
 		return false;
 
-	*seq_num = seq_num_val;
-	*user = entry->user;
+	if(seq_num)
+		*seq_num = seq_num_val;
+	if(user)
+		*user = entry->user;
 	return true;
 }
 
