@@ -3185,6 +3185,8 @@ static QString NormalizeSharpenMode(const QString &mode)
 	const QString m = mode.trimmed().toLower();
 	if(m == QLatin1String("rcas"))
 		return QStringLiteral("rcas");
+	if(m == QLatin1String("ssim") || m == QLatin1String("ssimsr"))
+		return QStringLiteral("ssim");
 	return QStringLiteral("clarity");
 }
 

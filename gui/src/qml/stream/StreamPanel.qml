@@ -1181,16 +1181,19 @@ FocusScope {
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
                                 help: Chiaki.settings.sharpenMode === "clarity"
                                     ? qsTr("Clarity1440: better 1080p to 1440p texture detail")
-                                    : qsTr("RCAS: classic edge sharpening")
+                                    : (Chiaki.settings.sharpenMode === "ssim"
+                                        ? qsTr("SSimSR: 2-pass structural detail recovery")
+                                        : qsTr("RCAS: classic edge sharpening"))
                                 overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
                                 value: Chiaki.settings.sharpenMode
                                 defaultValue: "clarity"
                                 onResetRequested: Chiaki.settings.sharpenMode = "clarity"
                                 SegmentedControl {
+                                    readonly property var modes: ["clarity", "ssim", "rcas"]
                                     width: parent.width
-                                    model: ["Clarity1440", "RCAS"]
-                                    currentIndex: Chiaki.settings.sharpenMode === "rcas" ? 1 : 0
-                                    onActivated: (i) => Chiaki.settings.sharpenMode = (i === 1 ? "rcas" : "clarity")
+                                    model: ["Clarity1440", "SSimSR", "RCAS"]
+                                    currentIndex: Math.max(0, modes.indexOf(Chiaki.settings.sharpenMode))
+                                    onActivated: (i) => Chiaki.settings.sharpenMode = modes[i]
                                 }
                             }
 

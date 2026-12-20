@@ -2576,6 +2576,33 @@ static const struct pl_hook *load_rcas_hook_with_sharpness(pl_gpu gpu, const QSt
     return hook;
 }
 
+static int sharpenModeToIdx(const QString &mode)
+{
+    if (mode == QLatin1String("ssim"))
+        return 1;
+    if (mode == QLatin1String("rcas"))
+        return 2;
+    return 0;
+}
+
+static QString sharpenModeShaderPath(int idx)
+{
+    if (idx == 1)
+        return QStringLiteral(":/shaders/SSimSR.glsl");
+    if (idx == 2)
+        return QStringLiteral(":/shaders/RCAS.glsl");
+    return QStringLiteral(":/shaders/Clarity1440.glsl");
+}
+
+static QString sharpenModeLabel(int idx)
+{
+    if (idx == 1)
+        return QStringLiteral("SSimSR");
+    if (idx == 2)
+        return QStringLiteral("RCAS");
+    return QStringLiteral("Clarity1440");
+}
+
 // Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the Balanced
 // sharpness slider's substituted RCAS.glsl text parses at its end points and the middle. CPU-only parse:
 // RCAS has no //!TEXTURE or //!BUFFER, so no GPU objects are created and nothing is compiled.
@@ -3186,13 +3213,13 @@ void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
     const bool deband = settings->GetEffectiveBalancedDeband();
     const bool old_deband = balanced_deband.exchange(deband, std::memory_order_acq_rel);
     const int old_pct = balanced_sharpness_pct.exchange(pct, std::memory_order_acq_rel);
-    const bool clarity = settings->GetEffectiveSharpenMode() == QLatin1String("clarity");
-    const bool old_clarity = use_clarity_sharpen.exchange(clarity, std::memory_order_acq_rel);
+    const int smode = sharpenModeToIdx(settings->GetEffectiveSharpenMode());
+    const int old_smode = sharpen_mode_idx.exchange(smode, std::memory_order_acq_rel);
     if (old_cfg != cfg || old_chroma != chroma)
         qCInfo(chiakiGui) << "Balanced preset upscaler:" << cfg->name
                           << (f || up_name.isEmpty() ? "" : "(unknown upscaler name, using spline16)")
                           << "chroma:" << (chroma ? "lanczos (separate passes)" : "bilinear");
-    if (log_always || old_cfg != cfg || old_chroma != chroma || old_deband != deband || old_pct != pct || old_clarity != clarity)
+    if (log_always || old_cfg != cfg || old_chroma != chroma || old_deband != deband || old_pct != pct || old_smode != smode)
     {
         // Report what the active preset really renders with (see the render params switch).
         QString preset_name = QStringLiteral("other");
@@ -3266,7 +3293,7 @@ QString QmlMainWindow::renderChainLabel() const
     if (f & RenderDeband)
         s += QStringLiteral(" + deband");
     if (f & RenderRcas)
-        s += QStringLiteral(" + %1 %2 %").arg(use_clarity_sharpen.load(std::memory_order_acquire) ? QStringLiteral("Clarity1440") : QStringLiteral("RCAS")).arg(pct);
+        s += QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct);
     else if (f & RenderOtherHook)
         s += QStringLiteral(" + FSR/FSRCNNX");
     else if (slider)
@@ -5889,17 +5916,13 @@ renderer_backend_ready:
     this->renderparams_changed = true;
     this->fsr_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSR.glsl"));
     chiaki_exp_reload();
-    const bool clarity_mode = settings
-        ? (settings->GetEffectiveSharpenMode() == QLatin1String("clarity"))
-        : true;
-    this->use_clarity_sharpen.store(clarity_mode, std::memory_order_release);
-    this->balanced_rcas_built_clarity = clarity_mode;
-    const QString sharpen_shader_path = clarity_mode
-        ? QStringLiteral(":/shaders/Clarity1440.glsl")
-        : QStringLiteral(":/shaders/RCAS.glsl");
+    const int init_smode = settings ? sharpenModeToIdx(settings->GetEffectiveSharpenMode()) : 0;
+    this->sharpen_mode_idx.store(init_smode, std::memory_order_release);
+    this->balanced_rcas_built_mode = init_smode;
+    const QString sharpen_shader_path = sharpenModeShaderPath(init_smode);
     this->rcas_hook = load_mpv_hook(placeboGpu(), sharpen_shader_path);
     qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpen shader: %1 (%2)")
-                                       .arg(clarity_mode ? QStringLiteral("Clarity1440") : QStringLiteral("RCAS"))
+                                       .arg(sharpenModeLabel(init_smode))
                                        .arg(rcas_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED"));
     this->cfl_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/CfL.glsl"));
     qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] chroma-from-luma hook %1").arg(cfl_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED to load (Balanced/Best use plain chroma)"));
@@ -5934,11 +5957,13 @@ renderer_backend_ready:
         });
     }
     if (qEnvironmentVariableIsSet("CHIAKI_SETTINGS_SELFTEST") || qEnvironmentVariableIsSet("CHIAKI_RCAS_SELFTEST")) {
-        selftestRcasSharpnessHooks(placeboGpu(), rcas_hook, sharpen_shader_path);
-        const QString alt_path = clarity_mode ? QStringLiteral(":/shaders/RCAS.glsl") : QStringLiteral(":/shaders/Clarity1440.glsl");
-        const struct pl_hook *alt_default = load_mpv_hook(placeboGpu(), alt_path);
-        selftestRcasSharpnessHooks(placeboGpu(), alt_default, alt_path);
-        pl_mpv_user_shader_destroy(&alt_default);
+        for (int idx = 0; idx <= 2; idx++) {
+            const QString sp = sharpenModeShaderPath(idx);
+            const struct pl_hook *def_h = (idx == init_smode) ? rcas_hook : load_mpv_hook(placeboGpu(), sp);
+            selftestRcasSharpnessHooks(placeboGpu(), def_h, sp);
+            if (idx != init_smode)
+                pl_mpv_user_shader_destroy(&def_h);
+        }
     }
     refreshBalancedScalerCache(true);
 }
@@ -8288,15 +8313,13 @@ void QmlMainWindow::render()
         || video_preset == VideoPreset::HighQualityAdvancedSpatial;
     if (preset_uses_slider) {
         const int want = balanced_sharpness_pct.load(std::memory_order_acquire);
-        const bool want_clarity = use_clarity_sharpen.load(std::memory_order_acquire);
-        if (want != balanced_rcas_built_pct || want_clarity != balanced_rcas_built_clarity) {
+        const int want_mode = sharpen_mode_idx.load(std::memory_order_acquire);
+        if (want != balanced_rcas_built_pct || want_mode != balanced_rcas_built_mode) {
             const qint64 t0 = static_cast<qint64>(chiaki_time_now_monotonic_us());
             const QByteArray s = Settings::UpscaleSharpnessToRcasDefine(want);
             const struct pl_hook *h = nullptr;
-            if (want != 0) // 0 % = sharpening off; always build from the active filter so RCAS <-> Clarity1440 switches live
-                h = load_rcas_hook_with_sharpness(placeboGpu(),
-                    want_clarity ? QStringLiteral(":/shaders/Clarity1440.glsl") : QStringLiteral(":/shaders/RCAS.glsl"),
-                    s.constData());
+            if (want != 0) // 0 % = sharpening off; always build from the active filter so modes switch live
+                h = load_rcas_hook_with_sharpness(placeboGpu(), sharpenModeShaderPath(want_mode), s.constData());
             const bool ok = want == 0 || h;
             if (ok) {
                 pl_mpv_user_shader_destroy(&balanced_rcas_hook);
@@ -8312,13 +8335,13 @@ void QmlMainWindow::render()
                 }
             }
             balanced_rcas_built_pct = want; // also on failure: no retry every frame, the previous hook stays
-            balanced_rcas_built_clarity = want_clarity;
+            balanced_rcas_built_mode = want_mode;
             qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] %5 hook %1 sharpness=%2 define=%3 parse_us=%4")
                                                .arg(ok ? QStringLiteral("rebuilt") : QStringLiteral("FAILED"))
                                                .arg(want)
                                                .arg(want == 0 ? QStringLiteral("off (no sharpen pass)") : QString::fromLatin1(s))
                                                .arg(static_cast<qint64>(chiaki_time_now_monotonic_us()) - t0)
-                                               .arg(want_clarity ? QStringLiteral("clarity1440") : QStringLiteral("rcas"));
+                                               .arg(sharpenModeLabel(want_mode).toLower());
         }
     }
     const struct pl_hook *spatial_rcas =
@@ -8435,7 +8458,7 @@ void QmlMainWindow::render()
                     hooks += QStringLiteral("extra-hook ");
                 if (rcas_on)
                     hooks += QStringLiteral("%1 (overshoot clamp) sharpness=%2 % ")
-                                 .arg(use_clarity_sharpen.load(std::memory_order_acquire) ? QStringLiteral("Clarity1440") : QStringLiteral("RCAS"))
+                                 .arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire)))
                                  .arg(rcas_pct);
                 else if (preset_uses_slider && picture_mode_now == 0 && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0)
                     hooks += QStringLiteral("(sharpness 0 %: RCAS off) ");
