@@ -25,6 +25,7 @@ set(CHIAKI_UNIT_SOURCES
 				bitstream.c
 				holepunch.c
 				streamconnection.c
+				discovery.c
 				regist.c
 				packetstats.c
 				launchspec.c)
