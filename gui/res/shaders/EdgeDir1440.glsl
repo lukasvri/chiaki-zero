@@ -84,5 +84,5 @@ vec4 hook()
 	vec3 m = OVERSHOOT * (mx - mn);
 	pix = clamp(pix, mn - m, mx + m);
 
-	return vec4(clamp(pix, 0.0, 1.0), ec.a);
+	return vec4(max(pix, 0.0), ec.a);
 }

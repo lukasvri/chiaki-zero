@@ -57,6 +57,13 @@ extern "C" {
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QtGlobal>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <avrt.h>
+#endif
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -892,7 +899,7 @@ static void logPresentOutlier(const char *stage,
         << " duration_us=" << duration_us
         << " threshold_us=" << threshold_us
         << " pacing_mode=" << (deferred_present ? "deferred" : "immediate")
-        << " swapchain_mode=" << (present_vsync_enabled ? "FIFO" : "IMMEDIATE")
+        << " swapchain_mode=" << (present_vsync_enabled ? "VSYNC" : "IMMEDIATE")
         << " target_interval_us=" << present_interval_us
         << " queue_depth=" << queue_depth
         << " depth_limit=" << depth_limit
@@ -5876,9 +5883,27 @@ renderer_backend_ready:
         render_thread = QGuiApplication::instance()->thread();
         owns_render_thread = false;
     } else {
-        render_thread = new QThread;
+        class RenderThread final : public QThread
+        {
+        protected:
+            void run() override
+            {
+#if defined(Q_OS_WIN)
+                DWORD task_idx = 0;
+                HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Games", &task_idx);
+                if (mmcss)
+                    AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_HIGH);
+#endif
+                QThread::run();
+#if defined(Q_OS_WIN)
+                if (mmcss)
+                    AvRevertMmThreadCharacteristics(mmcss);
+#endif
+            }
+        };
+        render_thread = new RenderThread;
         render_thread->setObjectName("render");
-        render_thread->start();
+        render_thread->start(QThread::HighPriority);
         owns_render_thread = true;
 
         quick_render->prepareThread(render_thread);
@@ -6657,6 +6682,7 @@ void QmlMainWindow::createSwapchain()
     surface_create_failures.storeRelease(0);
     surface_create_failure_first_us = 0;
 
+    const bool vsync_enabled = settings->GetVSyncEnabled();
 #if defined(Q_OS_WIN)
     // On Windows DXGI/DWM, depth 1 (2 swapchain images) can stall
     // vkAcquireNextImageKHR whenever the compositor holds the front image.
@@ -6668,23 +6694,25 @@ void QmlMainWindow::createSwapchain()
 #endif
     struct pl_vulkan_swapchain_params swapchain_params = {
         .surface = surface,
-        // Prefer MAILBOX for vsync (lower) latency when supported).
-        .present_mode = settings->GetVSyncEnabled() ? VK_PRESENT_MODE_FIFO_KHR
-                                                    : VK_PRESENT_MODE_IMMEDIATE_KHR,
+        // Prefer MAILBOX for tear-free VSync with minimal latency when supported.
+        .present_mode = vsync_enabled ? VK_PRESENT_MODE_MAILBOX_KHR
+                                      : VK_PRESENT_MODE_IMMEDIATE_KHR,
         .swapchain_depth = swapchain_depth,
     };
     placebo_swapchain = pl_vulkan_create_swapchain(placebo_vulkan, &swapchain_params);
     present_vsync_enabled = swapchain_params.present_mode != VK_PRESENT_MODE_IMMEDIATE_KHR;
-    if (!placebo_swapchain && !settings->GetVSyncEnabled()) {
-        qCWarning(chiakiGui) << "Immediate present mode unsupported, falling back to FIFO VSync";
+    if (!placebo_swapchain) {
+        qCWarning(chiakiGui) << (vsync_enabled
+            ? "Mailbox present mode unsupported, falling back to FIFO VSync"
+            : "Immediate present mode unsupported, falling back to FIFO VSync");
         swapchain_params.present_mode = VK_PRESENT_MODE_FIFO_KHR;
         swapchain_params.swapchain_depth = swapchain_depth;
         placebo_swapchain = pl_vulkan_create_swapchain(placebo_vulkan, &swapchain_params);
         present_vsync_enabled = true;
     }
     qCInfo(chiakiGui).nospace()
-        << "[present] swapchain_create vsync_setting=" << (settings->GetVSyncEnabled() ? 1 : 0)
-        << " requested_mode=" << (settings->GetVSyncEnabled() ? "FIFO" : "IMMEDIATE")
+        << "[present] swapchain_create vsync_setting=" << (vsync_enabled ? 1 : 0)
+        << " requested_mode=" << (vsync_enabled ? "MAILBOX" : "IMMEDIATE")
         << " selected_mode="
         << (swapchain_params.present_mode == VK_PRESENT_MODE_FIFO_KHR ? "FIFO"
             : swapchain_params.present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "IMMEDIATE"
@@ -7402,9 +7430,9 @@ void QmlMainWindow::render()
             static const struct pl_deband_params game_deband_params = []() {
                 struct pl_deband_params p = pl_deband_default_params;
                 p.iterations = 1;
-                p.threshold = 2.5f; // removes 8-bit sky banding while preserving fine game textures
-                p.radius = 12.0f;
-                p.grain = 1.5f;
+                p.threshold = 3.0f; // removes 8-bit sky banding while preserving fine game textures
+                p.radius = 16.0f;
+                p.grain = 0.0f; // avoid 1080p grain magnified 1.333x and sharpened; output dithering handles banding
                 return p;
             }();
             balanced_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &game_deband_params : nullptr;
@@ -7431,9 +7459,9 @@ void QmlMainWindow::render()
         static const struct pl_deband_params best_deband_params = []() {
             struct pl_deband_params p = pl_deband_default_params;
             p.iterations = 1;
-            p.threshold = 2.5f;
-            p.radius = 12.0f;
-            p.grain = 1.5f;
+            p.threshold = 3.0f;
+            p.radius = 16.0f;
+            p.grain = 0.0f;
             return p;
         }();
         best_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &best_deband_params : nullptr;
