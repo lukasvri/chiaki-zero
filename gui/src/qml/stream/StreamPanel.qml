@@ -1120,45 +1120,6 @@ FocusScope {
                         }
 
                         PanelRow {
-                            visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
-                            title: qsTr("Sharpening filter")
-                            wide: true
-                            opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                            help: Chiaki.settings.sharpenMode === "clarity"
-                                ? qsTr("Clarity1440: better 1080p to 1440p texture detail")
-                                : qsTr("RCAS: classic edge sharpening")
-                            overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
-                            value: Chiaki.settings.sharpenMode
-                            defaultValue: "clarity"
-                            onResetRequested: Chiaki.settings.sharpenMode = "clarity"
-                            SegmentedControl {
-                                width: parent.width
-                                model: ["Clarity1440", "RCAS"]
-                                currentIndex: Chiaki.settings.sharpenMode === "rcas" ? 1 : 0
-                                onActivated: (i) => Chiaki.settings.sharpenMode = (i === 1 ? "rcas" : "clarity")
-                            }
-                        }
-
-                        PanelRow {
-                            visible: Chiaki.settings.videoPreset === 3
-                            title: qsTr("Scaling filter")
-                            wide: true
-                            opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                            help: qsTr("Switch live between Spline16, Lanczos and EWA Sharp")
-                            overrideKey: "CHIAKI_EXP_UPSCALER"
-                            value: Chiaki.settings.balancedUpscaler
-                            defaultValue: "spline16"
-                            onResetRequested: Chiaki.settings.balancedUpscaler = "spline16"
-                            SegmentedControl {
-                                readonly property var scalers: ["spline16", "lanczos", "ewa_lanczossharp"]
-                                width: parent.width
-                                model: ["Spline16", "Lanczos", "EWA Sharp"]
-                                currentIndex: Math.max(0, scalers.indexOf(Chiaki.settings.balancedUpscaler))
-                                onActivated: (i) => Chiaki.settings.balancedUpscaler = scalers[i]
-                            }
-                        }
-
-                        PanelRow {
                             title: qsTr("Image fit")
                             wide: true
                             help: qsTr("%1+S stretch · %1+Z zoom").arg(panel.mod)
@@ -1212,6 +1173,45 @@ FocusScope {
                     PanelFold {
                         SettingCard {
                             title: qsTr("More picture settings")
+
+                            PanelRow {
+                                visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
+                                title: qsTr("Sharpening filter")
+                                wide: true
+                                opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
+                                help: Chiaki.settings.sharpenMode === "clarity"
+                                    ? qsTr("Clarity1440: better 1080p to 1440p texture detail")
+                                    : qsTr("RCAS: classic edge sharpening")
+                                overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
+                                value: Chiaki.settings.sharpenMode
+                                defaultValue: "clarity"
+                                onResetRequested: Chiaki.settings.sharpenMode = "clarity"
+                                SegmentedControl {
+                                    width: parent.width
+                                    model: ["Clarity1440", "RCAS"]
+                                    currentIndex: Chiaki.settings.sharpenMode === "rcas" ? 1 : 0
+                                    onActivated: (i) => Chiaki.settings.sharpenMode = (i === 1 ? "rcas" : "clarity")
+                                }
+                            }
+
+                            PanelRow {
+                                visible: Chiaki.settings.videoPreset === 3
+                                title: qsTr("Scaling filter")
+                                wide: true
+                                opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
+                                help: qsTr("Switch live between Spline16, Lanczos and EWA Sharp")
+                                overrideKey: "CHIAKI_EXP_UPSCALER"
+                                value: Chiaki.settings.balancedUpscaler
+                                defaultValue: "spline16"
+                                onResetRequested: Chiaki.settings.balancedUpscaler = "spline16"
+                                SegmentedControl {
+                                    readonly property var scalers: ["spline16", "lanczos", "ewa_lanczossharp"]
+                                    width: parent.width
+                                    model: ["Spline16", "Lanczos", "EWA Sharp"]
+                                    currentIndex: Math.max(0, scalers.indexOf(Chiaki.settings.balancedUpscaler))
+                                    onActivated: (i) => Chiaki.settings.balancedUpscaler = scalers[i]
+                                }
+                            }
 
                             PanelRow {
                                 visible: Chiaki.settings.videoPreset === 3 || Chiaki.settings.videoPreset === 4
