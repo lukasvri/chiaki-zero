@@ -54,9 +54,9 @@
 
 #define TAKION_PACKET_BASE_TYPE_MASK 0xf
 
-#define TAKION_EXPECT_TIMEOUT_MS 5000
+#define TAKION_EXPECT_TIMEOUT_MS 2000
 
-#define MAX_CONNECT_RESEND_TRIES 3
+#define MAX_CONNECT_RESEND_TRIES 5
 /**
  * Base type of Takion packets. Lower nibble of the first byte in datagrams.
  */

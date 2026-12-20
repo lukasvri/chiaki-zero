@@ -374,6 +374,24 @@ static MunitResult test_gmac_multiple_of_key_refresh(const MunitParameter params
 
 	munit_assert_memory_equal(sizeof(gmac), gmac, gmac_expected);
 
+	// Verify cached OpenSSL EVP_CIPHER_CTX reuse across repeated GMAC calls and key positions.
+	uint8_t gmac2[CHIAKI_GKCRYPT_GMAC_SIZE];
+	err = chiaki_gkcrypt_gmac(&gkcrypt, key_pos, data, sizeof(data), gmac2);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return MUNIT_ERROR;
+	munit_assert_memory_equal(sizeof(gmac2), gmac2, gmac_expected);
+
+	uint8_t gmac_other[CHIAKI_GKCRYPT_GMAC_SIZE];
+	err = chiaki_gkcrypt_gmac(&gkcrypt, key_pos + 0x100, data, sizeof(data), gmac_other);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return MUNIT_ERROR;
+
+	uint8_t gmac3[CHIAKI_GKCRYPT_GMAC_SIZE];
+	err = chiaki_gkcrypt_gmac(&gkcrypt, key_pos, data, sizeof(data), gmac3);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return MUNIT_ERROR;
+	munit_assert_memory_equal(sizeof(gmac3), gmac3, gmac_expected);
+
 	chiaki_gkcrypt_fini(&gkcrypt);
 
 	return MUNIT_OK;

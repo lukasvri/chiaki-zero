@@ -2580,8 +2580,10 @@ static int sharpenModeToIdx(const QString &mode)
 {
     if (mode == QLatin1String("ssim"))
         return 1;
-    if (mode == QLatin1String("rcas"))
+    if (mode == QLatin1String("edgedir"))
         return 2;
+    if (mode == QLatin1String("rcas"))
+        return 3;
     return 0;
 }
 
@@ -2590,6 +2592,8 @@ static QString sharpenModeShaderPath(int idx)
     if (idx == 1)
         return QStringLiteral(":/shaders/SSimSR.glsl");
     if (idx == 2)
+        return QStringLiteral(":/shaders/EdgeDir1440.glsl");
+    if (idx == 3)
         return QStringLiteral(":/shaders/RCAS.glsl");
     return QStringLiteral(":/shaders/Clarity1440.glsl");
 }
@@ -2599,6 +2603,8 @@ static QString sharpenModeLabel(int idx)
     if (idx == 1)
         return QStringLiteral("SSimSR");
     if (idx == 2)
+        return QStringLiteral("EdgeDir");
+    if (idx == 3)
         return QStringLiteral("RCAS");
     return QStringLiteral("Clarity1440");
 }
@@ -5957,7 +5963,7 @@ renderer_backend_ready:
         });
     }
     if (qEnvironmentVariableIsSet("CHIAKI_SETTINGS_SELFTEST") || qEnvironmentVariableIsSet("CHIAKI_RCAS_SELFTEST")) {
-        for (int idx = 0; idx <= 2; idx++) {
+        for (int idx = 0; idx <= 3; idx++) {
             const QString sp = sharpenModeShaderPath(idx);
             const struct pl_hook *def_h = (idx == init_smode) ? rcas_hook : load_mpv_hook(placeboGpu(), sp);
             selftestRcasSharpnessHooks(placeboGpu(), def_h, sp);
@@ -6600,7 +6606,7 @@ void QmlMainWindow::createSwapchain()
         layer = send_id(layer, content_layer_sel);
     VkMetalSurfaceCreateInfoEXT surfaceInfo = {};
     surfaceInfo.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
-    surfaceInfo.pLayer = reinterpret_cast<const CAMetalLayer*>(layer);
+    surfaceInfo.pLayer = reinterpret_cast<CAMetalLayer*>(layer);
     err = vk_funcs.vkCreateMetalSurfaceEXT(placebo_vk_inst->instance, &surfaceInfo, nullptr, &surface);
 #elif defined(Q_OS_WIN)
     VkWin32SurfaceCreateInfoKHR surfaceInfo = {};

@@ -3187,6 +3187,8 @@ static QString NormalizeSharpenMode(const QString &mode)
 		return QStringLiteral("rcas");
 	if(m == QLatin1String("ssim") || m == QLatin1String("ssimsr"))
 		return QStringLiteral("ssim");
+	if(m == QLatin1String("edgedir") || m == QLatin1String("edge"))
+		return QStringLiteral("edgedir");
 	return QStringLiteral("clarity");
 }
 
