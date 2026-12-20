@@ -2618,14 +2618,17 @@ size_t StreamSession::AudioOutClearBytes() const
 void StreamSession::DrainAudioOutRingBuffer()
 {
 	const size_t target_queue_size = AudioOutTargetBytes();
+	uint8_t chunk_buf[8192];
 
 	while(audio_out)
 	{
-		if(SDL_GetQueuedAudioSize(audio_out) > AudioOutClearBytes())
+		Uint32 queued = SDL_GetQueuedAudioSize(audio_out);
+		if(queued > AudioOutClearBytes())
 		{
 			CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
 			SDL_ClearQueuedAudio(audio_out);
 			audio_stat_clears++;
+			queued = 0;
 			QMutexLocker locker(&audio_out_ring_mutex);
 			audio_out_ring_read_pos = 0;
 			audio_out_ring_write_pos = 0;
@@ -2633,10 +2636,11 @@ void StreamSession::DrainAudioOutRingBuffer()
 			audio_out_overflow_logged = false;
 		}
 
-		if(SDL_GetQueuedAudioSize(audio_out) >= target_queue_size)
+		if(queued >= target_queue_size)
 			break;
 
-		QByteArray audio_chunk;
+		const size_t remaining_target = target_queue_size - queued;
+		size_t chunk_size = 0;
 		{
 			QMutexLocker locker(&audio_out_ring_mutex);
 			if(audio_out_ring_fill == 0)
@@ -2645,15 +2649,16 @@ void StreamSession::DrainAudioOutRingBuffer()
 				return;
 			}
 
-			size_t capacity = (size_t)audio_out_ring_buf.size();
-			size_t remaining_target = target_queue_size - SDL_GetQueuedAudioSize(audio_out);
-			size_t chunk_size = qMin(audio_out_ring_fill, qMin(remaining_target, capacity - audio_out_ring_read_pos));
-			audio_chunk = QByteArray(audio_out_ring_buf.constData() + audio_out_ring_read_pos, (int)chunk_size);
+			const size_t capacity = (size_t)audio_out_ring_buf.size();
+			chunk_size = qMin(audio_out_ring_fill, qMin(remaining_target, qMin(capacity - audio_out_ring_read_pos, sizeof(chunk_buf))));
+			if(chunk_size == 0)
+				return;
+			memcpy(chunk_buf, audio_out_ring_buf.constData() + audio_out_ring_read_pos, chunk_size);
 			audio_out_ring_read_pos = (audio_out_ring_read_pos + chunk_size) % capacity;
 			audio_out_ring_fill -= chunk_size;
 		}
 
-		if(SDL_QueueAudio(audio_out, audio_chunk.constData(), (Uint32)audio_chunk.size()) < 0)
+		if(SDL_QueueAudio(audio_out, chunk_buf, (Uint32)chunk_size) < 0)
 		{
 			CHIAKI_LOGE(log.GetChiakiLog(), "Failed to queue audio frame: %s", SDL_GetError());
 			SDL_ClearQueuedAudio(audio_out);
