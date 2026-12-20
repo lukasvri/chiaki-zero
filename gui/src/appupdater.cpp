@@ -441,7 +441,7 @@ void AppUpdater::onDownloadProgress(qint64 received, qint64 total)
 {
 	if(total <= 0)
 		return;
-	const int pct = static_cast<int>(qBound<qint64>(0, (received * 100) / total, 100));
+	const int pct = static_cast<int>(qBound(qint64(0), (received * 100) / total, qint64(100)));
 	if(pct != m_download_progress)
 	{
 		m_download_progress = pct;
