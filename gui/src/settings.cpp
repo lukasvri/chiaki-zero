@@ -3124,8 +3124,8 @@ QString Settings::GetEffectiveBalancedUpscaler() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_UPSCALER"))
 		return QString::fromLatin1(e);
-	// The Scaling filter row is gone (Balanced is always spline16, Best is lanczos): ignore any old stored value.
-	return QStringLiteral("spline16");
+	const QString v = GetBalancedUpscaler().trimmed();
+	return v.isEmpty() ? QStringLiteral("spline16") : v;
 }
 
 bool Settings::GetEffectiveBalancedChromaLanczos() const
@@ -3178,6 +3178,31 @@ int Settings::GetEffectiveUpscaleSharpness() const
 	if(const char *e = ExpValue("CHIAKI_EXP_UPSCALE_SHARPNESS"))
 		return SnapSharpnessPct(std::atoi(e));
 	return GetUpscaleSharpness();
+}
+
+static QString NormalizeSharpenMode(const QString &mode)
+{
+	const QString m = mode.trimmed().toLower();
+	if(m == QLatin1String("rcas"))
+		return QStringLiteral("rcas");
+	return QStringLiteral("clarity");
+}
+
+QString Settings::GetSharpenMode() const
+{
+	return NormalizeSharpenMode(settings.value("settings/sharpen_mode", QStringLiteral("clarity")).toString());
+}
+
+void Settings::SetSharpenMode(const QString &mode)
+{
+	settings.setValue("settings/sharpen_mode", NormalizeSharpenMode(mode));
+}
+
+QString Settings::GetEffectiveSharpenMode() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_SHARPEN_MODE"))
+		return NormalizeSharpenMode(QString::fromLatin1(e));
+	return GetSharpenMode();
 }
 
 QByteArray Settings::UpscaleSharpnessToRcasDefine(int pct)

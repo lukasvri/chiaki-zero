@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero — Low-Latency PS5 Remote Play" width="100%" />
+  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero: Low-Latency PS5 Remote Play" width="100%" />
 </p>
 
 <p align="center">
@@ -9,7 +9,9 @@
   <a href="https://github.com/streetpea/chiaki-ng"><img src="https://img.shields.io/badge/Fork%20of-chiaki--ng-38BDF8?style=flat-square" alt="Fork of chiaki-ng" /></a>
 </p>
 
-**Chiaki-Zero** is a low-latency, modern fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) built for crisp **1080p to 1440p** PS5 Remote Play on **any modern GPU** (Intel, AMD, or NVIDIA) — with zero-copy Vulkan video decoding, custom detail-preserving shaders, Bluetooth DualSense haptics, Tailscale-friendly networking, and built-in GitHub auto-updates.
+**Chiaki-Zero** is a complete, low-latency, modern fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) built for crisp **1080p to 1440p** PS5 Remote Play on **any modern GPU** (Intel, AMD, or NVIDIA). It includes zero-copy Vulkan video decoding, live in-app picture filters (`Clarity1440`, `RCAS`, `Spline16`, `Lanczos`, `EWA Sharp`), Bluetooth DualSense haptics, Tailscale-friendly networking, and 1-click GitHub auto-updates.
+
+No manual config files required: every setting is built directly into the app UI and the in-game `F1` menu.
 
 ---
 
@@ -17,15 +19,15 @@
 
 | Area | Standard `chiaki-ng` | **Chiaki-Zero** |
 |---|---|---|
-| **Single lost packet** | Stalls video 12-14 ms | **FEC-aware reorder queue** — no stall |
+| **Single lost packet** | Stalls video 12-14 ms | **FEC-aware reorder queue** with zero stall |
 | **Periodic quality drops** | 16-bit sequence wrap reports ~74 % loss every ~10 min | **Fixed** (`lib/src/packetstats.c`) |
-| **1080p -> 1440p clarity** | Standard scaling | **Spline16 / EWA + CfL chroma + Deband + RCAS / Clarity1440** (~2 ms GPU) |
+| **1080p -> 1440p clarity** | Standard scaling | **Spline16 / Lanczos / EWA Sharp + CfL chroma + Deband + Clarity1440 / RCAS** (~2 ms GPU) |
 | **Decode pipeline** | Copy/readback on many setups | **Zero-copy Vulkan Video** (0.25-0.5 ms) + D3D11-to-Vulkan bridge fallback |
 | **Frame pacing & display** | Fixed refresh, uneven 30/60 fps cadence on 144 Hz | **Adaptive frame pacer** + automatic **144 -> 120 Hz** refresh match |
 | **Audio** | 30-40 ms behind video, drops on PSN bursts | **Low-latency adaptive queue** with gap-aware floor + smooth 1-2 % catch-up |
 | **Controller & haptics** | 4 ms poll, basic rumble over BT | **2 ms poll**, **DualSense Bluetooth haptics** (HID 0x32), touchpad clicks-only |
 | **Remote play (Away)** | ~37 s PSN connect, manual bitrate tweaks | **~25 s PSN** (or **1-3 s over Tailscale**), smart Home/Away profiles & ABR |
-| **UI & Updates** | Classic dialogs, manual downloads | **Modern Qt6/QML UI**, F1 in-game panel, F2 live stats, **1-click GitHub updater** |
+| **UI & Updates** | Classic dialogs, manual downloads | **Modern Qt6/QML UI**, `F1` in-game panel, `F2` live stats, **1-click GitHub updater** |
 
 ---
 
@@ -44,15 +46,16 @@ flowchart LR
 
 ## Quickstart (Windows)
 
-1. **Download** the latest `chiaki.exe` from [**Releases**](https://github.com/lukasvri/chiaki-zero/releases) and place it in your Chiaki/RemotePlay folder (with the Qt/FFmpeg DLLs).
+1. **Download `Chiaki-Zero-Windows-x64.zip`** from [**Releases**](https://github.com/lukasvri/chiaki-zero/releases), unzip it anywhere, and double-click **`chiaki.exe`**. All required DLLs are included.
 2. **Sign in & add your PS5** using the built-in onboarding wizard.
-3. **Stay up to date automatically:** Open **Settings -> About -> Updates** and click **Check for updates** -> **Install & restart**. Chiaki-Zero backs up your previous `.exe` automatically before restarting.
+3. **Tune picture live while playing:** Press **`F1`** -> **Picture** to switch between **Clarity1440 / RCAS**, **Spline16 / Lanczos / EWA Sharp**, and adjust sharpness live.
+4. **Stay up to date automatically:** Open **Settings -> About -> Updates** and click **Check for updates** -> **Install & restart**. Chiaki-Zero backs up your previous `.exe` automatically before restarting.
 
 ### In-Game Shortcuts
-- **`F1`** — Quick in-game settings panel (Picture, Sound, Controls, Session)
-- **`F2`** — Live pipeline & latency statistics overlay
-- **`Ctrl+R`** — Instant A/B picture mode toggle (*Normal* / *No filter* / *Original 1:1*)
-- **`F11`** — Toggle fullscreen
+- **`F1`**: Quick in-game settings panel (Picture, Sound, Controls, Session)
+- **`F2`**: Live pipeline & latency statistics overlay
+- **`Ctrl+R`**: Instant A/B picture mode toggle (*Normal* / *No filter* / *Original 1:1*)
+- **`F11`**: Toggle fullscreen
 
 ---
 
@@ -64,23 +67,6 @@ Instead of waiting ~25 seconds for PSN hole punching, you can connect directly t
 2. Approve the `/32` route in your Tailscale admin console.
 3. Add your PS5's LAN IP as a manual console in **Chiaki-Zero**.
 4. Chiaki-Zero automatically detects Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and warns if a private IP has remote RTT (>= 10 ms) so your Away profile and Adaptive Bitrate stay active.
-
----
-
-## Experimental Picture Tuning (`chiaki_exp.txt`)
-
-Optional overrides in `%APPDATA%\Chiaki\Chiaki\chiaki_exp.txt`:
-
-```ini
-# Try the new 1080p -> 1440p dual-radius adaptive clarity shader (controlled by the F1 slider)
-CHIAKI_EXP_SHARPEN_MODE=clarity
-
-# Try circular EWA Lanczos Sharp scaling instead of spline16
-CHIAKI_EXP_UPSCALER=ewa_lanczossharp
-
-# Load any external mpv/libplacebo .glsl shader from %APPDATA%\Chiaki\Chiaki\shaders\
-# CHIAKI_EXP_EXTRA_HOOK=SSimSuperRes.glsl
-```
 
 ---
 

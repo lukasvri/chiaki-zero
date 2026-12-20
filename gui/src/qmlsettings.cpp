@@ -2523,6 +2523,20 @@ int QmlSettings::upscaleSharpnessDefault() const
     return Settings::UpscaleSharpnessDefault();
 }
 
+QString QmlSettings::sharpenMode() const
+{
+    return settings->GetSharpenMode();
+}
+
+void QmlSettings::setSharpenMode(const QString &mode)
+{
+    if (settings->GetSharpenMode() == mode)
+        return;
+    settings->SetSharpenMode(mode);
+    emit sharpenModeChanged();
+    emit placeboChanged();
+}
+
 QString QmlSettings::kbmBindingsJson() const
 {
     return settings->GetKbmBindingsJson();

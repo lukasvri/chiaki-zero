@@ -203,6 +203,7 @@ class QmlSettings : public QObject
     Q_PROPERTY(bool balancedDeband READ balancedDeband WRITE setBalancedDeband NOTIFY balancedDebandChanged)
     Q_PROPERTY(int upscaleSharpness READ upscaleSharpness WRITE setUpscaleSharpness NOTIFY upscaleSharpnessChanged)
     Q_PROPERTY(int upscaleSharpnessDefault READ upscaleSharpnessDefault CONSTANT)
+    Q_PROPERTY(QString sharpenMode READ sharpenMode WRITE setSharpenMode NOTIFY sharpenModeChanged)
     Q_PROPERTY(QString kbmBindingsJson READ kbmBindingsJson WRITE setKbmBindingsJson NOTIFY kbmBindingsJsonChanged)
     Q_PROPERTY(QString kbmPreset READ kbmPreset WRITE setKbmPreset NOTIFY kbmPresetChanged)
     Q_PROPERTY(bool mouseAimEnabled READ mouseAimEnabled WRITE setMouseAimEnabled NOTIFY mouseAimEnabledChanged)
@@ -719,6 +720,8 @@ public:
     int upscaleSharpness() const;
     void setUpscaleSharpness(int pct);
     int upscaleSharpnessDefault() const;
+    QString sharpenMode() const;
+    void setSharpenMode(const QString &mode);
     QString kbmBindingsJson() const;
     void setKbmBindingsJson(const QString &json);
     QString kbmPreset() const;
@@ -979,6 +982,7 @@ signals:
     void balancedChromaLanczosChanged();
     void balancedDebandChanged();
     void upscaleSharpnessChanged();
+    void sharpenModeChanged();
     void kbmBindingsJsonChanged();
     void kbmPresetChanged();
     void mouseAimEnabledChanged();

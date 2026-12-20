@@ -590,6 +590,7 @@ private:
     // (100 %, text identical to RCAS.glsl, so the shader cache hits and output is unchanged).
     const struct pl_hook *balanced_rcas_hook = nullptr;
     int balanced_rcas_built_pct = 100;
+    bool balanced_rcas_built_clarity = false;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;
 

@@ -144,6 +144,49 @@ SettingsPage {
         }
 
         SettingRow {
+            rowId: "sharpenMode"
+            visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
+            title: qsTr("Sharpening filter")
+            help: Chiaki.settings.sharpenMode === "clarity"
+                ? qsTr("Clarity1440: brings out soft 1080p textures without oversharpening menus and text.")
+                : qsTr("RCAS: classic AMD FidelityFX sharpening on fine edges.")
+            applies: "live"
+            overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
+            value: Chiaki.settings.sharpenMode
+            defaultValue: "clarity"
+            defaultText: "Clarity1440"
+            controlWidth: 260 * Theme.s
+            onResetRequested: Chiaki.settings.sharpenMode = "clarity"
+            SegmentedControl {
+                width: parent.width
+                model: ["Clarity1440", "RCAS"]
+                currentIndex: Chiaki.settings.sharpenMode === "rcas" ? 1 : 0
+                onActivated: (i) => Chiaki.settings.sharpenMode = (i === 1 ? "rcas" : "clarity")
+            }
+        }
+
+        SettingRow {
+            rowId: "balancedUpscaler"
+            visible: Chiaki.settings.videoPreset === 3
+            title: qsTr("Scaling filter")
+            help: qsTr("Spline16 is fast and clean. EWA Sharp gives smoother diagonal edges in 3D games.")
+            applies: "live"
+            overrideKey: "CHIAKI_EXP_UPSCALER"
+            value: Chiaki.settings.balancedUpscaler
+            defaultValue: "spline16"
+            defaultText: "Spline16"
+            controlWidth: 320 * Theme.s
+            onResetRequested: Chiaki.settings.balancedUpscaler = "spline16"
+            SegmentedControl {
+                readonly property var scalers: ["spline16", "lanczos", "ewa_lanczossharp"]
+                width: parent.width
+                model: ["Spline16", "Lanczos", "EWA Sharp"]
+                currentIndex: Math.max(0, scalers.indexOf(Chiaki.settings.balancedUpscaler))
+                onActivated: (i) => Chiaki.settings.balancedUpscaler = scalers[i]
+            }
+        }
+
+        SettingRow {
             rowId: "windowType"
             title: qsTr("Window mode")
             help: qsTr("Fullscreen gives the steadiest frame pacing.")

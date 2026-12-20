@@ -395,6 +395,9 @@ class Settings : public QObject
 		void SetUpscaleSharpness(int pct);
 		int GetEffectiveUpscaleSharpness() const;	// CHIAKI_EXP_UPSCALE_SHARPNESS (0..100)
 		static QByteArray UpscaleSharpnessToRcasDefine(int pct);	// "0.00" .. "2.00"
+		QString GetSharpenMode() const;
+		void SetSharpenMode(const QString &mode);
+		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("clarity" or "rcas")
 
 		// Keyboard & mouse play
 		QString GetKbmBindingsJson() const		{ return settings.value("settings/kbm_bindings", QString()).toString(); }
