@@ -39,6 +39,7 @@ class ControllerManager : public QObject
 		uint8_t dualsense_intensity;
 		QTimer *poll_timer = nullptr;
 		bool stream_active = false;
+		bool batching_events = false;
 
 		void ControllerClosed(Controller *controller);
 		void CheckMoved();
@@ -108,6 +109,8 @@ class Controller : public QObject
 		bool has_led;
 		bool micbutton_push;
 		uint16_t firmware_version;
+		bool batch_state_dirty = false;
+		bool batch_discrete_dirty = false;
 
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 		QMap<QPair<Sint64, Sint64>, uint8_t> touch_ids;

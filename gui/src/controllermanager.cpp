@@ -4,7 +4,9 @@
 
 #include <QCoreApplication>
 #include <QByteArray>
+#include <QPointer>
 #include <QTimer>
+#include <QVector>
 #include <QLoggingCategory>
 #include <chiaki/time.h>
 #include <algorithm>
@@ -240,7 +242,7 @@ void ControllerManager::UpdateAvailableControllers()
 			continue;
 
 		// We'll try to identify pads with Motion Control
-		SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_JoystickOpen(i));
+		SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(i);
 		char guid_str[256];
 		SDL_JoystickGetGUIDString(guid, guid_str, sizeof(guid_str));
 
@@ -317,6 +319,8 @@ static void RecordInputPoll(int events, int64_t max_event_age_ms)
 void ControllerManager::HandleEvents()
 {
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	if(batching_events)
+		return;
 	SDL_Event event;
 	int input_events = 0;
 	int64_t input_age_max = 0;
@@ -324,6 +328,7 @@ void ControllerManager::HandleEvents()
 		int *events; int64_t *age; bool record;
 		~PollStats() { if(record) RecordInputPoll(*events, *age); }
 	} poll_stats{&input_events, &input_age_max, stream_active};
+	batching_events = true;
 	while(SDL_PollEvent(&event))
 	{
 		if(event.type >= SDL_CONTROLLERAXISMOTION && event.type <= CHIAKI_LAST_CONTROLLER_EVENT)
@@ -364,6 +369,23 @@ void ControllerManager::HandleEvents()
 					ControllerEvent(event);
 				break;
 		}
+	}
+	batching_events = false;
+
+	QVector<QPointer<Controller>> dirty_controllers;
+	for(Controller *c : open_controllers)
+	{
+		if(c && c->batch_state_dirty)
+		{
+			c->batch_state_dirty = false;
+			c->batch_discrete_dirty = false;
+			dirty_controllers.append(c);
+		}
+	}
+	for(const QPointer<Controller> &c : dirty_controllers)
+	{
+		if(c)
+			emit c->StateChanged();
 	}
 #endif
 }
@@ -559,8 +581,19 @@ void Controller::UpdateState(SDL_Event event)
 			return;
 		case SDL_CONTROLLERBUTTONDOWN:
 		case SDL_CONTROLLERBUTTONUP:
+			if(manager->batching_events && batch_discrete_dirty)
+			{
+				QPointer<Controller> self(this);
+				batch_state_dirty = false;
+				batch_discrete_dirty = false;
+				emit StateChanged();
+				if(!self)
+					return;
+			}
 			if(!HandleButtonEvent(event.cbutton))
 				return;
+			if(manager->batching_events)
+				batch_discrete_dirty = true;
 			break;
 		case SDL_CONTROLLERAXISMOTION:
 			if(!HandleAxisEvent(event.caxis))
@@ -572,8 +605,22 @@ void Controller::UpdateState(SDL_Event event)
 				return;
 			break;
 		case SDL_CONTROLLERTOUCHPADDOWN:
-		case SDL_CONTROLLERTOUCHPADMOTION:
 		case SDL_CONTROLLERTOUCHPADUP:
+			if(manager->batching_events && batch_discrete_dirty)
+			{
+				QPointer<Controller> self(this);
+				batch_state_dirty = false;
+				batch_discrete_dirty = false;
+				emit StateChanged();
+				if(!self)
+					return;
+			}
+			if(!HandleTouchpadEvent(event.ctouchpad))
+				return;
+			if(manager->batching_events)
+				batch_discrete_dirty = true;
+			break;
+		case SDL_CONTROLLERTOUCHPADMOTION:
 			if(!HandleTouchpadEvent(event.ctouchpad))
 				return;
 			break;
@@ -582,8 +629,11 @@ void Controller::UpdateState(SDL_Event event)
 			return;
 
 	}
-	emit StateChanged();
 	manager->moved = true;
+	if(manager->batching_events)
+		batch_state_dirty = true;
+	else
+		emit StateChanged();
 }
 
 inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {

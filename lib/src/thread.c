@@ -149,7 +149,8 @@ CHIAKI_EXPORT void chiaki_thread_set_affinity_cb(ChiakiThreadAffinityFunc func, 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_mutex_init(ChiakiMutex *mutex, bool rec)
 {
 #if _WIN32
-	InitializeCriticalSection(&mutex->cs);
+	// Spin briefly in userspace on short locks (state_mutex, gkcrypt, takion) before entering the kernel.
+	InitializeCriticalSectionAndSpinCount(&mutex->cs, 4000);
 	(void)rec; // always recursive
 #else
 	pthread_mutexattr_t attr;
