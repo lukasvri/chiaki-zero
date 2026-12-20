@@ -10,35 +10,20 @@
 #include <QFile>
 #include <QPair>
 #include <QVector>
-#include <QThread>
 
 static void LogCb(ChiakiLogLevel level, const char *msg, void *user);
 static QString SanitizeLogMessage(const QString &msg);
 
 SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize)
-	: session(session), shutdown(false), sanitize(sanitize)
+	: session(session), log_filename(filename), shutdown(false), sanitize(sanitize)
 {
 	chiaki_log_init(&log, level_mask, LogCb, this);
+	writer_thread = std::thread([this]() { WriterLoop(); });
 
 	if(filename.isEmpty())
-	{
-		file = nullptr;
 		CHIAKI_LOGI(&log, "Logging to file disabled");
-	}
 	else
-	{
-		file = new QFile(filename);
-		if(!file->open(QIODevice::ReadWrite))
-		{
-			delete file;
-			file = nullptr;
-			CHIAKI_LOGI(&log, "Failed to open file %s for logging", filename.toLocal8Bit().constData());
-		}
-		else
-		{
-			CHIAKI_LOGI(&log, "Logging to file %s", filename.toLocal8Bit().constData());
-		}
-	}
+		CHIAKI_LOGI(&log, "Logging to file %s", filename.toLocal8Bit().constData());
 
 	CHIAKI_LOGI(&log, "Chiaki Version " CHIAKI_VERSION);
 }
@@ -50,49 +35,94 @@ SessionLog::~SessionLog()
 
 void SessionLog::PrepareShutdown()
 {
-	// Signal that we're shutting down - no more logging allowed
+	// Stop accepting new async entries, then drain and join the background writer thread.
 	shutdown.storeRelaxed(true);
-
-	// Wait a moment for any in-flight log calls to complete
-	QThread::msleep(10);
-
-	// Now safe to clean up
-	QMutexLocker lock(&file_mutex);
-	if(file)
 	{
-		file->flush();
-		delete file;
-		file = nullptr;
+		std::lock_guard<std::mutex> lock(queue_mutex);
+		writer_stop = true;
+	}
+	queue_cv.notify_all();
+	if(writer_thread.joinable())
+		writer_thread.join();
+}
+
+void SessionLog::WriteEntry(QFile *file, const LogEntry &entry)
+{
+	const QString raw = QString::fromUtf8(entry.message);
+	const QString sanitized_msg = sanitize ? SanitizeLogMessage(raw) : raw;
+	const QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
+	chiaki_log_cb_print(entry.level, sanitized_utf8.constData(), nullptr);
+
+	if(file && file->isOpen())
+	{
+		static const QString date_format = QStringLiteral("yyyy-MM-dd HH:mm:ss:zzzzzz");
+		const QString str = QStringLiteral("[%1] [%2] %3\n").arg(
+				entry.timestamp.toString(date_format),
+				QString(chiaki_log_level_char(entry.level)),
+				sanitized_msg);
+		file->write(str.toLocal8Bit());
+	}
+}
+
+void SessionLog::WriterLoop()
+{
+	QFile local_file;
+	QFile *file_ptr = nullptr;
+	if(!log_filename.isEmpty())
+	{
+		local_file.setFileName(log_filename);
+		if(local_file.open(QIODevice::ReadWrite))
+			file_ptr = &local_file;
+		else
+			chiaki_log_cb_print(CHIAKI_LOG_WARNING, "Failed to open session log file for writing", nullptr);
+	}
+
+	std::deque<LogEntry> batch;
+	for(;;)
+	{
+		{
+			std::unique_lock<std::mutex> lock(queue_mutex);
+			queue_cv.wait(lock, [this]() { return writer_stop || !queue.empty(); });
+			if(queue.empty() && writer_stop)
+				break;
+			batch.swap(queue);
+		}
+		for(const LogEntry &entry : batch)
+			WriteEntry(file_ptr, entry);
+		batch.clear();
+		if(file_ptr)
+			file_ptr->flush();
+	}
+	if(file_ptr)
+	{
+		file_ptr->flush();
+		file_ptr->close();
 	}
 }
 
 void SessionLog::Log(ChiakiLogLevel level, const char *msg)
 {
-	QString sanitized_msg = sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
-	QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
-	const char *output_msg = sanitized_utf8.constData();
-
-	// Check if we're shutting down - if so, skip file logging
-	if(shutdown.loadRelaxed())
+	if(!msg)
+		return;
+	bool queued = false;
+	if(!shutdown.loadRelaxed())
 	{
-		chiaki_log_cb_print(level, output_msg, nullptr);
+		constexpr size_t kMaxQueuedLogEntries = 4096;
+		std::lock_guard<std::mutex> lock(queue_mutex);
+		if(!writer_stop && queue.size() < kMaxQueuedLogEntries)
+		{
+			queue.push_back(LogEntry{ QDateTime::currentDateTime(), level, QByteArray(msg) });
+			queued = true;
+		}
+	}
+	if(queued)
+	{
+		queue_cv.notify_one();
 		return;
 	}
-
-	chiaki_log_cb_print(level, output_msg, nullptr);
-
-	QMutexLocker lock(&file_mutex);
-	if(file && !shutdown.loadRelaxed())
-	{
-		static const QString date_format = "yyyy-MM-dd HH:mm:ss:zzzzzz";
-		QString str = QString("[%1] [%2] %3\n").arg(
-				QDateTime::currentDateTime().toString(date_format),
-				QString(chiaki_log_level_char(level)),
-				sanitized_msg);
-
-		file->write(str.toLocal8Bit());
-		file->flush();
-	}
+	const QString sanitized_msg = sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
+	const QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
+	chiaki_log_cb_print(level, sanitized_utf8.constData(), nullptr);
 }
 
 class SessionLogPrivate

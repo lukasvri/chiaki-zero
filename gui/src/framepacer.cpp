@@ -19,13 +19,47 @@
 namespace {
 int64_t now_us() { return static_cast<int64_t>(chiaki_time_now_monotonic_us()); }
 
-// Sleep until the deadline: coarse sleep (1 ms timer resolution is set by main) and a short spin.
-void sleep_until_us(int64_t deadline)
+#ifdef _WIN32
+struct HiResTimer
+{
+	HANDLE handle = nullptr;
+	HiResTimer()
+	{
+#ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+		handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+#endif
+	}
+	~HiResTimer()
+	{
+		if (handle)
+			CloseHandle(handle);
+	}
+	HiResTimer(const HiResTimer &) = delete;
+	HiResTimer &operator=(const HiResTimer &) = delete;
+};
+#endif
+
+// Sleep until the deadline: Windows high-resolution waitable timer (~0.3 ms accuracy, minimal CPU spin),
+// falling back to coarse sleep + short yield on other platforms.
+void sleep_until_us(int64_t deadline, void *timer_handle)
 {
 	for (;;) {
 		const int64_t left = deadline - now_us();
 		if (left <= 0)
 			return;
+#ifdef _WIN32
+		if (timer_handle && left > 600) {
+			LARGE_INTEGER due;
+			// Negative 100 ns units = relative wait; wake 400 us early for final sub-ms spin.
+			due.QuadPart = -static_cast<LONGLONG>((left - 400) * 10);
+			if (SetWaitableTimer(static_cast<HANDLE>(timer_handle), &due, 0, nullptr, nullptr, FALSE)) {
+				WaitForSingleObject(static_cast<HANDLE>(timer_handle), INFINITE);
+				continue;
+			}
+		}
+#else
+		(void)timer_handle;
+#endif
 		if (left > 1500)
 			std::this_thread::sleep_for(std::chrono::microseconds(left - 1200));
 		else
@@ -155,6 +189,12 @@ void FramePacer::Loop()
 	double base = static_cast<double>(interval_us);
 	int64_t next = 0, last_arrival = 0;
 	int64_t target_hold = 4000;
+#ifdef _WIN32
+	HiResTimer hires_timer;
+	void *timer_handle = hires_timer.handle;
+#else
+	void *timer_handle = nullptr;
+#endif
 	for (;;) {
 		int64_t front_arrival;
 		{
@@ -167,7 +207,7 @@ void FramePacer::Loop()
 		}
 		if (!next || front_arrival > next + static_cast<int64_t>(base / 2))
 			next = front_arrival + target_hold; // (re)start: no frame for a while
-		sleep_until_us(next);
+		sleep_until_us(next, timer_handle);
 		Entry e;
 		size_t depth;
 		int64_t hold;

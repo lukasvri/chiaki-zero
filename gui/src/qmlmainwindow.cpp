@@ -7380,7 +7380,15 @@ void QmlMainWindow::render()
             // Deband (settings balancedDeband, default on): libplacebo's default deband removes the stripes the
             // PS5's 8-bit stream leaves in dark skies (user screenshot 2026-12-06). Offline on the city/bamboo
             // stills: PSNR Y -0.08 dB, edge and texture detail unchanged (lap_flat 0.80 -> 0.84 from the grain).
-            balanced_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &pl_deband_default_params : nullptr;
+            static const struct pl_deband_params game_deband_params = []() {
+                struct pl_deband_params p = pl_deband_default_params;
+                p.iterations = 1;
+                p.threshold = 2.5f; // removes 8-bit sky banding while preserving fine game textures
+                p.radius = 12.0f;
+                p.grain = 1.5f;
+                return p;
+            }();
+            balanced_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &game_deband_params : nullptr;
             render_params = &balanced_params;
         }
         if (render_params->deinterlace_params)
@@ -7401,7 +7409,15 @@ void QmlMainWindow::render()
             p.antiringing_strength = 0.5f;
             return p;
         }();
-        best_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &pl_deband_default_params : nullptr;
+        static const struct pl_deband_params best_deband_params = []() {
+            struct pl_deband_params p = pl_deband_default_params;
+            p.iterations = 1;
+            p.threshold = 2.5f;
+            p.radius = 12.0f;
+            p.grain = 1.5f;
+            return p;
+        }();
+        best_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &best_deband_params : nullptr;
         render_params = &best_params;
         if (render_params->deinterlace_params)
             this->renderparams_opts->params.deinterlace_params = render_params->deinterlace_params;

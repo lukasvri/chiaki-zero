@@ -7,8 +7,14 @@
 
 #include <QString>
 #include <QDir>
-#include <QMutex>
+#include <QByteArray>
+#include <QDateTime>
 #include <QAtomicInteger>
+
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 class QFile;
 class StreamSession;
@@ -18,14 +24,28 @@ class SessionLog
 	friend class SessionLogPrivate;
 
 	private:
+		struct LogEntry
+		{
+			QDateTime timestamp;
+			ChiakiLogLevel level;
+			QByteArray message;
+		};
+
 		StreamSession *session;
 		ChiakiLog log;
-		QFile *file;
-		QMutex file_mutex;
+		QString log_filename;
 		QAtomicInteger<bool> shutdown;
 		bool sanitize;
 
+		std::mutex queue_mutex;
+		std::condition_variable queue_cv;
+		std::deque<LogEntry> queue;
+		bool writer_stop = false;
+		std::thread writer_thread;
+
 		void Log(ChiakiLogLevel level, const char *msg);
+		void WriterLoop();
+		void WriteEntry(QFile *file, const LogEntry &entry);
 
 	public:
 		SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize);
