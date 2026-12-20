@@ -24,7 +24,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_fec_decode(uint8_t *frame_buf, size_t unit_
 
 	ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
 
-	int *jerasures = calloc(erasures_count + 1, sizeof(int));
+	int jerasures_stack[513];
+	uint8_t *data_ptrs_stack[512];
+	uint8_t *coding_ptrs_stack[512];
+
+	int *jerasures = erasures_count <= 512 ? jerasures_stack : calloc(erasures_count + 1, sizeof(int));
 	if(!jerasures)
 	{
 		err = CHIAKI_ERR_MEMORY;
@@ -33,14 +37,14 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_fec_decode(uint8_t *frame_buf, size_t unit_
 	memcpy(jerasures, erasures, erasures_count * sizeof(int));
 	jerasures[erasures_count] = -1;
 
-	uint8_t **data_ptrs = calloc(k, sizeof(uint8_t *));
+	uint8_t **data_ptrs = k <= 512 ? data_ptrs_stack : calloc(k, sizeof(uint8_t *));
 	if(!data_ptrs)
 	{
 		err = CHIAKI_ERR_MEMORY;
 		goto error_jerasures;
 	}
 
-	uint8_t **coding_ptrs = calloc(m, sizeof(uint8_t *));
+	uint8_t **coding_ptrs = m <= 512 ? coding_ptrs_stack : calloc(m, sizeof(uint8_t *));
 	if(!coding_ptrs)
 	{
 		err = CHIAKI_ERR_MEMORY;
@@ -64,11 +68,14 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_fec_decode(uint8_t *frame_buf, size_t unit_
 	else
 		err = CHIAKI_ERR_SUCCESS;
 
-	free(coding_ptrs);
+	if(coding_ptrs != coding_ptrs_stack)
+		free(coding_ptrs);
 error_data_ptrs:
-	free(data_ptrs);
+	if(data_ptrs != data_ptrs_stack)
+		free(data_ptrs);
 error_jerasures:
-	free(jerasures);
+	if(jerasures != jerasures_stack)
+		free(jerasures);
 error_matrix:
 	free(matrix);
 	return err;
