@@ -67,7 +67,7 @@ SettingsPage {
         const t = new Date(Chiaki.settings.lastLocationTime);
         const when = isNaN(t.getTime()) ? "" : " " + qsTr("on %1").arg(Qt.formatDateTime(t, "d MMM HH:mm"));
         return last === "home" ? qsTr("Your last stream used Home%1.").arg(when)
-                               : qsTr("Your last stream used Away (internet / PSN)%1.").arg(when);
+                               : qsTr("Your last stream used Away (internet / Tailscale / PSN)%1.").arg(when);
     }
     // Bitrate the PS5 uses when the stored bitrate is 0 ("automatic"), per resolution preset.
     function autoMbps(resolution) {
