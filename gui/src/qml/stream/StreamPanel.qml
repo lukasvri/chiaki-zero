@@ -1078,7 +1078,7 @@ FocusScope {
                                     return qsTr("Paused in No filter / Original (%1+R)").arg(panel.mod);
                                 switch (Chiaki.settings.videoPreset) {
                                 case 0: return qsTr("Fast: least GPU work (bilinear + sharpening)");
-                                case 3: return qsTr("Balanced: spline16 + sharp colour edges + sharpening, recommended");
+                                case 3: return qsTr("Balanced: Spline16 + colour edges + Clarity1440, recommended");
                                 case 4: return qsTr("Best: lanczos (anti-ringing) + sharp colour edges + sharpening, a little more GPU work");
                                 case 5: return qsTr("Custom: your renderer settings");
                                 case 1: return qsTr("Currently: Standard (older choice)");

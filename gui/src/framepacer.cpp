@@ -11,6 +11,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <avrt.h>
 #elif defined(__APPLE__)
 #include <pthread.h>
 #include <pthread/qos.h>
@@ -192,6 +193,14 @@ void FramePacer::Loop()
 #ifdef _WIN32
 	HiResTimer hires_timer;
 	void *timer_handle = hires_timer.handle;
+	DWORD mmcss_task_idx = 0;
+	HANDLE mmcss_handle = AvSetMmThreadCharacteristicsW(L"Games", &mmcss_task_idx);
+	if (mmcss_handle)
+		AvSetMmThreadPriority(mmcss_handle, AVRT_PRIORITY_CRITICAL);
+	struct MmcssGuard {
+		HANDLE h;
+		~MmcssGuard() { if (h) AvRevertMmThreadCharacteristics(h); }
+	} mmcss_guard{mmcss_handle};
 #else
 	void *timer_handle = nullptr;
 #endif
