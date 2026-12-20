@@ -23,7 +23,7 @@ endif()
 
 # Product identity shown to the user (window title, dialogs). The settings store keeps the upstream
 # organisation/application name; changing that is a separate decision.
-set(CHIAKI_APP_DISPLAY_NAME "RemotePlay" CACHE STRING "User-visible application name")
+set(CHIAKI_APP_DISPLAY_NAME "Chiaki-Zero" CACHE STRING "User-visible application name")
 # Public source repository of this build (shown in About). Empty until the repository exists.
 set(CHIAKI_FORK_SOURCE_URL "" CACHE STRING "URL of the public source repository of this build")
 

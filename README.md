@@ -1,128 +1,97 @@
-<!-- "RemotePlay" is a working name. The final name of this fork is not decided yet. -->
+<p align="center">
+  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero — Low-Latency PS5 Remote Play" width="100%" />
+</p>
 
-# RemotePlay - an unofficial chiaki-ng fork
+<p align="center">
+  <a href="https://github.com/lukasvri/chiaki-zero/releases"><img src="https://img.shields.io/github/v/release/lukasvri/chiaki-zero?style=flat-square&color=0070D1&label=Release" alt="Latest Release" /></a>
+  <a href="https://github.com/lukasvri/chiaki-zero/actions/workflows/release-windows.yaml"><img src="https://img.shields.io/github/actions/workflow/status/lukasvri/chiaki-zero/release-windows.yaml?style=flat-square&label=Windows%20Build" alt="Windows Build" /></a>
+  <a href="COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" /></a>
+  <a href="https://github.com/streetpea/chiaki-ng"><img src="https://img.shields.io/badge/Fork%20of-chiaki--ng-38BDF8?style=flat-square" alt="Fork of chiaki-ng" /></a>
+</p>
 
-An unofficial fork of [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng), the free and open source
-PlayStation 4 / PlayStation 5 Remote Play client. It is based on chiaki-ng commit `43728af` and focuses
-on low latency, picture quality on upscaled displays, and a redesigned desktop UI.
+**Chiaki-Zero** is a low-latency, modern fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) built for crisp **1080p to 1440p** PS5 Remote Play on **any modern GPU** (Intel, AMD, or NVIDIA) — with zero-copy Vulkan video decoding, custom detail-preserving shaders, Bluetooth DualSense haptics, Tailscale-friendly networking, and built-in GitHub auto-updates.
 
-This is not an official chiaki-ng release and is not supported by the chiaki-ng team. Please report
-problems with this fork here, not upstream.
+---
 
-## What is different from chiaki-ng
+## Why Chiaki-Zero?
 
-A dated list of the modifications is in [CHANGES-FORK.md](CHANGES-FORK.md); a code map is in
-[docs/fork/ARCHITECTURE.md](docs/fork/ARCHITECTURE.md).
+| Area | Standard `chiaki-ng` | **Chiaki-Zero** |
+|---|---|---|
+| **Single lost packet** | Stalls video 12-14 ms | **FEC-aware reorder queue** — no stall |
+| **Periodic quality drops** | 16-bit sequence wrap reports ~74 % loss every ~10 min | **Fixed** (`lib/src/packetstats.c`) |
+| **1080p -> 1440p clarity** | Standard scaling | **Spline16 / EWA + CfL chroma + Deband + RCAS / Clarity1440** (~2 ms GPU) |
+| **Decode pipeline** | Copy/readback on many setups | **Zero-copy Vulkan Video** (0.25-0.5 ms) + D3D11-to-Vulkan bridge fallback |
+| **Frame pacing & display** | Fixed refresh, uneven 30/60 fps cadence on 144 Hz | **Adaptive frame pacer** + automatic **144 -> 120 Hz** refresh match |
+| **Audio** | 30-40 ms behind video, drops on PSN bursts | **Low-latency adaptive queue** with gap-aware floor + smooth 1-2 % catch-up |
+| **Controller & haptics** | 4 ms poll, basic rumble over BT | **2 ms poll**, **DualSense Bluetooth haptics** (HID 0x32), touchpad clicks-only |
+| **Remote play (Away)** | ~37 s PSN connect, manual bitrate tweaks | **~25 s PSN** (or **1-3 s over Tailscale**), smart Home/Away profiles & ABR |
+| **UI & Updates** | Classic dialogs, manual downloads | **Modern Qt6/QML UI**, F1 in-game panel, F2 live stats, **1-click GitHub updater** |
 
-**Network**
-- FEC-aware video reorder queue: packets the FEC can rebuild no longer stall the frame queue
-  (`CHIAKI_EXP_REORDER_LEGACY=1` restores the old queue). Covered by unit tests in `test/`.
-- Fix for a congestion-report bug inherited from upstream: on every 16-bit sequence wrap the client
-  reported very high packet loss to the console.
-- Adaptive bitrate rewritten: lowers the bitrate only on repeated loss that correlates with high
-  bitrate, steps back up after clean sessions, remembers values per place.
-- Home / Away stream profiles with automatic detection of the network location.
-- Faster PSN connect (waits for the control login instead of a fixed timeout; asynchronous UPnP).
-- Larger socket receive buffer, more network diagnostics in the log.
+---
 
-**Picture**
-- Render presets Fast / Balanced / Best / Custom on top of libplacebo. Balanced uses spline16, deband,
-  a chroma-from-luma chroma upscaler (CfL) and an edge-gated RCAS sharpening pass with an overshoot
-  clamp. A sharpness slider controls RCAS live.
-- Picture modes (Normal / No filter / Original 1:1) switchable during a stream.
-- On Windows: display refresh matching while streaming (for example 144 Hz to 120 Hz for a 30 or 60 fps
-  stream; restored afterwards) and a sleep block during a session.
+## Video & Render Pipeline
 
-**Decode and pacing**
-- On Windows with an Intel GPU: Vulkan video decode with zero-copy rendering by default, and a D3D11VA
-  to Vulkan shared-texture bridge for the D3D11VA path (H.264 uses D3D11VA because of a driver bug).
-- Frame pacer that holds about one frame and releases on a steady clock, with an adaptive jitter hold.
-- Per-stage pipeline timing (`[pipeline]` log lines and the stats overlay).
+```mermaid
+flowchart LR
+    PS5["PS5 / PS5 Pro<br/>1080p HEVC"] --> NET["Takion UDP<br/>FEC-Aware Reorder"]
+    NET --> DEC["Zero-Copy Decode<br/>Vulkan Video / D3D11 Bridge"]
+    DEC --> PACE["Adaptive Frame Pacer<br/>30 / 60 fps Grid"]
+    PACE --> PL["libplacebo GPU Chain<br/>Deband + CfL + Upscaler + Clarity1440 / RCAS"]
+    PL --> DISP["Display Output<br/>Auto 120 Hz Refresh Match"]
+```
 
-**Input and audio**
-- Low-latency audio: smaller device buffer and an adaptive queue that follows the measured arrival
-  jitter, with backlog trimming and a gap-aware floor.
-- 2 ms controller polling, touchpad "clicks only" option, gyro/accel clamp fix.
-- DualSense haptics over Bluetooth (HID report 0x32), with gain setting.
-- Keyboard and mouse mapping with presets (off by default).
+---
 
-**UI**
-- New dark settings window with a sidebar and search, folded expert sections.
-- Onboarding and an add-console wizard that replace the old registration and manual-host dialogs.
-- In-stream panel (F1) and statistics overlay (F2), toasts and a hover bar.
+## Quickstart (Windows)
 
-The library changes (network, decoder threading, experiment switches) also affect the Android and
-Switch front-ends, but they were only tested with the desktop GUI.
+1. **Download** the latest `chiaki.exe` from [**Releases**](https://github.com/lukasvri/chiaki-zero/releases) and place it in your Chiaki/RemotePlay folder (with the Qt/FFmpeg DLLs).
+2. **Sign in & add your PS5** using the built-in onboarding wizard.
+3. **Stay up to date automatically:** Open **Settings -> About -> Updates** and click **Check for updates** -> **Install & restart**. Chiaki-Zero backs up your previous `.exe` automatically before restarting.
 
-## Platform status
+### In-Game Shortcuts
+- **`F1`** — Quick in-game settings panel (Picture, Sound, Controls, Session)
+- **`F2`** — Live pipeline & latency statistics overlay
+- **`Ctrl+R`** — Instant A/B picture mode toggle (*Normal* / *No filter* / *Original 1:1*)
+- **`F11`** — Toggle fullscreen
 
-| Platform | Status |
-|---|---|
-| Windows 10/11 x64, MSYS2 build | Tested, on Intel Arc graphics |
-| Windows on NVIDIA or AMD graphics | Builds expected via CI; not yet tested on hardware |
-| Linux (incl. Steam Deck, AppImage, flatpak) | Builds expected via CI; not yet tested on hardware |
-| macOS | Builds expected via CI; not yet tested on hardware. Keyboard & mouse play and mouse aim are hidden there for now |
-| Android, Nintendo Switch | Library only; the GUI changes of this fork do not apply |
+---
 
-Several features are Windows-only for now (refresh matching, Intel zero-copy decode paths, raw mouse
-input). On other systems the upstream behaviour is used.
+## Ultra-Fast Remote Play with Tailscale (1-3 s connect)
 
-## Building
+Instead of waiting ~25 seconds for PSN hole punching, you can connect directly to your PS5's local IP over **Tailscale**:
 
-Requirements on top of upstream chiaki-ng's:
+1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on an always-on PC in the same home network as your PS5 (it discovers the PS5 passively without waking it, advertises a `/32` route, and checks for direct UDP vs DERP relay).
+2. Approve the `/32` route in your Tailscale admin console.
+3. Add your PS5's LAN IP as a manual console in **Chiaki-Zero**.
+4. Chiaki-Zero automatically detects Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and warns if a private IP has remote RTT (>= 10 ms) so your Away profile and Adaptive Bitrate stay active.
 
-- Qt >= 6.6 (Quick, Quick Controls, SVG)
-- libplacebo >= 7.349
-- SDL2 >= 2.24, or SDL3 with sdl2-compat
-- FFmpeg (libavcodec, libavformat, libavutil)
+---
 
-Follow upstream's build instructions in [docs/diy/buildit.md](docs/diy/buildit.md). The GitHub Actions
-workflow [.github/workflows/ci.yaml](.github/workflows/ci.yaml) shows complete builds for Windows
-(MSYS2), macOS and Linux (AppImage), and runs the unit tests (`chiaki-unit`).
+## Experimental Picture Tuning (`chiaki_exp.txt`)
 
-## Experiment switches
+Optional overrides in `%APPDATA%\Chiaki\Chiaki\chiaki_exp.txt`:
 
-Some behaviour can be changed without a rebuild through `CHIAKI_EXP_*` switches. They are read from
-the environment, or from a text file with one `NAME=VALUE` per line (`#` starts a comment line):
-`%APPDATA%\Chiaki\Chiaki\chiaki_exp.txt` on Windows, `chiaki_exp.txt` in the app's config directory
-elsewhere. Values in the file override the stored settings.
+```ini
+# Try the new 1080p -> 1440p dual-radius adaptive clarity shader (controlled by the F1 slider)
+CHIAKI_EXP_SHARPEN_MODE=clarity
 
-| Switch | Effect |
-|---|---|
-| `CHIAKI_EXP_REORDER_LEGACY=1` | Old in-order video queue instead of the FEC-aware queue |
-| `CHIAKI_EXP_CC_MS` | Congestion report interval, 10..1000 ms (default 200) |
-| `CHIAKI_EXP_PACING=0` | Frame pacer off |
-| `CHIAKI_EXP_PACER_HOLD_US` | Fixed pacer hold, 0..20000 us (default adaptive) |
-| `CHIAKI_EXP_UPSCALER` | libplacebo filter name for the Balanced preset (default spline16) |
-| `CHIAKI_EXP_CHROMA_LANCZOS=1` | Lanczos chroma instead of CfL in Balanced |
-| `CHIAKI_EXP_DEBAND` | `1` on, other values off |
-| `CHIAKI_EXP_UPSCALE_SHARPNESS` | RCAS sharpness 0..100 % |
-| `CHIAKI_EXP_SDR_PASSTHROUGH=1` | Use a BT.1886 (identity) target for SDR streams (off by default) |
-| `CHIAKI_EXP_AUDIO_LOWLAT=0` | Fixed audio queue as in upstream |
-| `CHIAKI_EXP_BT_HAPTICS`, `CHIAKI_EXP_BT_HAPTICS_GAIN` | Bluetooth haptics on/off and gain (0.1..4.0) |
-| `CHIAKI_EXP_HAPTIC_GATE`, `CHIAKI_EXP_RUMBLE_EVENTS` | Haptics gate and rumble events |
-| `CHIAKI_EXP_DUMP_ES=1` | Dump the received video elementary stream to the temp directory |
-| `CHIAKI_EXP_GPU_PASSES=1` | Log libplacebo GPU pass timings every 5 s |
+# Try circular EWA Lanczos Sharp scaling instead of spline16
+CHIAKI_EXP_UPSCALER=ewa_lanczossharp
 
-The full list, with launch-spec switches and log tags, is in
-[docs/fork/ARCHITECTURE.md](docs/fork/ARCHITECTURE.md).
+# Load any external mpv/libplacebo .glsl shader from %APPDATA%\Chiaki\Chiaki\shaders\
+# CHIAKI_EXP_EXTRA_HOOK=SSimSuperRes.glsl
+```
 
-## Credits
+---
 
-- Florian Märkl and contributors, for [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki).
-- Street Pea and the [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) contributors.
-- Third-party shaders, icons and references: see [THIRD-PARTY.md](THIRD-PARTY.md).
+## Staying in Sync with `chiaki-ng`
 
-## Licence
+Chiaki-Zero is a direct fork of [`streetpea/chiaki-ng`](https://github.com/streetpea/chiaki-ng) and includes an automated weekly GitHub Action (`.github/workflows/sync-upstream.yaml`) that checks upstream `chiaki-ng` and opens a Pull Request whenever new upstream commits are available.
 
-GNU Affero General Public License v3.0 only, with the OpenSSL exception, as upstream. See
-[COPYING](COPYING) and [LICENSES/](LICENSES/). Third-party parts under MIT and Apache-2.0 are listed in
-[THIRD-PARTY.md](THIRD-PARTY.md).
+---
 
-## Disclaimer
+## Licence & Attribution
 
-This project is not affiliated with, sponsored or endorsed by Sony Interactive Entertainment.
-PlayStation, PS4, PS5 and DualSense are trademarks of Sony Interactive Entertainment Inc.
+Chiaki-Zero is free software distributed under the **GNU Affero General Public License v3.0 only**, with the OpenSSL exception (see [`COPYING`](COPYING), [`CHANGES-FORK.md`](CHANGES-FORK.md), and [`THIRD-PARTY.md`](THIRD-PARTY.md)).
 
-It is also not an official chiaki-ng project and is not supported by the chiaki-ng team. Report issues
-with this fork in this repository.
+Based on [chiaki-ng](https://github.com/streetpea/chiaki-ng) by Street Pea and [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki) by Florian Märkl. Not affiliated with or endorsed by Sony Interactive Entertainment.

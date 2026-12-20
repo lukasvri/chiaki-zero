@@ -1,0 +1,56 @@
+name: Sync Upstream chiaki-ng
+
+# Keeps Chiaki-Zero up to date with streetpea/chiaki-ng by checking weekly (or on demand)
+# and opening a Pull Request whenever new upstream commits arrive.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Every Monday at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-upstream:
+    name: Check & open PR for new chiaki-ng commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream chiaki-ng and create sync PR if ahead
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/streetpea/chiaki-ng.git
+          git fetch upstream main
+
+          AHEAD=$(git rev-list --count HEAD..upstream/main)
+          echo "Upstream chiaki-ng commits ahead of main: $AHEAD"
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "Already up to date with streetpea/chiaki-ng."
+            exit 0
+          fi
+
+          git checkout -B upstream-sync main
+          if git merge --no-edit upstream/main; then
+            git push -f origin upstream-sync
+            if ! gh pr list --head upstream-sync --state open --json number --jq '.[0].number' | grep -q '[0-9]'; then
+              gh pr create \
+                --base main \
+                --head upstream-sync \
+                --title "Sync upstream chiaki-ng ($AHEAD new commits)" \
+                --body "Automated sync from [streetpea/chiaki-ng](https://github.com/streetpea/chiaki-ng) (\`main\`). Review CI checks and merge when ready."
+            fi
+          else
+            echo "::warning::Merge conflict with upstream chiaki-ng; manual merge required."
+            git merge --abort || true
+            exit 1
+          fi
