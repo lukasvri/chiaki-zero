@@ -44,6 +44,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->frame_recovered = false;
 	decoder->held_count = 0;
 	decoder->held_bursts = 0;
+	decoder->packet = NULL;
+	decoder->spare_frame = NULL;
 	decoder->synthetic_packet_pts = 0;
 	decoder->synthetic_framerate = (AVRational){max_fps > 0 ? (int)max_fps : 60, 1};
 	decoder->synthetic_time_base = (AVRational){1, 1000000};
@@ -137,6 +139,15 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 		CHIAKI_LOGE(log, "Failed to open codec context");
 		goto error_codec_context;
 	}
+	decoder->packet = av_packet_alloc();
+	decoder->spare_frame = av_frame_alloc();
+	if(!decoder->packet || !decoder->spare_frame)
+	{
+		CHIAKI_LOGE(log, "Failed to allocate reusable AVPacket/AVFrame");
+		av_packet_free(&decoder->packet);
+		av_frame_free(&decoder->spare_frame);
+		goto error_codec_context;
+	}
 	chiaki_mutex_unlock(&decoder->mutex);
 	return CHIAKI_ERR_SUCCESS;
 error_codec_context:
@@ -155,6 +166,8 @@ CHIAKI_EXPORT void chiaki_ffmpeg_decoder_fini(ChiakiFfmpegDecoder *decoder)
 	for(int i = 0; i < decoder->held_count; i++)
 		av_frame_free(&decoder->held[i]);
 	decoder->held_count = 0;
+	av_packet_free(&decoder->packet);
+	av_frame_free(&decoder->spare_frame);
 	avcodec_free_context(&decoder->codec_context);
 	if(decoder->hw_device_ctx)
 		av_buffer_unref(&decoder->hw_device_ctx);
@@ -192,8 +205,8 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	ChiakiFfmpegDecoder *decoder = user;
 
 	chiaki_mutex_lock(&decoder->mutex);
+	const uint64_t now_us = chiaki_time_now_monotonic_us();
 	{
-		const uint64_t now_us = chiaki_time_now_monotonic_us();
 		const double size = (double)buf_size;
 		if(!decoder->content_win_start_us)
 			decoder->content_win_start_us = now_us;
@@ -221,7 +234,7 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	decoder->frame_recovered = frame_recovered;
 	if(decoder->synthetic_last_sample_time_us)
 	{
-		double observed_duration_us = (double)(chiaki_time_now_monotonic_us() - decoder->synthetic_last_sample_time_us);
+		double observed_duration_us = (double)(now_us - decoder->synthetic_last_sample_time_us);
 		int64_t delivered_frames = (int64_t)frames_lost + 1;
 		double default_duration_us = chiaki_ffmpeg_decoder_default_frame_duration_us((unsigned int)decoder->synthetic_framerate.num);
 		if(delivered_frames > 1)
@@ -258,7 +271,7 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 			decoder->synthetic_candidate_count = 0;
 		}
 	}
-	decoder->synthetic_last_sample_time_us = chiaki_time_now_monotonic_us();
+	decoder->synthetic_last_sample_time_us = now_us;
 
 	int64_t synthetic_duration_pts = (int64_t)(decoder->synthetic_frame_duration_us + 0.5);
 	if(synthetic_duration_pts < 1)
@@ -266,7 +279,8 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	if(frames_lost > 0)
 		decoder->synthetic_packet_pts += synthetic_duration_pts * (int64_t)frames_lost;
 
-	AVPacket *packet = av_packet_alloc();
+	AVPacket *packet = decoder->packet;
+	av_packet_unref(packet);
 	packet->data = buf;
 	packet->size = buf_size;
 	packet->pts = decoder->synthetic_packet_pts;
@@ -274,7 +288,7 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	packet->duration = synthetic_duration_pts;
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
 	// Only the low pointer-width bits survive on 32-bit builds; the reader subtracts modulo pointer width.
-	packet->opaque = (void *)(uintptr_t)chiaki_time_now_monotonic_us();
+	packet->opaque = (void *)(uintptr_t)now_us;
 #endif
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 8, 100)
 	packet->time_base = decoder->synthetic_time_base;
@@ -314,12 +328,12 @@ send_packet:
 			goto hell;
 		}
 	}
-	av_packet_free(&packet);
+	av_packet_unref(packet);
 	chiaki_mutex_unlock(&decoder->mutex);
 	decoder->frame_available_cb(decoder, decoder->frame_available_cb_user);
 	return true;
 hell:
-	av_packet_free(&packet);
+	av_packet_unref(packet);
 	chiaki_mutex_unlock(&decoder->mutex);
 	return false;
 }
@@ -332,18 +346,22 @@ CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDec
 	// waiting, the frame-available callback fires again after unlock so none is skipped.
 	while(true)
 	{
-		AVFrame *next_frame = av_frame_alloc();
-		if(!next_frame)
-			break;
-		int r = avcodec_receive_frame(decoder->codec_context, next_frame);
+		if(!decoder->spare_frame)
+		{
+			decoder->spare_frame = av_frame_alloc();
+			if(!decoder->spare_frame)
+				break;
+		}
+		int r = avcodec_receive_frame(decoder->codec_context, decoder->spare_frame);
 		if(r)
 		{
 			if(r != AVERROR(EAGAIN))
 				CHIAKI_LOGE(decoder->log, "Decoding with FFMPEG failed");
-			av_frame_free(&next_frame);
+			av_frame_unref(decoder->spare_frame);
 			break;
 		}
-		held_push(decoder, next_frame);
+		held_push(decoder, decoder->spare_frame);
+		decoder->spare_frame = NULL;
 	}
 	AVFrame *frame = held_pop(decoder);
 	const bool more_frames = decoder->held_count > 0;

@@ -62,6 +62,9 @@ struct chiaki_ffmpeg_decoder_t
 	AVFrame *held[3];
 	int held_count;
 	uint32_t held_bursts;
+	// Reusable AVPacket and spare AVFrame to avoid per-frame FFmpeg heap allocations.
+	AVPacket *packet;
+	AVFrame *spare_frame;
 };
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *decoder, ChiakiLog *log,
