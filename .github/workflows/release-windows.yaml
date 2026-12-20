@@ -1,7 +1,7 @@
-name: Release Windows (chiaki.exe)
+name: Release Chiaki-Zero (Windows)
 
-# Builds chiaki.exe on Windows (MSYS2) and publishes a GitHub Release so the in-app
-# "Check for updates" button can download and install it automatically.
+# Builds a complete portable Chiaki-Zero Windows package + standalone chiaki.exe
+# and publishes a GitHub Release so the in-app updater works with one click.
 
 on:
   push:
@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2026.12.20)'
+        description: 'Release tag (e.g. v1.0.0)'
         required: true
-        default: 'v2026.12.20'
+        default: 'v1.0.0'
 
 permissions:
   contents: write
