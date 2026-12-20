@@ -50,7 +50,8 @@
 vec4 hook()
 {
 	vec2 p = LUMA_pos + vec2(SHIFT_X, SHIFT_Y) * LUMA_pt;
-	float l = 0.25 * LUMA_tex(p - vec2(LUMA_pt.x, 0.0)).x + 0.5 * LUMA_tex(p).x + 0.25 * LUMA_tex(p + vec2(LUMA_pt.x, 0.0)).x;
+	// Two bilinear taps at +-0.5 px are algebraically identical to the 0.25/0.5/0.25 3-tap filter.
+	float l = 0.5 * LUMA_tex(p - vec2(0.5 * LUMA_pt.x, 0.0)).x + 0.5 * LUMA_tex(p + vec2(0.5 * LUMA_pt.x, 0.0)).x;
 	return vec4(l, 0.0, 0.0, 1.0);
 }
 
