@@ -7,6 +7,8 @@ on:
 jobs:
   create-release:
     name: Upload release
+    # Upstream release process (needs upstream secrets); every other job depends on this one
+    if: github.repository == 'chiaki-ng/chiaki-ng'
     runs-on: ubuntu-latest
     # RELEASE_PAT is an environment secret, so publishing waits for approval
     environment: release

@@ -200,6 +200,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_init(ChiakiSession *session, Chiaki
 	session->should_stop = false;
 	session->ctrl_session_id_received = false;
 	session->ctrl_login_pin_requested = false;
+	session->ctrl_login_succeeded = false;
 	session->login_pin_entered = false;
 	session->psn_regist_succeeded = false;
 	session->stream_connection_switch_received = false;
@@ -401,6 +402,17 @@ static bool session_check_state_pred_ctrl_start(void *user)
 		   || session->ctrl_login_pin_requested;
 }
 
+// Before the data hole punch. Over PSN (RUDP) the console sends the Session ID only after the data
+// connection is punched, and the punch runs after this wait, so waiting for the Session ID alone always
+// ran into the full 10 s timeout (seen in every remote log: punch at exactly ctrl start + 10.0 s).
+// Login success is the console's "ctrl is ready" there. LAN sessions keep waiting for the Session ID.
+static bool session_check_state_pred_ctrl_ready(void *user)
+{
+	ChiakiSession *session = user;
+	return session_check_state_pred_ctrl_start(user)
+		   || (session->rudp && session->ctrl_login_succeeded);
+}
+
 static bool session_check_state_pred_pin(void *user)
 {
 	ChiakiSession *session = user;
@@ -523,7 +535,7 @@ static void *session_thread_func(void *arg)
 	if(err != CHIAKI_ERR_SUCCESS)
 		QUIT(quit);
 
-	err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_check_state_pred_ctrl_start, session);
+	err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_check_state_pred_ctrl_ready, session);
 	CHECK_STOP(quit_ctrl);
 
 	if(session->ctrl_failed)
@@ -560,8 +572,8 @@ static void *session_thread_func(void *arg)
 		free(session->login_pin);
 		session->login_pin = NULL;
 		session->login_pin_size = 0;
-		// wait for session id or new login pin request
-		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_check_state_pred_ctrl_start, session);
+		// wait for session id (PSN: login success) or new login pin request
+		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_CTRL_START_MS, session_check_state_pred_ctrl_ready, session);
 		CHECK_STOP(quit_ctrl);
 	}
 

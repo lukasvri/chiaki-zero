@@ -5,16 +5,32 @@ import QtQuick.Controls.Material
 
 import org.streetpea.chiaking
 
+import "ui"
+
+// App shell: the StackView with the home screen / stream / connect screens, in-stream overlays
+// (StreamOverlayHost), notifications and the modal question dialogs. Other screens navigate through
+// the root.* functions below.
 Item {
     id: root
     property list<Item> restoreFocusItems
     property bool initialAsk: false
-    readonly property bool preferSeparateStreamSettingsWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
-    property bool useSeparateStreamSettingsWindows: false
-    Material.theme: Material.Dark
-    Material.accent: "#00a7ff"
+    // Which screen is the root of the stack: "main" | "stream" | "psn" | "autoConnect"
+    property string rootView: "main"
+    readonly property bool sessionActive: !!Chiaki.session && rootView === "stream"
+    // Hints follow the input device last used (controller glyphs or keyboard keys). The backend
+    // debounces the switch (QmlController / main.cpp input filter).
+    readonly property bool usingController: Chiaki.lastInputFromController
+    property alias notifications: notificationHost
+    property int knownControllerCount: 0
 
+    Material.theme: Material.Dark
+
+    // Glyph image for a controller face button. name: cross | moon | box | pyramid, or the hint
+    // actions confirm | back | alt | alt2. Follows the controller type (PlayStation / Steam Deck).
     function controllerButton(name) {
+        const actions = { confirm: "cross", back: "moon", alt: "box", alt2: "pyramid" };
+        if (actions[name])
+            name = actions[name];
         let type = "deck";
         for (let i = 0; i < Chiaki.controllers.length; ++i) {
             if (Chiaki.controllers[i].playStation) {
@@ -24,6 +40,7 @@ Item {
         }
         return "image://svg/button-%1#%2".arg(type).arg(name);
     }
+
     function grabInput(item) {
         Chiaki.window.grabInput();
         restoreFocusItems.push(Window.window.activeFocusItem);
@@ -38,140 +55,84 @@ Item {
             item.forceActiveFocus(Qt.TabFocusReason);
     }
 
-    function autoRegister(auto, host, ps5) {
-        if(auto)
-            Chiaki.autoRegister()
-        else
-            showRegistDialog(host, ps5);
-    }
-
+    // ---- in-stream overlays live in StreamOverlayHost.qml (overlayHost); these forward to it ----
     function openDisplaySettings() {
-        useSeparateStreamSettingsWindows = preferSeparateStreamSettingsWindows;
-        const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
-        if(loader.status == Loader.Ready)
-        {
-            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || colorMappingSettingsRect.opacity)
-                closeDialog();
-            displaySettingsRect.opacity = 0.8;
-            grabInput(loader);
-            if (!loader.item.restoreFocusItem) {
-                let item = loader.item.mainItem.nextItemInFocusChain();
-                if (item)
-                    item.forceActiveFocus(Qt.TabFocusReason);
-            } else {
-                loader.item.restoreFocusItem.forceActiveFocus(Qt.TabFocusReason);
-                loader.item.restoreFocusItem = null;
-            }
-        }
+        overlayHost.openDisplaySettings();
     }
     function openPlaceboSettings() {
-        if (!displaySettingsRect.opacity && !placeboSettingsRect.opacity && !colorMappingSettingsRect.opacity)
-            useSeparateStreamSettingsWindows = preferSeparateStreamSettingsWindows;
-        const loader = useSeparateStreamSettingsWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
-        if(loader.status == Loader.Ready)
-        {
-            if(placeboSettingsRect.opacity || displaySettingsRect.opacity || colorMappingSettingsRect.opacity)
-                closeDialog();
-            placeboSettingsRect.opacity = 0.8;
-            grabInput(loader);
-            if (!loader.item.restoreFocusItem) {
-                let item = loader.item.mainItem.nextItemInFocusChain();
-                if (item)
-                    item.forceActiveFocus(Qt.TabFocusReason);
-            } else {
-                loader.item.restoreFocusItem.forceActiveFocus(Qt.TabFocusReason);
-                loader.item.restoreFocusItem = null;
-            }
-        }
+        overlayHost.openPlaceboSettings();
     }
 
     function closeDialog() {
-       if(displaySettingsRect.opacity) {
-        displaySettingsRect.opacity = 0.0;
-        const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
-        loader.item.restoreFocusItem = Window.window.activeFocusItem;
-        releaseInput();
-        useSeparateStreamSettingsWindows = false;
-       }
-       else if(placeboSettingsRect.opacity) {
-        placeboSettingsRect.opacity = 0.0;
-        const loader = useSeparateStreamSettingsWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
-        loader.item.restoreFocusItem = Window.window.activeFocusItem;
-        releaseInput();
-        useSeparateStreamSettingsWindows = false;
-       }
-       else if(colorMappingSettingsRect.opacity) {
-        releaseInput();
-        colorMappingSettingsRect.opacity = 0.0;
-        const loader = useSeparateStreamSettingsWindows ? separateColorMappingSettingsLoader : colorMappingSettingsLoader;
-        loader.item.restoreFocusItem = Window.window.activeFocusItem;
-        root.openPlaceboSettings();
-       }
-       else
-        stack.pop();
+        if (!overlayHost.closeTop())
+            stack.pop();
     }
 
+    // ---- root screens ----
     function showMainView() {
-        if(displaySettingsRect.opacity) {
-            displaySettingsRect.opacity = 0.0;
-            const loader = useSeparateStreamSettingsWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInput();
-            useSeparateStreamSettingsWindows = false;
+        overlayHost.closeAll();
+        if (rootView === "main") {
+            // the home screen is the root already: just close what is on top of it
+            if (stack.depth > 1)
+                stack.pop(stack.get(0));
+            return;
         }
-        else if(placeboSettingsRect.opacity) {
-            placeboSettingsRect.opacity = 0.0;
-            const loader = useSeparateStreamSettingsWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInput();
-            useSeparateStreamSettingsWindows = false;
-        }
-        else if(colorMappingSettingsRect.opacity) {
-            colorMappingSettingsRect.opacity = 0.0;
-            const loader = useSeparateStreamSettingsWindows ? separateColorMappingSettingsLoader : colorMappingSettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInput();
-            useSeparateStreamSettingsWindows = false;
-        }
+        // a stream / connect screen is the root (maybe with a page pushed over it): go home for real
         if (stack.depth > 1)
-            stack.pop(stack.get(0));
-        else
-            stack.replace(stack.get(0), mainViewComponent);
+            stack.pop(stack.get(0), StackView.Immediate);
+        rootView = "main";
+        stack.replace(stack.get(0), mainViewComponent);
     }
 
     function showStreamView() {
+        rootView = "stream";
         stack.replace(stack.get(0), streamViewComponent);
     }
 
     function showPsnView() {
-        stack.replace(stack.get(0), psnViewComponent, {}, StackView.Immediate)
+        rootView = "psn";
+        stack.replace(stack.get(0), psnViewComponent, {}, StackView.Immediate);
     }
 
-    function showManualHostDialog() {
-        stack.push(manualHostDialogComponent);
+    function showAutoConnectView() {
+        rootView = "autoConnect";
+        stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
     }
 
-    function showConfirmDialog(title, text, callback, rejectCallback = null) {
-        confirmDialog.title = title;
-        confirmDialog.text = text;
+    // ---- modal questions ----
+    // opts (optional): { acceptText, rejectText, cancelText, cancelCallback, danger }
+    // Esc / click outside run cancelCallback, which defaults to rejectCallback.
+    function showConfirmDialog(title, text, callback, rejectCallback = null, opts = null) {
+        confirmDialog.resetOptions();
+        confirmDialog.title = title || "";
+        confirmDialog.text = text || "";
         confirmDialog.callback = callback;
         confirmDialog.rejectCallback = rejectCallback;
+        if (opts) {
+            if (opts.acceptText !== undefined)
+                confirmDialog.acceptText = opts.acceptText;
+            if (opts.rejectText !== undefined)
+                confirmDialog.rejectText = opts.rejectText;
+            if (opts.cancelText !== undefined)
+                confirmDialog.cancelText = opts.cancelText;
+            if (opts.cancelCallback !== undefined)
+                confirmDialog.cancelCallback = opts.cancelCallback;
+            confirmDialog.danger = !!opts.danger;
+        }
         confirmDialog.restoreFocusItem = Window.window.activeFocusItem;
         confirmDialog.open();
     }
 
     function showInfoDialog(title, text) {
-        infoDialog.title = title;
-        infoDialog.text = text;
-        infoDialog.restoreFocusItem = Window.window.activeFocusItem;
-        infoDialog.open();
+        showConfirmDialog(title, text, null, null, { acceptText: qsTr("OK"), rejectText: "" });
     }
 
     function showRendererFallbackDialog(reason) {
-        showInfoDialog(qsTr("Renderer Fallback"),
-                       qsTr("Vulkan renderer is unavailable and chiaki-ng switched to OpenGL.\n\nReason: %1").arg(reason));
+        showInfoDialog(qsTr("Renderer fallback"),
+                       qsTr("The Vulkan renderer is not available, so %1 switched to OpenGL.\n\nReason: %2").arg(Chiaki.caps.appName).arg(reason));
     }
 
+    // Kept for compatibility; the first-run questions are OnboardingView now.
     function showRemindDialog(title, text, remotePlay, callback) {
         remindDialog.title = title;
         remindDialog.text = text;
@@ -181,77 +142,214 @@ Item {
         remindDialog.open();
     }
 
+    function dialogOpen() {
+        return confirmDialog.visible || remindDialog.visible;
+    }
 
+    // ---- routing used by every screen (decision B2 / B6) ----
+
+    // page: "stream" | "picture" | "sound" | "controller" | "keyboardMouse" | "consoles" | "account"
+    //       | "advanced" | "about" ("network" opens "stream")
+    // opts: { editLocation: "home" | "away" } (which place the Stream page edits)
+    function showSettings(page, opts) {
+        page = page || "stream";
+        const loc = opts && (opts.editLocation === "home" || opts.editLocation === "away") ? opts.editLocation : "";
+        const top = stack.currentItem;
+        if (top && ("initialPage" in top) && typeof top.openPage === "function") {
+            // Settings are already open: just switch the page.
+            if (loc)
+                top.editLocation = loc;
+            top.openPage(page, true);
+            return top;
+        }
+        const props = { initialPage: page };
+        if (loc)
+            props.editLocation = loc;
+        return stack.push(settingsDialogComponent, props);
+    }
+
+    // reason: "onboarding" | "expired" | "settings" | "wizard"
+    function showSignIn(reason) {
+        if (rootView === "psn" || rootView === "autoConnect") {
+            // never interrupt a connect: remind afterwards
+            notify("warning", qsTr("Sign in to PlayStation"), qsTr("Finish or cancel the connection first."), "signIn");
+            return null;
+        }
+        const item = stack.push(psnTokenDialogComponent, { psnurl: "", expired: reason === "expired" });
+        if (item && reason && ("reason" in item))
+            item.reason = reason;
+        return item;
+    }
+
+    // opts: { startStep: "pick" | "register", presetHostId, presetAddress, presetDuid, presetPs5 }
+    function showAddConsole(opts) {
+        const props = {};
+        const keys = ["startStep", "presetHostId", "presetAddress", "presetDuid", "presetPs5", "initialFocus"];
+        if (opts) {
+            for (const k of keys) {
+                if (opts[k] !== undefined && opts[k] !== null)
+                    props[k] = opts[k];
+            }
+        }
+        return stack.push(Qt.resolvedUrl("AddConsoleWizard.qml"), props);
+    }
+
+    // Login passcode of a console (hostId from Chiaki.hosts, or 'mac:<MAC>' of a linked console).
+    function showConsolePin(hostId, hostName) {
+        const hosts = Chiaki.hosts || [];
+        let index = -1;
+        for (let i = 0; i < hosts.length; ++i) {
+            if (hosts[i].id === hostId) {
+                index = i;
+                break;
+            }
+        }
+        const props = { consoleIndex: index, hostId: hostId || "" };
+        if (hostName)
+            props.hostName = hostName;
+        return stack.push(consolePinDialogComponent, props);
+    }
+
+    // level: "error" | "warning" | "info" | "success"; action: "" | "signIn" | "retry" | "openSettings:<page>"
+    function notify(level, title, text, action) {
+        notificationHost.push(level, title, text, action);
+    }
+
+    function runNotificationAction(action) {
+        if (action === "signIn")
+            showSignIn("settings");
+        else if (action === "retry")
+            Chiaki.retryLastConnect();
+        else if (action.startsWith("openSettings:"))
+            showSettings(action.substring("openSettings:".length));
+        else if (action === "openSettings")
+            showSettings("stream");
+    }
+
+    // Settings > About > "Show the welcome screen": open the first-start guide now (home screen only).
+    function showOnboarding() {
+        if (rootView !== "main")
+            return false;
+        showMainView();
+        Qt.callLater(() => stack.push(Qt.resolvedUrl("OnboardingView.qml")));
+        return true;
+    }
+
+    // First start: one onboarding screen instead of the old question chain.
+    function maybeShowOnboarding() {
+        if (root.initialAsk)
+            return false;
+        root.initialAsk = true;
+        // CHIAKI_SETTINGS_SELFTEST=1 (CI, other machines): never cover the home screen with the
+        // first-start guide, or the selftest could not open Settings. onboardingDone stays untouched.
+        if (root.settingsSelfTest)
+            return false;
+        let linked = 0;
+        const hosts = Chiaki.hosts || [];
+        for (let i = 0; i < hosts.length; ++i) {
+            if (hosts[i].registered)
+                linked++;
+        }
+        if (!Chiaki.settings.onboardingDone && linked === 0) {
+            Qt.callLater(() => stack.push(Qt.resolvedUrl("OnboardingView.qml")));
+            return true;
+        }
+        // Not on Windows: the old Steam artwork question, once.
+        if (Qt.platform.os !== "windows" && Chiaki.settings.addSteamShortcutAsk
+                && typeof Chiaki.createSteamShortcut === "function") {
+            showRemindDialog(qsTr("Official Steam artwork + controller layout"),
+                             qsTr("Create a non-Steam game for %1, or update an existing one, with the official artwork and controller layout?").arg(Chiaki.caps.appName),
+                             false, () => root.showSteamShortcutDialog(true));
+        }
+        return false;
+    }
+
+    // ---- legacy routes (kept so older screens keep working) ----
+    function showManualHostDialog() {
+        return showAddConsole({ startStep: "pick" });
+    }
     function showRegistDialog(host, ps5) {
-        stack.push(registDialogComponent, {host: host, ps5: ps5});
+        return showAddConsole({ startStep: "register", presetAddress: host, presetPs5: ps5 });
     }
-
     function showSettingsDialog() {
-        stack.push(settingsDialogComponent);
+        return showSettings("stream");
     }
-
+    function showAdvancedSettingsDialog() {
+        return showSettings("advanced");
+    }
     function showDisplaySettingsDialog() {
         stack.push(displaySettingsDialogComponent);
     }
-
     function showPlaceboSettingsDialog() {
         stack.push(placeboSettingsDialogComponent);
     }
-
     function showPlaceboColorMappingDialog() {
-        if(placeboSettingsRect.opacity)
-        {
-            root.closeDialog();
-            useSeparateStreamSettingsWindows = preferSeparateStreamSettingsWindows;
-            const loader = useSeparateStreamSettingsWindows ? separateColorMappingSettingsLoader : colorMappingSettingsLoader;
-            if(loader.status == Loader.Ready)
-            {
-                grabInput(loader);
-                colorMappingSettingsRect.opacity = 0.8;
-                if (!loader.item.restoreFocusItem) {
-                    let item = loader.item.mainItem.nextItemInFocusChain();
-                    if (item)
-                        item.forceActiveFocus(Qt.TabFocusReason);
-                } else {
-                    loader.item.restoreFocusItem.forceActiveFocus(Qt.TabFocusReason);
-                    loader.item.restoreFocusItem = null;
-                }
-            }
-        }
-        else
+        if (!overlayHost.openColorMapping())
             stack.push(placeboColorMappingDialogComponent);
     }
-
     function showProfileDialog() {
-        stack.push(profileDialogComponent)
+        stack.push(profileDialogComponent);
     }
-
     function showConsolePinDialog(consoleIndex) {
-        stack.push(consolePinDialogComponent, {consoleIndex: consoleIndex});
+        stack.push(consolePinDialogComponent, { consoleIndex: consoleIndex });
     }
-
     function showSteamShortcutDialog(fromReminder) {
-        stack.push(steamShortcutDialogComponent, {fromReminder: fromReminder});
+        stack.push(steamShortcutDialogComponent, { fromReminder: fromReminder });
     }
-
     function showPSNTokenDialog(psnurl, expired) {
-        stack.push(psnTokenDialogComponent, {psnurl: psnurl, expired: expired});
+        return showSignIn(expired === true ? "expired" : "settings");
     }
-
     function showControllerMappingDialog() {
-        stack.push(controllerMappingDialogComponent)
+        stack.push(controllerMappingDialogComponent);
     }
 
     Component.onCompleted: {
-        if (Chiaki.session)
+        knownControllerCount = Chiaki.controllers.length;
+        if (knownControllerCount > 0)
+            Chiaki.noteInputSource(true);
+        if (Chiaki.session) {
+            rootView = "stream";
             stack.replace(stack.get(0), streamViewComponent, {}, StackView.Immediate);
-        else if (Chiaki.autoConnect)
+        } else if (Chiaki.autoConnect) {
+            rootView = "autoConnect";
             stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
+        }
+        // CHIAKI_SETTINGS_SELFTEST=1: open Settings once; SettingsDialog runs the check and closes.
+        if (settingsSelfTest) {
+            if (rootView === "main")
+                settingsSelfTestTimer.start();
+            else
+                console.warn("Settings selftest: FAIL (skipped: a stream or connect screen is shown)");
+        }
+    }
+
+    // Read once at start; the selftest only runs at start.
+    readonly property bool settingsSelfTest: Chiaki.settings.experimentOverride("CHIAKI_SETTINGS_SELFTEST") === "1"
+
+    // Opens Settings once the home screen is the only page. Something may still sit on top of it
+    // right after start (a page pushed by the backend): retry for a while, then report a failure.
+    Timer {
+        id: settingsSelfTestTimer
+        property int tries: 0
+        interval: 1500
+        onTriggered: {
+            if (root.rootView === "main" && stack.depth === 1) {
+                root.showSettings("stream");
+                return;
+            }
+            if (++tries < 8) {
+                restart();
+                return;
+            }
+            console.warn("Settings selftest: FAIL (skipped: home screen not shown, rootView %1, depth %2)"
+                         .arg(root.rootView).arg(stack.depth));
+        }
     }
 
     Pane {
         anchors.fill: parent
         visible: !Chiaki.window.hasVideo && !Chiaki.window.keepVideo
+        background: Rectangle { color: Theme.bg }
     }
 
     StackView {
@@ -259,7 +357,9 @@ Item {
         anchors.fill: parent
         hoverEnabled: false
         initialItem: mainViewComponent
-        font.pixelSize: 20
+        // One font family on every OS (Theme picks the first modern UI family installed here).
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontBody
 
         replaceEnter: Transition {
             PropertyAnimation {
@@ -280,235 +380,23 @@ Item {
         }
     }
 
-    Rectangle {
-        id: placeboSettingsRect
-        opacity: 0.0
-        visible: opacity && !useSeparateStreamSettingsWindows
-        height: 650
-        width: 1200
-        anchors.top: parent.top
-        anchors.horizontalCenter: parent.horizontalCenter
-        color: Material.background
-        Loader {
-            anchors.fill: parent
-            id: placeboSettingsLoader
-            sourceComponent: placeboSettingsDialogComponent
-        }
-    }
-    Rectangle {
-        id: displaySettingsRect
-        opacity: 0.0
-        anchors.top: parent.top
-        anchors.horizontalCenter: parent.horizontalCenter
-        height: 500
-        width: 1200
-        visible: opacity && !useSeparateStreamSettingsWindows
-        color: Material.background
-        Loader {
-            anchors.fill: parent
-            id: displaySettingsLoader
-            sourceComponent: displaySettingsDialogComponent
-        }
-    }
-    Rectangle {
-        id: colorMappingSettingsRect
-        anchors.top: parent.top
-        anchors.horizontalCenter: parent.horizontalCenter
-        opacity: 0.0
-        height: 600
-        width: 1200
-        visible: opacity && !useSeparateStreamSettingsWindows
-        color: Material.background
-        Loader {
-            anchors.fill: parent
-            id: colorMappingSettingsLoader
-            sourceComponent: placeboColorMappingDialogComponent
-        }
+    StreamOverlayHost {
+        id: overlayHost
+        anchors.fill: parent
+        displayComponent: displaySettingsDialogComponent
+        placeboComponent: placeboSettingsDialogComponent
+        colorMappingComponent: placeboColorMappingDialogComponent
+        onGrabInputRequested: (item) => root.grabInput(item)
+        onReleaseInputRequested: root.releaseInput()
     }
 
-    Window {
-        id: separateDisplaySettingsWindow
-        visible: useSeparateStreamSettingsWindows && displaySettingsRect.opacity > 0.0
-        transientParent: Chiaki.window
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        color: Material.background
-        modality: Qt.NonModal
-        x: Math.round(root.mapToGlobal(0, 0).x)
-        y: Math.round(root.mapToGlobal(0, 0).y)
-        width: Math.round(root.width)
-        height: separateDisplaySettingsLoader.item ? Math.min(Math.round(root.height), Math.round(separateDisplaySettingsLoader.item.gridHeight + 140)) : 500
-        onVisibleChanged: if (visible) requestActivate()
-
-        Shortcut {
-            sequence: "Ctrl+O"
-            onActivated: root.closeDialog()
-        }
-
-        Shortcut {
-            sequence: StandardKey.Cancel
-            onActivated: root.closeDialog()
-        }
-
-        Loader {
-            anchors.fill: parent
-            id: separateDisplaySettingsLoader
-            sourceComponent: displaySettingsDialogComponent
-        }
-    }
-
-    Window {
-        id: separatePlaceboSettingsWindow
-        visible: useSeparateStreamSettingsWindows && placeboSettingsRect.opacity > 0.0
-        transientParent: Chiaki.window
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        color: Material.background
-        modality: Qt.NonModal
-        x: Math.round(root.mapToGlobal(0, 0).x)
-        y: Math.round(root.mapToGlobal(0, 0).y)
-        width: Math.round(root.width)
-        height: Math.min(Math.round(root.height), 650)
-        onVisibleChanged: if (visible) requestActivate()
-
-        Shortcut {
-            sequence: "Ctrl+O"
-            onActivated: root.closeDialog()
-        }
-
-        Shortcut {
-            sequence: StandardKey.Cancel
-            onActivated: root.closeDialog()
-        }
-
-        Loader {
-            anchors.fill: parent
-            id: separatePlaceboSettingsLoader
-            sourceComponent: placeboSettingsDialogComponent
-        }
-    }
-
-    Window {
-        id: separateColorMappingSettingsWindow
-        visible: useSeparateStreamSettingsWindows && colorMappingSettingsRect.opacity > 0.0
-        transientParent: Chiaki.window
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        color: Material.background
-        modality: Qt.NonModal
-        x: Math.round(root.mapToGlobal(0, 0).x)
-        y: Math.round(root.mapToGlobal(0, 0).y)
-        width: Math.round(root.width)
-        height: Math.min(Math.round(root.height), 600)
-        onVisibleChanged: if (visible) requestActivate()
-
-        Shortcut {
-            sequence: "Ctrl+O"
-            onActivated: root.closeDialog()
-        }
-
-        Shortcut {
-            sequence: StandardKey.Cancel
-            onActivated: root.closeDialog()
-        }
-
-        Loader {
-            anchors.fill: parent
-            id: separateColorMappingSettingsLoader
-            sourceComponent: placeboColorMappingDialogComponent
-        }
-    }
-    Rectangle {
-        anchors {
-            bottom: parent.bottom
-            horizontalCenter: parent.horizontalCenter
-            bottomMargin: 30
-        }
-        color: Material.accent
-        width: errorLayout.width + 40
-        height: errorLayout.height + 20
-        radius: 8
-        opacity: errorHideTimer.running ? 0.8 : 0.0
-
-        Behavior on opacity { NumberAnimation { duration: 500 } }
-
-        ColumnLayout {
-            id: errorLayout
-            anchors.centerIn: parent
-
-            Label {
-                id: errorTitleLabel
-                Layout.alignment: Qt.AlignCenter
-                font.bold: true
-                font.pixelSize: 24
-            }
-
-            Label {
-                id: errorTextLabel
-                Layout.alignment: Qt.AlignCenter
-                horizontalAlignment: Text.AlignHCenter
-                font.pixelSize: 20
-            }
-        }
-
-        Timer {
-            id: errorHideTimer
-            interval: 2000
-        }
-    }
-
-    Dialog {
-        id: infoDialog
-        property alias text: infoDialogLabel.text
-        property Item restoreFocusItem
-        parent: Overlay.overlay
-        x: Math.round((root.width - width) / 2)
-        y: Math.round((root.height - height) / 2)
-        modal: true
-        Material.roundedScale: Material.MediumScale
-        onOpened: infoDialogLabel.forceActiveFocus(Qt.TabFocusReason)
-        onClosed: {
-            if (restoreFocusItem)
-                restoreFocusItem.forceActiveFocus(Qt.TabFocusReason);
-            infoDialogLabel.focus = false;
-        }
-
-        Component.onCompleted: {
-            header.horizontalAlignment = Text.AlignHCenter;
-            header.background = null;
-        }
-
-        ColumnLayout {
-            spacing: 20
-
-            Label {
-                id: infoDialogLabel
-                Keys.onEscapePressed: infoDialog.close()
-                Keys.onReturnPressed: infoDialog.close()
-            }
-
-            RowLayout {
-                Layout.alignment: Qt.AlignCenter
-
-                Button {
-                    text: qsTr("OK")
-                    Material.background: Material.accent
-                    flat: true
-                    leftPadding: 50
-                    onClicked: infoDialog.close()
-                    Material.roundedScale: Material.SmallScale
-
-                    Image {
-                        anchors {
-                            left: parent.left
-                            verticalCenter: parent.verticalCenter
-                            leftMargin: 12
-                        }
-                        width: 28
-                        height: 28
-                        sourceSize: Qt.size(width, height)
-                        source: root.controllerButton("cross")
-                    }
-                }
-            }
-        }
+    NotificationHost {
+        id: notificationHost
+        anchors.fill: parent
+        compact: root.rootView !== "main"
+        interactive: !root.sessionActive
+        actionKeyActive: root.rootView === "main" && stack.depth === 1
+        onActionRequested: (action) => root.runNotificationAction(action)
     }
 
     ConfirmDialog {
@@ -523,42 +411,47 @@ Item {
         target: Chiaki
 
         function onSessionChanged() {
-            if (Chiaki.session)
-                root.showStreamView();
+            if (!Chiaki.session)
+                return;
+            // Reconnect to apply settings (decision A12/E7), or Try again from the stream's error screen:
+            // keep the stream view that is already shown; it resets itself for the new session.
+            if (root.rootView === "stream")
+                return;
+            root.showStreamView();
         }
 
         function onShowPsnView() {
             root.showPsnView();
         }
 
-        function onPsnCredsExpired() {
-            Chiaki.settings.psnRefreshToken = ""
-            Chiaki.settings.psnAuthToken = ""
-            Chiaki.settings.psnAuthTokenExpiry = ""
-            Chiaki.settings.psnAccountId = ""
-            root.showPSNTokenDialog(true);
-        }
-
-        function onError(title, text) {
-            errorTitleLabel.text = title;
-            errorTextLabel.text = text;
-            errorHideTimer.start();
-        }
-
-        function onRegistDialogRequested(host, ps5, duid) {
-            if(!duid)
-                showRegistDialog(host, ps5);
-            else
-            {
-                if(ps5)
-                    root.showConfirmDialog(qsTr("Registration Type"), qsTr("Would you like to use automatic registration?"), () => root.autoRegister(true, host, ps5), () => root.autoRegister(false, host, ps5))
-                else
-                    root.showConfirmDialog(qsTr("Registration Type"), qsTr("Would you like to use automatic registration (must be main PS4 console registered to your PSN)?"), () => root.autoRegister(true, host, ps5), () => root.autoRegister(false, host, ps5))
-            }
-        }
-
         function onWakeupStartInitiated() {
-            stack.replace(stack.get(0), autoConnectViewComponent, {}, StackView.Immediate);
+            root.showAutoConnectView();
+        }
+
+        function onControllersChanged() {
+            // a controller was connected: switch the hints to it
+            if (Chiaki.controllers.length > root.knownControllerCount)
+                Chiaki.noteInputSource(true);
+            root.knownControllerCount = Chiaki.controllers.length;
+        }
+
+        // Automatic chose Away (PSN) but the round trip looks like a home network (once a day).
+        function onLocationHint(text) {
+            root.notify("info", qsTr("Home or Away?"), text, "openSettings:stream");
+        }
+
+        function onPsnCredsExpired() {
+            // The backend keeps the account id, clears the tokens and posts a "Sign in again"
+            // notice (Chiaki.notice -> NotificationHost). Never clear keys or open a page mid-connect here.
+            console.log("PSN sign-in expired");
+        }
+
+        // Legacy path (connectToHost on a console that is not linked): open the Add PS5 wizard at the
+        // link step instead of the old yes/no question.
+        function onRegistDialogRequested(host, ps5, duid) {
+            if (root.rootView !== "main")
+                return;
+            root.showAddConsole({ startStep: "register", presetAddress: host, presetPs5: ps5, presetDuid: duid });
         }
     }
 
@@ -580,11 +473,6 @@ Item {
     Component {
         id: psnViewComponent
         PsnView {}
-    }
-
-    Component {
-        id: manualHostDialogComponent
-        ManualHostDialog { }
     }
 
     Component {
@@ -625,11 +513,6 @@ Item {
     Component {
         id: psnTokenDialogComponent
         PSNTokenDialog { }
-    }
-
-    Component {
-        id: registDialogComponent
-        RegistDialog { }
     }
 
     Component {

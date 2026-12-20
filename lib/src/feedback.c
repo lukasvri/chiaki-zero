@@ -43,25 +43,39 @@ static uint32_t compress_quat(float *q)
 	return r;
 }
 
+// Map v from [min, max] onto 0..0xffff, saturating at the ends. Without the clamp a value beyond the range (a fast
+// flick above 30 rad/s, a knock above 5 g) wrapped around in the uint16 cast and was sent with the opposite sign.
+// The !(n >= 0) test also maps NaN to the minimum instead of an arbitrary value. Truncation as before, so in-range
+// values encode exactly as they did.
+static inline uint16_t feedback_scale_u16(float v, float min, float max)
+{
+	float n = (v - min) / (max - min);
+	if(!(n >= 0.0f))
+		n = 0.0f;
+	if(n > 1.0f)
+		n = 1.0f;
+	return (uint16_t)(0xffff * n);
+}
+
 CHIAKI_EXPORT void chiaki_feedback_state_format_v9(uint8_t *buf, ChiakiFeedbackState *state)
 {
 	buf[0x0] = 0xa0;
-	uint16_t v = (uint16_t)(0xffff * ((float)state->gyro_x - GYRO_MIN) / (GYRO_MAX - GYRO_MIN));
+	uint16_t v = feedback_scale_u16((float)state->gyro_x, GYRO_MIN, GYRO_MAX);
 	buf[0x1] = v;
 	buf[0x2] = v >> 8;
-	v = (uint16_t)(0xffff * ((float)state->gyro_y - GYRO_MIN) / (GYRO_MAX - GYRO_MIN));
+	v = feedback_scale_u16((float)state->gyro_y, GYRO_MIN, GYRO_MAX);
 	buf[0x3] = v;
 	buf[0x4] = v >> 8;
-	v = (uint16_t)(0xffff * ((float)state->gyro_z - GYRO_MIN) / (GYRO_MAX - GYRO_MIN));
+	v = feedback_scale_u16((float)state->gyro_z, GYRO_MIN, GYRO_MAX);
 	buf[0x5] = v;
 	buf[0x6] = v >> 8;
-	v = (uint16_t)(0xffff * ((float)state->accel_x - ACCEL_MIN) / (ACCEL_MAX - ACCEL_MIN));
+	v = feedback_scale_u16((float)state->accel_x, ACCEL_MIN, ACCEL_MAX);
 	buf[0x7] = v;
 	buf[0x8] = v >> 8;
-	v = (uint16_t)(0xffff * ((float)state->accel_y - ACCEL_MIN) / (ACCEL_MAX - ACCEL_MIN));
+	v = feedback_scale_u16((float)state->accel_y, ACCEL_MIN, ACCEL_MAX);
 	buf[0x9] = v;
 	buf[0xa] = v >> 8;
-	v = (uint16_t)(0xffff * ((float)state->accel_z - ACCEL_MIN) / (ACCEL_MAX - ACCEL_MIN));
+	v = feedback_scale_u16((float)state->accel_z, ACCEL_MIN, ACCEL_MAX);
 	buf[0xb] = v;
 	buf[0xc] = v >> 8;
 	float q[4] = { state->orient_x, state->orient_y, state->orient_z, state->orient_w };

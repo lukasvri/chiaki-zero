@@ -339,6 +339,8 @@ typedef struct session_t
     UPNPGatewayStatus gw_status;
     ChiakiThread upnp_thread;
     bool upnp_thread_running;
+    bool upnp_thread_created;
+    uint64_t upnp_start_ms;
 
     uint8_t data1[16];
     uint8_t data2[16];
@@ -793,6 +795,8 @@ CHIAKI_EXPORT Session* chiaki_holepunch_session_init(
     session->gw.data = NULL;
     session->gw_status = GATEWAY_STATUS_UNKNOWN;
     session->upnp_thread_running = false;
+    session->upnp_thread_created = false;
+    session->upnp_start_ms = 0;
 
     ChiakiErrorCode err;
     err = chiaki_mutex_init(&session->notif_mutex, false);
@@ -851,7 +855,8 @@ static void *upnp_discover_thread_func(void *arg)
         session->gw.urls = NULL;
     }
     session->upnp_thread_running = false;
-    chiaki_cond_signal(&session->state_cond);
+    // Broadcast: the session-create thread may also be waiting on state_cond (websocket open)
+    chiaki_cond_broadcast(&session->state_cond);
     chiaki_mutex_unlock(&session->state_mutex);
     return NULL;
 }
@@ -867,10 +872,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_upnp_discover(Session *session)
     if(!session->gw.urls)
     {
         free(session->gw.data);
+        session->gw.data = NULL; // fini frees gw.data again if set
         return CHIAKI_ERR_MEMORY;
     }
 
     session->upnp_thread_running = true;
+    session->upnp_start_ms = chiaki_time_now_monotonic_ms();
     ChiakiErrorCode err = chiaki_thread_create(&session->upnp_thread, upnp_discover_thread_func, session);
     if(err != CHIAKI_ERR_SUCCESS)
     {
@@ -889,26 +896,51 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_upnp_discover(Session *session)
         }
         return CHIAKI_ERR_SUCCESS;
     }
+    session->upnp_thread_created = true;
 
+    // Don't wait here: discovery (~2 s, more without a UPnP router) now overlaps the PSN session
+    // create and websocket setup. Its result is first needed in holepunch_session_create_offer.
+    CHIAKI_LOGI(session->log, "UPnP discovery running in the background");
+    return CHIAKI_ERR_SUCCESS;
+}
+
+// Waits for background UPnP discovery, at most UPNP_DISCOVER_TIMEOUT_MS after it started, and returns
+// the gateway status to use. A discovery still running after that counts as no gateway.
+static UPNPGatewayStatus upnp_wait_discovery(Session *session)
+{
     chiaki_mutex_lock(&session->state_mutex);
-    while(session->upnp_thread_running)
-    {
-        err = chiaki_cond_timedwait(&session->state_cond, &session->state_mutex, UPNP_DISCOVER_TIMEOUT_MS);
-        if(err == CHIAKI_ERR_TIMEOUT)
-            break;
-    }
-
     if(session->upnp_thread_running)
     {
-        chiaki_mutex_unlock(&session->state_mutex);
-        CHIAKI_LOGW(session->log, "UPnP discovery timed out after %d ms, skipping", UPNP_DISCOVER_TIMEOUT_MS);
-        session->gw_status = GATEWAY_STATUS_NOT_FOUND;
-        return CHIAKI_ERR_SUCCESS;
+        const uint64_t wait_start = chiaki_time_now_monotonic_ms();
+        const uint64_t deadline = session->upnp_start_ms + UPNP_DISCOVER_TIMEOUT_MS;
+        uint64_t now = wait_start;
+        while(session->upnp_thread_running && now < deadline)
+        {
+            chiaki_cond_timedwait(&session->state_cond, &session->state_mutex, deadline - now);
+            now = chiaki_time_now_monotonic_ms();
+        }
+        if(session->upnp_thread_running)
+            CHIAKI_LOGW(session->log, "UPnP discovery timed out after %d ms, skipping", UPNP_DISCOVER_TIMEOUT_MS);
+        else
+            CHIAKI_LOGI(session->log, "UPnP discovery finished, waited %llu ms for it", (unsigned long long)(now - wait_start));
     }
+    UPNPGatewayStatus status = session->upnp_thread_running ? GATEWAY_STATUS_NOT_FOUND : session->gw_status;
     chiaki_mutex_unlock(&session->state_mutex);
+    return status;
+}
 
+CHIAKI_EXPORT void chiaki_holepunch_upnp_finish(Session *session)
+{
+    if(!session->upnp_thread_created)
+        return;
+    upnp_wait_discovery(session);
+    chiaki_mutex_lock(&session->state_mutex);
+    bool running = session->upnp_thread_running;
+    chiaki_mutex_unlock(&session->state_mutex);
+    if(running)
+        return; // timed out: session fini joins it, as before
     chiaki_thread_join(&session->upnp_thread, NULL);
-    return CHIAKI_ERR_SUCCESS;
+    session->upnp_thread_created = false;
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_create(Session* session)
@@ -1855,10 +1887,16 @@ CHIAKI_EXPORT void chiaki_holepunch_session_fini(Session* session)
         }
     }
     stop_websocket_thread(session);
-    if(session->upnp_thread_running)
+    if(session->upnp_thread_created)
     {
-        CHIAKI_LOGI(session->log, "Waiting for UPnP discovery thread to finish...");
+        // Joined here (not in discover), also when it finished after the offer stopped waiting for it
+        chiaki_mutex_lock(&session->state_mutex);
+        bool running = session->upnp_thread_running;
+        chiaki_mutex_unlock(&session->state_mutex);
+        if(running)
+            CHIAKI_LOGI(session->log, "Waiting for UPnP discovery thread to finish...");
         chiaki_thread_join(&session->upnp_thread, NULL);
+        session->upnp_thread_created = false;
         session->upnp_thread_running = false;
     }
     if(session->gw.data)
@@ -2270,6 +2308,11 @@ ws_connect_attempt:
             // Cached intermediates must not terminate verification before a root.
             long ssl_options = CURLSSLOPT_NO_PARTIALCHAIN;
 #ifdef CHIAKI_CURL_SCHANNEL_AIA
+#ifndef CURLSSLOPT_SCHANNEL_AIA
+            // Value from cmake/curl-schannel-aia.patch: the linked libcurl has it, but the build tree's
+            // patched-source header can be reset to the stock one by a reconfigure.
+#define CURLSSLOPT_SCHANNEL_AIA (1<<7)
+#endif
             if(schannel_aia)
                 ssl_options |= CURLSSLOPT_SCHANNEL_AIA;
 #endif
@@ -2796,7 +2839,7 @@ CHIAKI_EXPORT ChiakiErrorCode holepunch_session_create_offer(Session *session)
     bool have_addr = false;
     Candidate *candidate_remote = &msg.conn_request->candidates[1];
     candidate_remote->type = CANDIDATE_TYPE_STATIC;
-    switch(session->gw_status)
+    switch(upnp_wait_discovery(session))
     {
         case GATEWAY_STATUS_UNKNOWN:
         case GATEWAY_STATUS_NOT_FOUND: {

@@ -3,10 +3,13 @@ name: Build chiaki-ng pull request
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  # Forks: ci.yaml is the automatic gate; start this workflow by hand for packaged test builds.
+  workflow_dispatch:
 
 jobs:
   build-windows_x64-msys2:
     name: Build windows msys2 version
+    if: github.repository == 'chiaki-ng/chiaki-ng' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     permissions:
       contents: write
@@ -131,6 +134,7 @@ jobs:
 
   build-mac_arm64_github:
     name: Build macOSX arm64 version Github
+    if: github.repository == 'chiaki-ng/chiaki-ng' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     permissions:
       contents: write
@@ -202,6 +206,7 @@ jobs:
 
   build-appimage_x64:
     name: Build chiaki-ng appimage_x64
+    if: github.repository == 'chiaki-ng/chiaki-ng' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -246,6 +251,7 @@ jobs:
 
   build-appimage_arm64:
     name: Build chiaki-ng appimage_arm64
+    if: github.repository == 'chiaki-ng/chiaki-ng' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: write

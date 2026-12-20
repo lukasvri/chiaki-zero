@@ -3,11 +3,20 @@ import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
+import org.streetpea.chiaking
+
+import "ui"
+
+// Full-page dialog pushed on the main StackView: a toolbar with "Back" (Esc / Circle), the title
+// (and an optional `header` line under it) and an accept button (Menu / Options, or Ctrl+Enter).
+// Enter alone does NOT accept (the controller's Cross is Return, decision A9): only a physical Enter
+// inside a single-line text field does.
 Item {
     id: dialog
     property alias header: headerLabel.text
     property alias title: titleLabel.text
-    property alias buttonText: okButton.text
+    property string buttonText: qsTr("Save")
+    property alias acceptText: dialog.buttonText
     property alias buttonEnabled: okButton.enabled
     property alias buttonVisible: okButton.visible
     property Item restoreFocusItem
@@ -20,11 +29,36 @@ Item {
         root.closeDialog();
     }
 
-    Keys.onEscapePressed: close()
+    function accept() {
+        if (okButton.visible && okButton.enabled)
+            dialog.accepted();
+    }
 
-    Keys.onMenuPressed: {
-        if (okButton.enabled)
-            okButton.clicked()
+    // A single-line text input (TextField / TextInput) has the focus.
+    function singleLineInputFocused() {
+        const w = dialog.Window.window;
+        const item = w ? w.activeFocusItem : null;
+        return !!item && ("echoMode" in item) && ("acceptableInput" in item);
+    }
+
+    Keys.onEscapePressed: {
+        dialog.rejected();
+        close();
+    }
+
+    Keys.onMenuPressed: accept()
+
+    Keys.onPressed: (event) => {
+        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+            return;
+        if (event.modifiers & Qt.ControlModifier) {
+            accept();
+            event.accepted = true;
+        } else if (event.nativeScanCode !== 0 && singleLineInputFocused() && okButton.visible && okButton.enabled) {
+            // physical Enter in a text field (it already emitted its own accepted())
+            accept();
+            event.accepted = true;
+        }
     }
 
     StackView.onDeactivating: {
@@ -33,7 +67,7 @@ Item {
 
     StackView.onActivated: {
         if (!restoreFocusItem) {
-            let item = mainItem.nextItemInFocusChain();
+            let item = mainItem ? mainItem.nextItemInFocusChain() : null;
             if (item)
                 item.forceActiveFocus(Qt.TabFocusReason);
         } else {
@@ -49,73 +83,98 @@ Item {
         }
     }
 
-    ToolBar {
+    // Page background (not when the dialog is shown inside a stream overlay panel).
+    Rectangle {
+        anchors.fill: parent
+        visible: dialog.StackView.view !== null
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Theme.bgTop }
+            GradientStop { position: 1.0; color: Theme.bgBottom }
+        }
+        DitheredBackground {}
+    }
+
+    Rectangle {
         id: toolBar
         anchors {
             top: parent.top
             left: parent.left
             right: parent.right
         }
-        height: 80
+        height: Math.round(Theme.toolbarHeight) + (headerLabel.visible ? headerLabel.implicitHeight + Theme.space1 : 0)
+        color: Theme.surface1
 
-        RowLayout {
+        Rectangle {
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: 1
+            color: Theme.stroke
+        }
+
+        AppButton {
+            id: backButton
             anchors {
-                fill: parent
-                leftMargin: 10
-                rightMargin: 10
+                left: parent.left
+                leftMargin: Theme.space4
+                verticalCenter: titleLabel.verticalCenter
             }
-
-            Button {
-                Layout.fillHeight: true
-                Layout.preferredWidth: 100
-                flat: true
-                text: "❮"
-                focusPolicy: Qt.NoFocus
-                Material.roundedScale: Material.SmallScale
-                onClicked: {
-                    dialog.rejected();
-                    dialog.close();
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Button {
-                id: okButton
-                Layout.fillHeight: true
-                flat: true
-                padding: 30
-                font.pixelSize: 25
-                focusPolicy: Qt.NoFocus
-                Material.roundedScale: Material.SmallScale
-                onClicked: dialog.accepted()
-                icon.source: "qrc:/icons/options.svg";
-                icon.width: 50
-                icon.height: 50
+            kind: "tertiary"
+            glyph: "back"
+            icon.source: "qrc:/icons/chevron-left.svg"
+            text: qsTr("Back")
+            focusPolicy: Qt.NoFocus
+            textColor: Theme.text
+            onClicked: {
+                dialog.rejected();
+                dialog.close();
             }
         }
 
         Label {
             id: titleLabel
-            anchors.centerIn: parent
+            anchors {
+                top: parent.top
+                topMargin: Math.round(16 * Theme.s)
+                horizontalCenter: parent.horizontalCenter
+            }
+            width: Math.min(implicitWidth, parent.width - 2 * Math.max(backButton.width, okButton.visible ? okButton.width : 0) - 4 * Theme.space4)
             horizontalAlignment: Qt.AlignHCenter
             verticalAlignment: Qt.AlignVCenter
-            font.bold: true
-            font.pixelSize: 26
+            elide: Text.ElideRight
+            font.weight: Theme.weightSemibold
+            font.pixelSize: Theme.fontTitleLarge
+            color: Theme.text
         }
 
         Label {
             id: headerLabel
             anchors {
-                top: parent.top
-                left: titleLabel.right
-                right: parent.right
-                verticalCenter: parent.verticalCenter
+                top: titleLabel.bottom
+                topMargin: Theme.space1
+                horizontalCenter: parent.horizontalCenter
             }
+            width: titleLabel.width > 0 ? Math.max(titleLabel.width, Math.min(implicitWidth, parent.width * 0.6)) : implicitWidth
+            visible: text.length > 0
             horizontalAlignment: Qt.AlignHCenter
-            verticalAlignment: Qt.AlignVCenter
-            font.bold: true
-            font.pixelSize: 14
+            elide: Text.ElideRight
+            color: Theme.textSubtle
+            font.pixelSize: Theme.fontSmall
+        }
+
+        AppButton {
+            id: okButton
+            anchors {
+                right: parent.right
+                rightMargin: Theme.space4
+                verticalCenter: titleLabel.verticalCenter
+            }
+            kind: "primary"
+            glyph: "menu"
+            text: dialog.buttonText
+            focusPolicy: Qt.NoFocus
+            onClicked: dialog.accepted()
+            ToolTip.visible: hovered
+            ToolTip.delay: 800
+            ToolTip.text: qsTr("Ctrl+Enter")
         }
     }
 

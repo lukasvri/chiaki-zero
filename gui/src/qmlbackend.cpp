@@ -1,4 +1,10 @@
 #include "qmlbackend.h"
+#include "kbmbindings.h"
+#include <QDir>
+#include <QFile>
+#include <QStandardPaths>
+#include <cmath>
+#include <cstdlib>
 #include "qmlsettings.h"
 #include "qmlmainwindow.h"
 #include "streamsession.h"
@@ -32,11 +38,25 @@
 #include <QDesktopServices>
 #include <QtConcurrent>
 #include <QTimer>
+#include <QScreen>
+#include <QClipboard>
+#include <QRegularExpression>
+#include <memory>
+#include "psnwebview2.h"
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <avrt.h>
+#endif
 
 extern "C" {
 #include <chiaki/time.h>
+#include <chiaki/launchspec.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/hwcontext.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -191,6 +211,8 @@ static inline bool frame_has_planes(const AVFrame *frame)
         return false;
     if (frame->hw_frames_ctx)
         return true; // zero copy frames still map via hw context
+    if (D3D11VkBridge::IsTicket(frame))
+        return true; // D3D11 -> Vulkan zero-copy: planes are the shared slot's Vulkan textures
     const int planes = av_pix_fmt_count_planes(static_cast<AVPixelFormat>(frame->format));
     return frame->data[0] && planes > 0;
 }
@@ -198,7 +220,7 @@ static inline bool frame_has_planes(const AVFrame *frame)
 static bool frame_can_use_direct_render(const AVFrame *frame, bool use_opengl_renderer)
 {
     if (!frame || !frame->hw_frames_ctx)
-        return true;
+        return true; // includes D3D11 -> Vulkan bridge tickets (mapped by the window)
 
     switch (frame->format) {
     case AV_PIX_FMT_VULKAN:
@@ -255,7 +277,25 @@ QmlRegist::QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, QOb
     : QObject(parent)
 {
     chiaki_log_init(&chiaki_log, log_mask, &QmlRegist::log_cb, this);
-    chiaki_regist_start(&chiaki_regist, &chiaki_log, &regist_info, &QmlRegist::regist_cb, this);
+    started = chiaki_regist_start(&chiaki_regist, &chiaki_log, &regist_info, &QmlRegist::regist_cb, this) == CHIAKI_ERR_SUCCESS;
+    if (!started) {
+        // No thread runs, so no callback will come: report the failure ourselves.
+        QMetaObject::invokeMethod(this, &QmlRegist::failed, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, &QObject::deleteLater, Qt::QueuedConnection);
+    }
+}
+
+QmlRegist::~QmlRegist()
+{
+    // Joins the registration thread; it has already reported (the callback queued our deleteLater) or was stopped.
+    if (started)
+        chiaki_regist_fini(&chiaki_regist);
+}
+
+void QmlRegist::Stop()
+{
+    if (started)
+        chiaki_regist_stop(&chiaki_regist);
 }
 
 void QmlRegist::log_cb(ChiakiLogLevel level, const char *msg, void *user)
@@ -277,6 +317,10 @@ void QmlRegist::regist_cb(ChiakiRegistEvent *event, void *user)
         QMetaObject::invokeMethod(r, &QmlRegist::failed, Qt::QueuedConnection);
         QMetaObject::invokeMethod(r, &QObject::deleteLater, Qt::QueuedConnection);
         break;
+    case CHIAKI_REGIST_EVENT_TYPE_FINISHED_CANCELED:
+        QMetaObject::invokeMethod(r, &QmlRegist::canceled, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(r, &QObject::deleteLater, Qt::QueuedConnection);
+        break;
     default:
         break;
     }
@@ -286,6 +330,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     : QObject(window)
     , settings(settings)
     , settings_qml(new QmlSettings(settings, this))
+    , updater(new AppUpdater(settings, this))
     , window(window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
@@ -294,6 +339,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
     qmlRegisterUncreatableType<QmlMainWindow>(uri, 1, 0, "ChiakiWindow", {});
     qmlRegisterUncreatableType<QmlSettings>(uri, 1, 0, "ChiakiSettings", {});
+    qmlRegisterUncreatableType<AppUpdater>(uri, 1, 0, "ChiakiUpdater", {});
     qmlRegisterUncreatableType<StreamSession>(uri, 1, 0, "ChiakiSession", {});
 
     QObject *frame_obj = new QObject();
@@ -307,12 +353,27 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(&psn_connection_thread, &QThread::finished, worker, &QObject::deleteLater);
     connect(this, &QmlBackend::psnConnect, worker, &PsnConnectionWorker::ConnectPsnConnection);
     connect(worker, &PsnConnectionWorker::resultReady, this, &QmlBackend::checkPsnConnection);
-    connect(&psn_hosts_watcher, &QFutureWatcher<void>::finished, [this]{ this->updating_psn_hosts = false; });
+    connect(&psn_hosts_watcher, &QFutureWatcher<PsnHostsResult>::finished, this, [this]{
+        updating_psn_hosts = false;
+        applyPsnHostsResult(psn_hosts_watcher.result());
+        if (psn_hosts_refresh_again) {
+            psn_hosts_refresh_again = false;
+            updatePsnHosts();
+        }
+    });
     psn_connection_thread.start();
 
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
     connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
+    // The render thread reads the Balanced scaler from a cache (C6); refresh it when these change live.
+    connect(settings_qml, &QmlSettings::balancedUpscalerChanged, window, &QmlMainWindow::updatePlacebo);
+    connect(settings_qml, &QmlSettings::balancedChromaLanczosChanged, window, &QmlMainWindow::updatePlacebo);
+    connect(settings_qml, &QmlSettings::balancedDebandChanged, window, &QmlMainWindow::updatePlacebo);
+    // Balanced sharpening: debounced in the window, the RCAS hook is rebuilt on the render thread.
+    connect(settings_qml, &QmlSettings::upscaleSharpnessChanged, window, &QmlMainWindow::updateUpscaleSharpness);
+    // Settings import re-emits videoPresetChanged: the renderer follows the imported preset.
+    connect(settings_qml, &QmlSettings::videoPresetChanged, window, &QmlMainWindow::syncVideoPresetFromSettings);
         connect(settings_qml,
             &QmlSettings::vSyncEnabledChanged,
             window,
@@ -330,11 +391,64 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::streamMenuShortcut4Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings, &Settings::RegisteredHostsUpdated, this, &QmlBackend::hostsChanged);
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hiddenHostsChanged);
+    connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hostsChanged);
     connect(settings, &Settings::ManualHostsUpdated, this, &QmlBackend::hostsChanged);
     connect(settings, &Settings::CurrentProfileChanged, this, &QmlBackend::profileChanged);
     connect(&discovery_manager, &DiscoveryManager::HostsUpdated, this, &QmlBackend::updateDiscoveryHosts);
+    connect(&discovery_manager, &DiscoveryManager::ProbeFinished, this, [this](const QString &address, bool found, const DiscoveryHost &host) {
+        const bool registered = found && this->settings->GetRegisteredHostRegistered(host.GetHostMAC());
+        if (found)
+            probe_macs.insert(address, host.GetHostMAC().ToString());
+        emit probeFinished(address, found, found && host.ps5, found ? host.host_name : QString(),
+                           found ? QString::fromLatin1(chiaki_discovery_host_state_string(host.state)) : QString(),
+                           found ? host.GetHostMAC().ToString() : QString(), registered);
+    });
+    // onLan / registered / hostId of the PSN devices follow the host list; a pending "play after link" waits for it.
+    connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::psnDevicesChanged);
+    connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::tryPlayAfter, Qt::QueuedConnection);
     discovery_manager.SetSettings(settings);
-    setDiscoveryEnabled(true);
+    // The user's "search automatically" choice (settings/auto_discovery); wake and auto-connect force it on.
+    applyDiscoveryState();
+    resetProgress();
+    abr_timer = new QTimer(this);
+    abr_timer->setInterval(1000);
+    connect(abr_timer, &QTimer::timeout, this, &QmlBackend::abrTick);
+    if (qEnvironmentVariableIntValue("CHIAKI_ABR_SELFTEST") == 1) {
+        AbrSelfTest();
+        Settings::HomeAwaySelfTest();
+    }
+    countdown_timer = new QTimer(this);
+    countdown_timer->setInterval(1000);
+    connect(countdown_timer, &QTimer::timeout, this, [this]() {
+        if (countdown_left > 0)
+            countdown_left--;
+        if (connect_progress.value("phase").toString() == QLatin1String("waitingForConsole"))
+            setProgress(QStringLiteral("waitingForConsole"), {{"secondsLeft", countdown_left}});
+        if (countdown_left <= 0)
+            countdown_timer->stop();
+    });
+    play_after_timer = new QTimer(this);
+    play_after_timer->setSingleShot(true);
+    connect(play_after_timer, &QTimer::timeout, this, [this]() {
+        if (play_after_id.isEmpty())
+            return;
+        qCWarning(chiakiGui) << "Linked console" << play_after_id << "did not show up within 30 s, not starting the stream";
+        play_after_id.clear();
+        applyDiscoveryState();
+        failConnect(tr("The console was linked, but it could not be found to start playing. Try Play on its card."), true);
+    });
+    psn_signin_timer = new QTimer(this);
+    psn_signin_timer->setSingleShot(true);
+    psn_signin_timer->setInterval(10 * 60 * 1000);
+    connect(psn_signin_timer, &QTimer::timeout, this, [this]() {
+        if (psn_signin_stage == QLatin1String("waitingForBrowser"))
+            setSignInStage(QStringLiteral("failed"), tr("Sign-in timed out after 10 minutes - start again"));
+    });
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &QmlBackend::checkClipboardForPsnRedirect);
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive)
+            checkClipboardForPsnRedirect();
+    });
     connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &QmlBackend::updateControllers);
     connect(settings_qml, &QmlSettings::allowJoystickBackgroundEventsChanged, this, &QmlBackend::setAllowJoystickBackgroundEvents);
     connect(window, &QmlMainWindow::activeChanged, this, &QmlBackend::setIsAppActive);
@@ -346,74 +460,16 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     updateControllerMappings();
     connect(settings, &Settings::ControllerMappingsUpdated, this, &QmlBackend::updateControllerMappings);
     connect(this, &QmlBackend::controllersChanged, this, &QmlBackend::updateControllerMappings);
-    auto_connect_mac = settings->GetAutoConnectHost().GetServerMAC();
-    auto_connect_nickname = settings->GetAutoConnectHost().GetServerNickname();
-    psn_auto_connect_timer = new QTimer(this);
-    psn_auto_connect_timer->setSingleShot(true);
-    psn_reconnect_tries = 0;
-    psn_reconnect_timer = new QTimer(this);
     wakeup_start_timer = new QTimer(this);
     wakeup_start_timer->setSingleShot(true);
     wakeup_resend_timer = new QTimer(this);
     wakeup_resend_timer->setInterval(WAKEUP_RESEND_MS);
-    if(autoConnect() && !auto_connect_nickname.isEmpty())
-    {
-        connect(psn_auto_connect_timer, &QTimer::timeout, this, [this]
-        {
-            int i = 0;
-            for (const auto &host : std::as_const(psn_hosts))
-            {
-                if(host.GetName() == auto_connect_nickname)
-                {
-                    int index = discovery_manager.GetHosts().size() + this->settings->GetManualHosts().size() + i;
-                    connectToHost(index);
-                    return;
-                }
-                i++;
-            }
-            qCWarning(chiakiGui) << "Couldn't find PSN host with the requested nickname: " << auto_connect_nickname;
-        });
-        psn_auto_connect_timer->start(PSN_INTERNET_WAIT_SECONDS * 1000);
-    }
-    connect(psn_reconnect_timer, &QTimer::timeout, this, [this]{
-        QString refresh = this->settings->GetPsnRefreshToken();
-        if(refresh.isEmpty())
-        {
-            qCWarning(chiakiGui) << "No refresh token found, can't refresh PSN token to use PSN remote connection";
-            psn_reconnect_tries = 0;
-            resume_session = false;
-            psn_reconnect_timer->stop();
-            setConnectState(PsnConnectState::ConnectFailed);
-            return;
-        }
-        PSNToken *psnToken = new PSNToken(this->settings, this);
-        connect(psnToken, &PSNToken::PSNTokenError, this, [this](const QString &error) {
-            qCWarning(chiakiGui) << "Internet is currently down...waiting 5 seconds" << error;
-            psn_reconnect_tries++;
-            if(psn_reconnect_tries < MAX_PSN_RECONNECT_TRIES)
-                return;
-            else
-            {
-                resume_session = false;
-                psn_reconnect_tries = 0;
-                psn_reconnect_timer->stop();
-                setConnectState(PsnConnectState::ConnectFailed);
-            }
-        });
-        connect(psnToken, &PSNToken::UnauthorizedError, this, &QmlBackend::psnCredsExpired);
-        connect(psnToken, &PSNToken::PSNTokenSuccess, this, [this]() {
-            qCWarning(chiakiGui) << "PSN Remote Connection Tokens Refreshed. Internet is back up";
-            resume_session = false;
-            psn_reconnect_tries = 0;
-            psn_reconnect_timer->stop();
-            createSession(session_info);
-        });
-        connect(psnToken, &PSNToken::Finished, psnToken, &QObject::deleteLater);
-        QString refresh_token = this->settings->GetPsnRefreshToken();
-        psnToken->RefreshPsnToken(std::move(refresh_token));
-    });
+    setupPsnTimers();
     connect(wakeup_start_timer, &QTimer::timeout, this, [this]
     {
+        countdown_timer->stop();
+        failConnect(tr("%1 did not wake up within %2 seconds. Check that it is in rest mode with Remote Play allowed, or turn it on and try again.")
+                        .arg(current_host_name.isEmpty() ? tr("The console") : current_host_name).arg(WAKEUP_WAIT_SECONDS), true);
         emit wakeupStartFailed();
     });
     connect(wakeup_resend_timer, &QTimer::timeout, this, [this]
@@ -433,7 +489,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
             qCWarning(chiakiGui) << "Failed to resend Wakeup packet:" << e.what();
         }
     });
-    psn_auto_connect_timer->start(PSN_INTERNET_WAIT_SECONDS * 1000);
     sleep_inhibit = new SystemdInhibit(QGuiApplication::applicationName(), tr("Remote Play session"), "sleep", "delay", this);
     connect(sleep_inhibit, &SystemdInhibit::sleep, this, &QmlBackend::goToSleep);
     connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::resumeFromSleep);
@@ -458,12 +513,77 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     if (frame.frame->format == AV_PIX_FMT_NONE)
         return false;
 
-    if (!frame.frame->hw_frames_ctx)
+#ifdef Q_OS_WIN
+    if (zc_new_session.fetchAndStoreRelaxed(0) != 0) {
+        // First frame of a session: pick up the zero-copy bridge, restart its self-check
+        zc_path_logged = false;
+        zc_bridge = zc_bridge_wanted.loadRelaxed() ? window->d3d11VkBridge() : nullptr;
+        if (zc_bridge)
+            zc_bridge->BeginSession();
+    }
+#endif
+
+    if (!frame.frame->hw_frames_ctx) {
+#ifdef Q_OS_WIN
+        zeroCopyLogPathOnce(QStringLiteral("path=software-decoded frames, uploaded by libplacebo"));
+#endif
         return frame_has_planes(frame.frame);
+    }
+
+#ifdef Q_OS_WIN
+    // Original view (Ctrl+R): the PS5 frame untouched, so no Smooth in-between frames and no Intel VSR /
+    // denoise / sharpen either. Smooth restarts from scratch afterwards (no stale previous frame).
+    const bool original_view = window && window->originalView();
+    if (original_view != original_view_last) {
+        original_view_last = original_view;
+        frame_interp->Reset();
+    }
+    // Smooth 30 -> 60: our own motion-compensated in-between frames (D3D11 compute), replaces the
+    // plain GPU->CPU transfer. Falls through to the normal path when it is off or fails.
+    if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
+        AVFrame *processed = nullptr;
+        if (frame_interp->Process(frame.frame, &processed)) {
+            av_frame_free(&frame.frame);
+            frame.frame = processed;
+            zeroCopyLogPathOnce(QStringLiteral("path=Smooth 30->60 (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
+            return frame_has_planes(frame.frame);
+        }
+        static bool logged_interp_error = false;
+        if (!logged_interp_error && frame_interp->LastError()[0]) {
+            logged_interp_error = true;
+            qCWarning(chiakiGui) << "Smooth 30->60 unavailable:" << frame_interp->LastError();
+        }
+    }
+    // Intel driver VSR / noise reduction: replaces the plain GPU->CPU transfer with a processed frame.
+    if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11) {
+        AVFrame *processed = nullptr;
+        if (intel_vpp->Process(frame.frame, &processed)) {
+            av_frame_free(&frame.frame);
+            frame.frame = processed;
+            zeroCopyLogPathOnce(QStringLiteral("path=Intel VPP (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
+            return frame_has_planes(frame.frame);
+        }
+    }
+#endif
 
     const bool direct_render = !disable_zero_copy && frame_can_use_direct_render(frame.frame, use_opengl_renderer);
-    if (direct_render)
+    if (direct_render) {
+#ifdef Q_OS_WIN
+        const char *fmt_name = av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.frame->format));
+        zeroCopyLogPathOnce(QStringLiteral("path=%1 frames mapped directly (no copy)").arg(fmt_name ? fmt_name : "hw"));
+#endif
         return frame_has_planes(frame.frame);
+    }
+
+#ifdef Q_OS_WIN
+    // D3D11 -> Vulkan zero-copy: GPU copy into a shared slot instead of the CPU readback below.
+    if (frame.frame->format == AV_PIX_FMT_D3D11 && tryD3D11VkBridge(frame))
+        return frame_has_planes(frame.frame);
+    {
+        const char *fmt_name = av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame.frame->format));
+        zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of %1 frames").arg(fmt_name ? fmt_name : "hw"));
+    }
+#endif
 
     const int format = frame.frame->format;
     {
@@ -504,9 +624,96 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     return frame_has_planes(frame.frame);
 }
 
+#ifdef Q_OS_WIN
+void QmlBackend::zeroCopyLogPathOnce(const QString &line)
+{
+    if (zc_path_logged)
+        return;
+    zc_path_logged = true;
+    qCInfo(chiakiGui).noquote() << "[zerocopy]" << line;
+    // frame thread -> GUI thread: videoPathDetail
+    const QString detail = line.startsWith(QLatin1String("path=")) ? line.mid(5) : line;
+    QMetaObject::invokeMethod(this, [this, detail]() {
+        if (!session)
+            return;
+        video_path_detail = detail;
+        emit lastVideoPipelineChanged();
+    }, Qt::QueuedConnection);
+}
+
+bool QmlBackend::tryD3D11VkBridge(ChiakiFfmpegFrame &frame)
+{
+    if (!zc_bridge || disable_zero_copy) {
+        QString why;
+        if (disable_zero_copy)
+            why = QStringLiteral("zero copy is turned off");
+        else if (!zc_bridge_wanted.loadRelaxed())
+            why = zc_off_reason;
+        else
+            why = QStringLiteral("bridge unavailable");
+        zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge off: %1)").arg(why));
+        return false;
+    }
+    if (!zc_bridge->Active()) {
+        zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge disabled: %1)")
+                                .arg(QString::fromStdString(zc_bridge->DisabledReason())));
+        return false;
+    }
+    std::string why_not;
+    AVFrame *ticket = zc_bridge->Submit(frame.frame, &why_not);
+    if (!ticket) {
+        zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge: %1)")
+                                .arg(QString::fromStdString(why_not)));
+        return false;
+    }
+
+    if (zc_bridge->SelfCheckPending()) {
+        // Startup self-check: the old readback of the same frame must match the imported Vulkan planes
+        const int frame_no = zc_bridge->SelfCheckPassed() + 1;
+        std::string result;
+        AVFrame *sw = nullptr;
+        // Downloads the Vulkan side first, then reads frame.frame back (sw) and compares
+        const bool ok = zc_bridge->SelfCheck(ticket, frame.frame, &sw, &result);
+        if (!ok) {
+            zc_path_logged = true;
+            qCWarning(chiakiGui).noquote().nospace()
+                << "[zerocopy] D3D11->Vulkan bridge startup self-check FAILED on bridge frame " << frame_no << "/"
+                << D3D11VkBridge::kSelfCheckFrames << ": " << QString::fromStdString(result)
+                << "; bridge off for this session, path=CPU readback of d3d11 frames";
+            av_frame_free(&ticket);
+            if (sw && sw->data[0]) {
+                av_frame_free(&frame.frame);
+                frame.frame = sw;
+                return true;
+            }
+            av_frame_free(&sw);
+            return false;
+        }
+        av_frame_free(&sw);
+        if (!zc_bridge->SelfCheckPending() && zc_path_logged) {
+            // E.g. the re-armed check of a new slot pool (resolution / device change) in a running session
+            qCInfo(chiakiGui).noquote() << "[zerocopy] D3D11->Vulkan bridge self-check passed, now on the bridge ("
+                                        << QString::fromStdString(zc_bridge->Describe()) << ")";
+        } else if (!zc_bridge->SelfCheckPending()) {
+            zeroCopyLogPathOnce(QStringLiteral("path=D3D11->Vulkan zero-copy bridge (%1); startup self-check %2/%3 frames byte-exact vs CPU readback (%4)")
+                                    .arg(QString::fromStdString(zc_bridge->Describe()))
+                                    .arg(zc_bridge->SelfCheckPassed())
+                                    .arg(D3D11VkBridge::kSelfCheckFrames)
+                                    .arg(QString::fromStdString(result)));
+        }
+    }
+    av_frame_free(&frame.frame);
+    frame.frame = ticket;
+    return true;
+}
+#endif
+
 QmlBackend::~QmlBackend()
 {
     teardownSession();
+    // Stop the pacer before the Windows-only frame consumers (zero-copy bridge, VPP, interpolation)
+    // that are declared after it are destroyed, as when it lived in the Q_OS_WIN block.
+    frame_pacer.reset();
 #ifdef CHIAKI_HAVE_WEBENGINE
     if(request_interceptor)
         request_interceptor->deleteLater();
@@ -540,10 +747,22 @@ void QmlBackend::teardownSession()
     if (QObject *frame_ctx = frame_thread ? frame_thread->parent() : nullptr) {
         QMetaObject::invokeMethod(frame_ctx, []() {}, Qt::BlockingQueuedConnection);
     }
+#ifdef Q_OS_WIN
+    // No frame handler runs any more, so the Intel processor can drop its D3D11 objects.
+    intel_vpp->Reset();
+    frame_interp->Reset();
+#endif
+    frame_pacer.reset(); // frees frames still waiting for their slot
+    if (window)
+        window->setFramePacerActive(false);
+    ControllerManager::GetInstance()->SetStreamActive(false);
+    if (updater)
+        updater->setStreamActive(false);
 
     // 3) Safe now: schedule the deferred delete and drop the member.
     session->deleteLater();
     session = nullptr;
+    session_started = false;
 }
 
 QmlMainWindow *QmlBackend::qmlWindow() const
@@ -638,77 +857,13 @@ void QmlBackend::profileChanged()
     connect(settings, &Settings::ManualHostsUpdated, this, &QmlBackend::hostsChanged);
     connect(settings, &Settings::CurrentProfileChanged, this, &QmlBackend::profileChanged);
     connect(settings, &Settings::ControllerMappingsUpdated, this, &QmlBackend::updateControllerMappings);
+    connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hostsChanged);
     settings_qml->setSettings(settings);
     discovery_manager.SetSettings(settings);
     window->setSettings(settings);
-    setDiscoveryEnabled(true);
-
-    auto_connect_mac = settings->GetAutoConnectHost().GetServerMAC();
-    auto_connect_nickname = settings->GetAutoConnectHost().GetServerNickname();
-    psn_reconnect_timer->deleteLater();
-    psn_auto_connect_timer->deleteLater();
-    psn_auto_connect_timer = new QTimer(this);
-    psn_auto_connect_timer->setSingleShot(true);
-    psn_reconnect_tries = 0;
-    psn_reconnect_timer = new QTimer(this);
-    if(autoConnect() && !auto_connect_nickname.isEmpty())
-    {
-        connect(psn_auto_connect_timer, &QTimer::timeout, this, [this]
-        {
-            int i = 0;
-            for (const auto &host : std::as_const(psn_hosts))
-            {
-                if(host.GetName() == auto_connect_nickname)
-                {
-                    int index = discovery_manager.GetHosts().size() + this->settings->GetManualHosts().size() + i;
-                    connectToHost(index);
-                    return;
-                }
-                i++;
-            }
-            qCWarning(chiakiGui) << "Couldn't find PSN host with the requested nickname: " << auto_connect_nickname;
-        });
-        psn_auto_connect_timer->start(PSN_INTERNET_WAIT_SECONDS * 1000);
-    }
-    connect(psn_reconnect_timer, &QTimer::timeout, this, [this]{
-        QString refresh = this->settings->GetPsnRefreshToken();
-        if(refresh.isEmpty())
-        {
-            qCWarning(chiakiGui) << "No refresh token found, can't refresh PSN token to use PSN remote connection";
-            psn_reconnect_tries = 0;
-            resume_session = false;
-            psn_reconnect_timer->stop();
-            setConnectState(PsnConnectState::ConnectFailed);
-            return;
-        }
-        PSNToken *psnToken = new PSNToken(this->settings, this);
-        connect(psnToken, &PSNToken::PSNTokenError, this, [this](const QString &error) {
-            qCWarning(chiakiGui) << "Internet is currently down...waiting 5 seconds" << error;
-            psn_reconnect_tries++;
-            if(psn_reconnect_tries < MAX_PSN_RECONNECT_TRIES)
-                return;
-            else
-            {
-                resume_session = false;
-                psn_reconnect_tries = 0;
-                psn_reconnect_timer->stop();
-                setConnectState(PsnConnectState::ConnectFailed);
-            }
-        });
-        connect(psnToken, &PSNToken::UnauthorizedError, this, &QmlBackend::psnCredsExpired);
-        connect(psnToken, &PSNToken::PSNTokenSuccess, this, []() {
-            qCWarning(chiakiGui) << "PSN Remote Connection Tokens Refreshed. Internet is back up";
-        });
-        connect(psnToken, &PSNToken::PSNTokenSuccess, this, [this]() {
-            resume_session = false;
-            psn_reconnect_tries = 0;
-            psn_reconnect_timer->stop();
-            createSession(session_info);
-        });
-        connect(psnToken, &PSNToken::Finished, psnToken, &QObject::deleteLater);
-        QString refresh_token = this->settings->GetPsnRefreshToken();
-        psnToken->RefreshPsnToken(std::move(refresh_token));
-    });
+    setupPsnTimers(); // also restores this profile's discovery choice
+    emit discoveryEnabledChanged();
+    emit psnTokenChanged();
     sleep_inhibit->deleteLater();
     sleep_inhibit = new SystemdInhibit(QGuiApplication::applicationName(), tr("Remote Play session"), "sleep", "delay", this);
     connect(sleep_inhibit, &SystemdInhibit::sleep, this, &QmlBackend::goToSleep);
@@ -732,13 +887,50 @@ void QmlBackend::profileChanged()
 
 bool QmlBackend::discoveryEnabled() const
 {
-    return discovery_manager.GetActive();
+    return settings->GetDiscoveryEnabled();
 }
 
 void QmlBackend::setDiscoveryEnabled(bool enabled)
 {
-    discovery_manager.SetActive(enabled);
+    if (settings->GetDiscoveryEnabled() != enabled)
+        settings->SetDiscoveryEnabled(enabled);
+    applyDiscoveryState();
     emit discoveryEnabledChanged();
+}
+
+bool QmlBackend::discoveryActive() const
+{
+    return discovery_manager.GetActive();
+}
+
+void QmlBackend::applyDiscoveryState()
+{
+    // The user's choice, forced on while something needs the LAN view: waking a console (the wake waits for
+    // the "ready" answer), auto-connect at startup, starting play after linking, and screens that hold it
+    // (the add-console wizard). Off while a stream is connected and during a PSN connect, as before.
+    // A LAN connect in progress also needs it (E5): the wake / rest-mode paths wait for the console's
+    // discovery answer, also for a saved address, so "search off" must not break "Wake and play".
+    const QString phase = connect_progress.value(QStringLiteral("phase")).toString();
+    const bool lan_connecting = phase == QLatin1String("starting") || phase == QLatin1String("waking")
+                                || phase == QLatin1String("waitingForConsole");
+    bool want = settings->GetDiscoveryEnabled() || wakeup_start || !wakeup_nickname.isEmpty() || autoConnect()
+                || !play_after_id.isEmpty() || !discovery_holds.isEmpty() || lan_connecting;
+    if (session && (session->IsConnected() || !session_info.duid.isEmpty()))
+        want = false;
+    if (discovery_manager.GetActive() == want)
+        return;
+    qCInfo(chiakiGui) << "Console discovery" << (want ? "on" : "off");
+    discovery_manager.SetActive(want);
+    emit discoveryEnabledChanged();
+}
+
+void QmlBackend::holdDiscovery(const QString &reason, bool on)
+{
+    if (on)
+        discovery_holds.insert(reason);
+    else
+        discovery_holds.remove(reason);
+    applyDiscoveryState();
 }
 
 QmlBackend::PsnConnectState QmlBackend::connectState() const
@@ -760,7 +952,43 @@ void QmlBackend::checkNickname(QString nickname)
 void QmlBackend::setConnectState(PsnConnectState connect_state)
 {
     psn_connect_state = connect_state;
-    if(connect_state == PsnConnectState::ConnectFailed)
+    // connectProgress follows the PSN connect state machine
+    switch (connect_state) {
+    case PsnConnectState::NotStarted:
+        break;
+    case PsnConnectState::WaitingForInternet:
+        setProgress(QStringLiteral("psnRefreshingToken"), {{"attempt", psn_reconnect_tries + 1}, {"maxAttempts", MAX_PSN_RECONNECT_TRIES}});
+        break;
+    case PsnConnectState::InitiatingConnection:
+        if (!auto_regist_running)
+            setProgress(QStringLiteral("psnLinking"), {{"attempt", 2 - psn_auto_retries_left}, {"maxAttempts", 2}});
+        break;
+    case PsnConnectState::LinkingConsole:
+        setProgress(auto_regist_running ? QStringLiteral("registering") : QStringLiteral("psnLinking"));
+        break;
+    case PsnConnectState::RegisteringConsole:
+        setProgress(QStringLiteral("registering"));
+        break;
+    case PsnConnectState::RegistrationFinished:
+        setProgress(QStringLiteral("registered"));
+        break;
+    case PsnConnectState::DataConnectionStart:
+    case PsnConnectState::DataConnectionFinished:
+        if (!auto_regist_running)
+            setProgress(QStringLiteral("psnDataConnection"));
+        break;
+    case PsnConnectState::ConnectFailed:
+        if (!connect_canceled && connect_progress.value("phase").toString() != QLatin1String("failed"))
+            failConnect(tr("Connecting over PlayStation Network failed. Check the internet connection and try again."), true);
+        break;
+    case PsnConnectState::ConnectFailedStart:
+        failConnect(tr("The console did not answer over PlayStation Network. Make sure it is on or in rest mode with \"Stay connected to the internet\" and Remote Play enabled."), true);
+        break;
+    case PsnConnectState::ConnectFailedConsoleUnreachable:
+        failConnect(tr("The console could not be reached over the internet (the network may block the connection). Try again, or play on the same network."), true);
+        break;
+    }
+    if(connect_state == PsnConnectState::ConnectFailed && !reconnecting_session)
     {
         if(!this->settings->GetGeometry().isEmpty())
         {
@@ -773,117 +1001,236 @@ void QmlBackend::setConnectState(PsnConnectState connect_state)
     emit connectStateChanged();
 }
 
-QVariantList QmlBackend::hosts() const
+QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *entries) const
 {
-    QVariantList out;
+    QList<DisplayServer> out;
     QList<QString> discovered_nicknames;
     QList<ManualHost> discovered_manual_hosts;
     size_t registered_discovered_ps4s = 0;
-    auto manual_hosts = settings->GetManualHosts();
-    for (const auto &host : discovery_manager.GetHosts()) {
+    const auto manual_hosts = settings->GetManualHosts();
+    const auto discovered_hosts = discovery_manager.GetHosts();
+    // Hidden-host housekeeping is applied after the list is built (it emits change signals).
+    QList<HostMAC> unhide_registered;
+    QList<HiddenHost> rename_hidden;
+
+    auto entry_for = [](const DisplayServer &server) {
         QVariantMap m;
-        HostMAC host_mac = host.GetHostMAC();
-        bool registered = settings->GetRegisteredHostRegistered(host_mac);
+        m["id"] = server.id;
+        m["discovered"] = server.discovered;
+        m["psnOnly"] = server.psn_only;
+        m["registered"] = server.registered;
+        m["display"] = server.display;
+        m["duid"] = server.duid;
+        m["ps5"] = server.IsPS5();
+        m["consolePinSet"] = server.registered && !server.registered_host.GetConsolePin().isEmpty();
+        m["app"] = QString();
+        m["titleId"] = QString();
+        m["state"] = QStringLiteral("unknown");
+        m["mac"] = server.registered ? server.registered_host.GetServerMAC().ToString() : QString();
+        return m;
+    };
+
+    for (const auto &host : discovered_hosts) {
+        DisplayServer server;
+        server.valid = true;
+        server.discovered = true;
+        server.discovery_host = host;
+        const HostMAC host_mac = host.GetHostMAC();
+        server.registered = settings->GetRegisteredHostRegistered(host_mac);
+        if (server.registered)
+            server.registered_host = settings->GetRegisteredHost(host_mac);
         bool hidden = settings->GetHiddenHostHidden(host_mac);
-        if(registered && hidden)
-        {
-            settings->RemoveHiddenHost(host_mac);
-            bool hidden = false;
+        if (server.registered && hidden) {
+            // a registered console is never hidden
+            unhide_registered.append(host_mac);
+            hidden = false;
         }
-        // Update hidden host nickname if it's changed
-        if(hidden)
-        {
+        if (hidden) {
+            // keep the hidden host's nickname current
             auto hidden_host = settings->GetHiddenHost(host_mac);
-            if(hidden_host.GetNickname() != host.host_name)
-            {
+            if (hidden_host.GetNickname() != host.host_name) {
                 hidden_host.SetNickname(host.host_name);
-                settings->RemoveHiddenHost(host_mac);
-                settings->AddHiddenHost(hidden_host);
+                rename_hidden.append(hidden_host);
             }
         }
-        m["discovered"] = true;
         bool manual = false;
-        for(int i = 0; i < manual_hosts.length(); i++)
-        {
-            const auto &manual_host = manual_hosts.at(i);
-            if(manual_host.GetRegistered() && manual_host.GetMAC() == host_mac && manual_host.GetHost() == host.host_addr)
-            {
+        for (const auto &manual_host : manual_hosts) {
+            if (manual_host.GetRegistered() && manual_host.GetMAC() == host_mac && manual_host.GetHost() == host.host_addr) {
                 manual = true;
                 discovered_manual_hosts.append(manual_host);
+                if (server.manual_host.GetID() < 0)
+                    server.manual_host = manual_host;
             }
         }
-        m["manual"] = manual;
-        m["name"] = host.host_name;
-        QString duid = "";
-        if(!registered)
-        {
-            if(psn_nickname_hosts.contains(host.host_name))
-                duid = psn_nickname_hosts.value(host.host_name).GetDuid();
-            else if(!host.ps5)
-                duid =  psn_nickname_hosts.value(QString("Main PS4 Console")).GetDuid();
+        if (!server.registered) {
+            if (psn_nickname_hosts.contains(host.host_name))
+                server.duid = psn_nickname_hosts.value(host.host_name).GetDuid();
+            else if (!host.ps5)
+                server.duid = psn_nickname_hosts.value(QString("Main PS4 Console")).GetDuid();
         }
-        m["duid"] = duid;
-        m["address"] = host.host_addr;
-        m["ps5"] = host.ps5;
-        m["mac"] = host_mac.ToString();
-        m["state"] = chiaki_discovery_host_state_string(host.state);
-        m["app"] = host.running_app_name;
-        m["titleId"] = host.running_app_titleid;
-        m["registered"] = registered;
-        m["display"] = hidden ? false : true;
+        server.display = !hidden;
+        server.id = hostIdForMac(host_mac);
+        if (entries) {
+            QVariantMap m = entry_for(server);
+            m["manual"] = manual;
+            m["name"] = host.host_name;
+            m["address"] = host.host_addr;
+            m["ps5"] = host.ps5;
+            m["mac"] = host_mac.ToString();
+            m["state"] = QString::fromLatin1(chiaki_discovery_host_state_string(host.state));
+            m["app"] = host.running_app_name;
+            m["titleId"] = host.running_app_titleid;
+            m["canWake"] = server.registered && host.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY;
+            m["canHide"] = !server.registered;
+            m["canDelete"] = server.registered;
+            entries->append(m);
+        }
         discovered_nicknames.append(host.host_name);
-        out.append(m);
-        if(!host.ps5 && registered)
+        if (!host.ps5 && server.registered)
             registered_discovered_ps4s++;
+        out.append(server);
     }
-    for (const auto &host : settings->GetManualHosts()) {
-        QVariantMap m;
-        m["discovered"] = false;
-        m["manual"] = true;
-        m["name"] = host.GetHost();
-        m["duid"] = "";
-        m["address"] = host.GetHost();
-        m["state"] = "unknown";
-        m["registered"] = false;
-        m["display"] = discovered_manual_hosts.contains(host) ? false : true;
-        if (host.GetRegistered() && settings->GetRegisteredHostRegistered(host.GetMAC())) {
-            auto registered = settings->GetRegisteredHost(host.GetMAC());
-            m["registered"] = true;
-            m["name"] = registered.GetServerNickname();
-            m["ps5"] = chiaki_target_is_ps5(registered.GetTarget());
-            m["mac"] = registered.GetServerMAC().ToString();
+
+    // PSN: the account's only PS5 can be linked without a PIN from a manual (internet) address too.
+    QString only_ps5_duid;
+    int ps5_count = 0;
+    for (const auto &psn_host : psn_nickname_hosts) {
+        if (psn_host.IsPS5()) {
+            ps5_count++;
+            only_ps5_duid = psn_host.GetDuid();
         }
-        out.append(m);
     }
-    if(registered_discovered_ps4s >= settings->GetPS4RegisteredHostsRegistered())
+    for (const auto &host : manual_hosts) {
+        DisplayServer server;
+        server.valid = true;
+        server.discovered = false;
+        server.manual_host = host;
+        server.registered = host.GetRegistered() && settings->GetRegisteredHostRegistered(host.GetMAC());
+        if (server.registered)
+            server.registered_host = settings->GetRegisteredHost(host.GetMAC());
+        else if (ps5_count == 1)
+            // A manual host outside the local network is never discovered, so it never gets a PSN duid.
+            server.duid = only_ps5_duid;
+        server.display = !discovered_manual_hosts.contains(host);
+        server.id = QStringLiteral("manual:%1").arg(host.GetID());
+        if (entries) {
+            QVariantMap m = entry_for(server);
+            m["manual"] = true;
+            m["name"] = server.registered ? server.registered_host.GetServerNickname() : host.GetHost();
+            m["address"] = host.GetHost();
+            m["canWake"] = server.registered;
+            m["canHide"] = false;
+            m["canDelete"] = true;
+            entries->append(m);
+        }
+        out.append(server);
+    }
+
+    if (registered_discovered_ps4s >= settings->GetPS4RegisteredHostsRegistered())
         discovered_nicknames.append(QString("Main PS4 Console"));
-    for (const auto &host : psn_hosts) {
-        QVariantMap m;
-        // Only list PSN remote hosts that aren't discovered locally
-        bool discovered = false;
-        for (int i = 0; i < discovered_nicknames.size(); ++i)
-        {
-            if (discovered_nicknames.at(i) == host.GetName())
-                discovered = true;
-        }
-        for (int i = 0; i < waking_sleeping_nicknames.size(); ++i)
-        {
-            if (waking_sleeping_nicknames.at(i) == host.GetName())
-                discovered = true;
-        }
-        if(discovered)
+    for (auto it = psn_hosts.cbegin(); it != psn_hosts.cend(); ++it) {
+        const PsnHost &host = it.value();
+        // Only list PSN remote hosts that aren't discovered locally (or being woken / put to sleep right now)
+        if (discovered_nicknames.contains(host.GetName()) || waking_sleeping_nicknames.contains(host.GetName()))
             continue;
-        m["discovered"] = false;
-        m["manual"] = false;
-        m["display"] = true;
-        m["name"] = host.GetName();
-        m["duid"] = host.GetDuid();
-        m["address"] = "";
-        m["registered"] = true;
-        m["ps5"] = host.IsPS5();
-        out.append(m);
+        DisplayServer server;
+        server.valid = true;
+        server.discovered = false;
+        server.psn_only = true;
+        server.psn_host = host;
+        server.duid = it.key();
+        server.registered = true;
+        const bool nickname_registered = settings->GetNicknameRegisteredHostRegistered(host.GetName());
+        if (nickname_registered)
+            server.registered_host = settings->GetNicknameRegisteredHost(host.GetName());
+        // A registered console keeps its id when it moves between the LAN and PSN.
+        server.id = nickname_registered ? hostIdForMac(server.registered_host.GetServerMAC())
+                                        : QStringLiteral("psn:") + it.key();
+        if (entries) {
+            QVariantMap m = entry_for(server);
+            m["manual"] = false;
+            m["name"] = host.GetName();
+            m["address"] = QString();
+            m["ps5"] = host.IsPS5();
+            m["consolePinSet"] = nickname_registered && !server.registered_host.GetConsolePin().isEmpty();
+            m["mac"] = nickname_registered ? server.registered_host.GetServerMAC().ToString() : QString();
+            m["canWake"] = false;
+            m["canHide"] = false;
+            m["canDelete"] = nickname_registered;
+            entries->append(m);
+        }
+        out.append(server);
+    }
+
+    if (entries && (!unhide_registered.isEmpty() || !rename_hidden.isEmpty())) {
+        Settings *s = settings;
+        QTimer::singleShot(0, const_cast<QmlBackend *>(this), [this, s, unhide_registered, rename_hidden]() {
+            if (s != settings)
+                return; // profile switched meanwhile
+            for (const auto &mac : unhide_registered)
+                settings->RemoveHiddenHost(mac);
+            for (const auto &hidden_host : rename_hidden) {
+                settings->RemoveHiddenHost(hidden_host.GetMAC());
+                settings->AddHiddenHost(hidden_host);
+            }
+        });
     }
     return out;
+}
+
+QVariantList QmlBackend::hosts() const
+{
+    QVariantList out;
+    buildDisplayServers(&out);
+    return out;
+}
+
+int QmlBackend::hiddenHostCount() const
+{
+    return settings->GetHiddenHosts().size();
+}
+
+QmlBackend::DisplayServer QmlBackend::displayServerById(const QString &id) const
+{
+    if (id.isEmpty())
+        return {};
+    const auto servers = buildDisplayServers(nullptr);
+    // Several entries can share an id (a manual address shadowed by the same console on the LAN):
+    // the displayed one wins.
+    const DisplayServer *fallback = nullptr;
+    for (const auto &server : servers) {
+        if (server.id != id)
+            continue;
+        if (server.display)
+            return server;
+        if (!fallback)
+            fallback = &server;
+    }
+    if (fallback)
+        return *fallback;
+    if (!id.startsWith(QLatin1String("mac:")))
+        return {};
+    // D3: a linked console keyed by MAC that is in no current list under that id (reachable only by a
+    // saved address, or offline): resolve it so passcode / wake / delete by id still work.
+    for (const auto &server : servers) {
+        if (server.registered && !server.psn_only && hostIdForMac(server.registered_host.GetServerMAC()) == id) {
+            DisplayServer s = server;
+            s.id = id;
+            return s;
+        }
+    }
+    for (const auto &rhost : settings->GetRegisteredHosts()) {
+        if (hostIdForMac(rhost.GetServerMAC()) != id)
+            continue;
+        DisplayServer s;
+        s.valid = true;
+        s.registered = true;
+        s.registered_host = rhost;
+        s.display = false;
+        s.id = id;
+        return s;
+    }
+    return {};
 }
 
 bool QmlBackend::autoConnect() const
@@ -893,11 +1240,28 @@ bool QmlBackend::autoConnect() const
 
 void QmlBackend::psnCancel(bool stop_thread)
 {
-    session->CancelPsnConnection(stop_thread);
+    if (session)
+        session->CancelPsnConnection(stop_thread);
 }
 
 void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
 {
+    if (err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED && psn_auto_retries_left > 0 && session) {
+        // The first PSN holepunch after a fresh start or registration often times out; a second try
+        // normally connects. Retry once on our own instead of sending the user back to the menu.
+        psn_auto_retries_left--;
+        qCInfo(chiakiGui) << "PSN connection failed (" << chiaki_error_string(err) << "), retrying automatically";
+        const StreamSessionConnectInfo retry_info = session_info;
+        teardownSession();
+        setConnectState(PsnConnectState::InitiatingConnection);
+        QTimer::singleShot(1000, this, [this, retry_info]() {
+            if (!session)
+                createSession(retry_info);
+        });
+        return;
+    }
+    if (err != CHIAKI_ERR_SUCCESS)
+        qCInfo(chiakiGui) << "PSN connection to" << current_host_name << "ended:" << chiaki_error_string(err);
     switch(err)
     {
         case CHIAKI_ERR_SUCCESS:
@@ -907,19 +1271,251 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
         case CHIAKI_ERR_HOST_DOWN:
             setConnectState(PsnConnectState::ConnectFailedStart);
             teardownSession();
-            setDiscoveryEnabled(true);
+            applyDiscoveryState();
+            if (reconnecting_session) // A12: end the reconnect so StreamView shows the error
+                reconnectFailed(connect_progress.value(QStringLiteral("error")).toString());
             break;
         case CHIAKI_ERR_HOST_UNREACH:
             setConnectState(PsnConnectState::ConnectFailedConsoleUnreachable);
             teardownSession();
-            setDiscoveryEnabled(true);
+            applyDiscoveryState();
+            if (reconnecting_session) // A12: end the reconnect so StreamView shows the error
+                reconnectFailed(connect_progress.value(QStringLiteral("error")).toString());
+            break;
+        case CHIAKI_ERR_CANCELED:
+            // The user cancelled: no error, the views go back as before.
+            auto_regist_running = false;
+            connect_canceled = true;
+            setConnectState(PsnConnectState::ConnectFailed);
+            connect_canceled = false;
+            resetProgress();
+            teardownSession();
+            applyDiscoveryState();
+            if (reconnecting_session)
+                reconnectFailed(QString());
             break;
         default:
             setConnectState(PsnConnectState::ConnectFailed);
             teardownSession();
-            setDiscoveryEnabled(true);
+            applyDiscoveryState();
+            if (reconnecting_session) // A12: end the reconnect so StreamView shows the error
+                reconnectFailed(connect_progress.value(QStringLiteral("error")).toString());
             break;
     }
+}
+
+void AbrSampler::reset()
+{
+    counted.clear();
+    tail.clear();
+    last_rx = last_lost = 0;
+    have_base = false;
+    seen = 0;
+}
+
+void AbrSampler::tick(quint64 rx, quint64 lost, int fec, double mbps)
+{
+    if (!have_base || rx < last_rx || lost < last_lost) {
+        // first tick, or the stream connection restarted (totals start again at 0): new baseline, no sample
+        have_base = true;
+        last_rx = rx;
+        last_lost = lost;
+        return;
+    }
+    const quint64 d_rx = rx - last_rx, d_lost = lost - last_lost;
+    last_rx = rx;
+    last_lost = lost;
+    if (!AbrIntervalPlausible(d_rx, d_lost))
+        return; // impossible loss count (16-bit sequence wrap in the packet stats): new baseline, no sample
+    if (++seen <= kSkipFirst)
+        return; // startup: IDR, display mode switch
+    if (d_rx + d_lost == 0)
+        return;
+    AbrSample x;
+    x.units = static_cast<unsigned>(qMin<quint64>(d_rx + d_lost, 0xffffffffu));
+    x.loss = static_cast<float>(static_cast<double>(d_lost) / static_cast<double>(d_rx + d_lost));
+    x.fec = fec;
+    x.mbps = std::isfinite(mbps) ? static_cast<float>(mbps) : 0.0f;
+    // The last kDropLast samples before quit are never counted (quit, network teardown).
+    tail.append(x);
+    if (tail.size() > kDropLast)
+        counted.append(tail.takeFirst());
+}
+
+void QmlBackend::abrFirstFrame()
+{
+    if (!session)
+        return;
+    abr_active = true;
+    if (!abr_location_line.isEmpty())
+        qCInfo(chiakiGui).noquote() << abr_location_line;
+    if (!abr_start_relogged && !abr_start_line.isEmpty()) {
+        // the per-session log file exists only now
+        qCInfo(chiakiGui).noquote() << abr_start_line;
+        abr_start_relogged = true;
+    }
+    abr.reset();
+    abr_ticks = 0;
+    const bool watch_psn_home = abr_location_remote && session_info.location_reason == QLatin1String("psn");
+    const bool watch_lan_vpn = !abr_location_remote && session_info.location_reason == QLatin1String("lan");
+    location_hint_watch = (watch_psn_home || watch_lan_vpn) && settings->GetLocationMode() == 0;
+    abr_timer->start();
+}
+
+void QmlBackend::abrTick()
+{
+    if (!session) {
+        abr_timer->stop();
+        return;
+    }
+    quint64 rx = 0, lost = 0;
+    session->GetPacketTotals(&rx, &lost);
+    abr.tick(rx, lost, static_cast<int>(session->TakeFecFailures()), session->GetMeasuredBitrate());
+    abr_ticks++;
+    if (location_hint_watch && abr_ticks >= 5) {
+        const double rtt = session->GetRttMs();
+        if (abr_location_remote) {
+            // Automatic picked Away because the PS5 was reached over PSN; a LAN-like round trip in every second
+            // from 5 to 35 s suggests the user is at home. Only a hint: the session keeps its profile.
+            if (!(rtt > 0.0 && rtt < 5.0)) {
+                location_hint_watch = false;
+            } else if (abr_ticks >= 35) {
+                location_hint_watch = false;
+                const QString today = QDate::currentDate().toString(Qt::ISODate);
+                if (settings->GetLocationHintDate() != today) {
+                    settings->SetLocationHintDate(today);
+                    qCInfo(chiakiGui).noquote() << "[location] round trip under 5 ms over PSN for 30 s: showing the Home hint";
+                    emit locationHint(tr("This looks like your home network, but the PS5 was reached over PSN, so Away "
+                                         "settings are used. Change this in Settings > Stream > Show advanced settings > Choose Home or Away."));
+                }
+            }
+        } else {
+            // Automatic picked Home because the host is a private IP; a sustained remote round trip (>= 10 ms)
+            // from 5 to 35 s suggests a VPN or Tailscale subnet route. Only a hint: the session keeps its profile.
+            if (!(rtt >= 10.0)) {
+                location_hint_watch = false;
+            } else if (abr_ticks >= 35) {
+                location_hint_watch = false;
+                const QString today = QDate::currentDate().toString(Qt::ISODate);
+                if (settings->GetLocationHintDate() != today) {
+                    settings->SetLocationHintDate(today);
+                    qCInfo(chiakiGui).noquote() << QStringLiteral("[location] round trip >= 10 ms on private IP for 30 s (last=%1 ms): likely VPN/Tailscale, showing the Away hint")
+                                                       .arg(rtt, 0, 'f', 1);
+                    emit locationHint(tr("This private address has a remote round trip (~%1 ms), which usually means Tailscale or a VPN. "
+                                         "Switch to Away in Settings > Stream > Show advanced settings > Choose Home or Away to enable Away settings and adaptive bitrate.")
+                                          .arg(qRound(rtt)));
+                }
+            }
+        }
+    }
+}
+
+void QmlBackend::evaluateAutoBitrate()
+{
+    // Runs once per finished session (SessionQuit, also "Reconnect to apply").
+    abr_timer->stop();
+    location_hint_watch = false;
+    if (!abr_active)
+        return; // no frame was decoded: nothing measured
+    abr_active = false;
+    const bool remote = abr_location_remote;
+    const QString place = remote ? QStringLiteral("Away") : QStringLiteral("Home");
+    const bool on = remote ? settings->GetAutoBitrateRemote() : settings->GetAutoBitrateLocal();
+    AbrInputs in;
+    in.s = abr.counted; // the tail (last samples before quit) is dropped
+    in.cap_kbps = abr_cap_kbps;
+    in.used_kbps = abr_used_kbps;
+    abr.reset();
+    const AbrDecision d = AbrEvaluate(in);
+    const QDateTime now = QDateTime::currentDateTime();
+
+    QString decision;
+    unsigned abr_renewed_kbps = 0;
+    if (!on) {
+        decision = QStringLiteral("off");
+    } else if (abr_cap_kbps == 0) {
+        decision = QStringLiteral("unchanged"); // automatic bitrate (PS4): no cap to work from
+    } else {
+        decision = AbrKindName(d.kind);
+        const AbrState prev = settings->GetAbrState(remote);
+        AbrState st;
+        st.cap = abr_cap_kbps;
+        st.codec = static_cast<int>(session_info.video_profile.codec);
+        st.fps = static_cast<int>(session_info.video_profile.max_fps);
+        st.time = now;
+        switch (d.kind) {
+        case AbrDecision::Lower:
+            st.kbps = d.next_kbps;
+            st.reason = d.reason;
+            settings->SetAbrState(remote, st);
+            break;
+        case AbrDecision::Raise: {
+            st.kbps = d.next_kbps;
+            const QString why = d.reason == QLatin1String("clean stream") ? QStringLiteral("a clean stream")
+                                                                          : QStringLiteral("a long stream with few loss bursts");
+            QString first = prev.reason; // why it was lowered, without an earlier "partly restored" part
+            const qsizetype cut = first.indexOf(QLatin1String(", partly restored"));
+            if (cut >= 0)
+                first.truncate(cut);
+            st.reason = first.isEmpty() ? QStringLiteral("raised after %1").arg(why)
+                                        : first + QStringLiteral(", partly restored after %1").arg(why);
+            settings->SetAbrState(remote, st);
+            break;
+        }
+        case AbrDecision::Clear:
+            settings->ClearAbrState(remote);
+            break;
+        default:
+            // NoChange from a session that streamed at the stored value: it still needs it, so restart its age
+            // (kbps, cap, codec, fps and reason kept). Otherwise it expires after 7 days and one session at the
+            // cap has to rediscover the loss.
+            if (AbrConfirmsStored(d, prev.kbps, prev.cap, prev.codec, prev.fps, abr_used_kbps, st.cap, st.codec, st.fps)) {
+                AbrState keep = prev;
+                keep.time = now;
+                settings->SetAbrState(remote, keep);
+                abr_renewed_kbps = prev.kbps; // log only: the stored "decision" stays "unchanged" for AbrText.js
+            }
+            break;
+        }
+    }
+    unsigned next = abr_cap_kbps;
+    if (on && abr_cap_kbps) {
+        const AbrState st = settings->GetAbrState(remote);
+        if (st.kbps)
+            next = st.kbps;
+    }
+
+    QVariantMap last;
+    last["time"] = now.toString(Qt::ISODate);
+    last["seconds"] = d.n;
+    last["lossPct"] = std::round(d.loss_pct * 10000.0) / 100.0;
+    last["lossSeconds"] = d.loss_s;
+    last["episodes"] = d.episodes;
+    last["rateEpisodes"] = d.rate_episodes;
+    last["severeSeconds"] = d.severe_s;
+    last["p95Mbps"] = std::round(d.p95_mbps * 10.0) / 10.0;
+    last["peakMbps"] = std::round(d.peak_mbps * 10.0) / 10.0;
+    last["decision"] = decision;
+    last["newKbps"] = next;
+    last["reason"] = abr_cap_kbps == 0 && on ? QStringLiteral("automatic bitrate, nothing to adapt") : d.reason;
+    last["cap"] = abr_cap_kbps;
+    if (!on)
+        last["wouldLower"] = d.kind == AbrDecision::Lower;
+    settings->SetAbrLast(remote, last);
+    emit settings_qml->abrChanged();
+
+    QString outcome = decision;
+    if (!on)
+        outcome = d.kind == AbrDecision::Lower ? QStringLiteral("off (would have lowered to %1: %2)").arg(d.next_kbps).arg(d.reason)
+                                               : QStringLiteral("off (would be %1: %2)").arg(AbrKindName(d.kind), d.reason);
+    else
+        outcome += QStringLiteral(" (%1)").arg(last["reason"].toString());
+    if (abr_renewed_kbps)
+        outcome += QStringLiteral(", stored %1 confirmed, age renewed").arg(abr_renewed_kbps);
+    qCInfo(chiakiGui).noquote() << QStringLiteral("Adaptive bitrate [%1]: %2 s counted, loss %3% (%4 loss s, %5 episodes, "
+                                                  "%6 rate-related, %7 severe), p95 %8 / peak %9 Mbps -> %10, next %11 (cap %12)")
+        .arg(place).arg(d.n).arg(d.loss_pct * 100.0, 0, 'f', 2).arg(d.loss_s).arg(d.episodes).arg(d.rate_episodes)
+        .arg(d.severe_s).arg(d.p95_mbps, 0, 'f', 1).arg(d.peak_mbps, 0, 'f', 1).arg(outcome).arg(next).arg(abr_cap_kbps);
 }
 
 void QmlBackend::psnSessionStart()
@@ -936,6 +1532,8 @@ void QmlBackend::startSession(bool emit_session_changed)
     if (emit_session_changed)
         prepareStartupPresentation(true);
 
+    if (!auto_regist_running)
+        setProgress(QStringLiteral("starting"));
     try {
         session->Start();
     } catch (const Exception &e) {
@@ -944,15 +1542,69 @@ void QmlBackend::startSession(bool emit_session_changed)
             window->requestOverlayUpdate();
         }
         teardownSession();
+        const QString why = tr("Failed to start Stream Session: %1").arg(e.what());
+        if (reconnecting_session)
+            setReconnecting(false);
+        failConnect(why, true);
         emit sessionChanged(nullptr);
-        emit error(tr("Stream failed"), tr("Failed to start Stream Session: %1").arg(e.what()));
+        emit error(tr("Stream failed"), why);
         return;
     }
+    session_started = true;
 
-    if (emit_session_changed)
+    if (emit_session_changed) {
+        // A reconnect is complete once the new session is up. Emit while `reconnecting` is still true so
+        // Main.qml keeps the existing StreamView (A12/E7), then clear the flag.
         emit sessionChanged(session);
+        if (reconnecting_session)
+            setReconnecting(false);
+    }
 
     sleep_inhibit->inhibit();
+}
+
+void QmlBackend::setupFramePacer(unsigned int stream_fps)
+{
+    frame_pacer.reset();
+    // The pacer also helps without Smooth: over the internet frames arrive in clumps, and the
+    // window keeps only the newest one, so a real game frame is thrown away (visible hitch).
+    // On by default (settings/frame_pacing); CHIAKI_EXP_PACING=0 in chiaki_exp.txt still turns it off.
+    // Smooth 30->60 always needs it.
+    chiaki_exp_reload();
+    const bool pacing_wanted = smooth_frames_wanted || settings->GetEffectiveFramePacing();
+    qCInfo(chiakiGui) << "Frame pacing" << (pacing_wanted ? "on" : "off");
+    if (pacing_wanted) {
+        // Even on-screen cadence (see framepacer.h).
+        QmlMainWindow *target = window;
+        // The jitter measurement (Auto hold) expects frames at the rate the pacer receives them: 60 Hz with
+        // Smooth 30->60, otherwise the stream rate. With the 60 Hz grid a 30 fps stream measured a fake
+        // 0 / 16.7 ms lateness pattern, so Auto always sat at its 4 ms cap (2026-12-06 log: pacer_hold_ms 4.1).
+        // The release clock stays at 16667 us: a 33 ms clock smooths cadence but added 2-8 ms average hold on
+        // bursty paths in simulation (20 ms catch-up step), and latency matters more here.
+        const unsigned int pacer_fps = stream_fps;
+        const int64_t pacer_grid_us = smooth_frames_wanted || pacer_fps == 0 ? 16667 : 1000000 / pacer_fps;
+        qCInfo(chiakiGui) << "Frame pacing: jitter grid" << pacer_grid_us << "us, clock 16667 us";
+        frame_pacer = std::make_unique<FramePacer>(
+            [target](FramePacer::Item &item) {
+                ChiakiFfmpegFrame f = item.frame;
+                const int32_t lost = item.frames_lost;
+                const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+                QMetaObject::invokeMethod(target, [target, f, lost, delivery_us]() mutable {
+                    target->presentFrame(f, lost, delivery_us);
+                });
+            },
+            [](FramePacer::Item &item) {
+                if (item.frame.frame)
+                    av_frame_free(&item.frame.frame);
+            },
+            16667, pacer_grid_us);
+        frame_pacer->SetFixedHoldUs(settings->GetEffectivePacerHoldUs());
+        if (smooth_frames_wanted)
+            frame_pacer->SetMinHoldUs(4000);
+    }
+    // The window skips its own present throttle only while a pacer spaces the frames.
+    if (window)
+        window->setFramePacerActive(frame_pacer != nullptr);
 }
 
 void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
@@ -970,6 +1622,79 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
 
     session_info = connect_info;
+    connect_canceled = false;
+    fec_failures = 0;
+    video_path_detail.clear();
+    snapshotSessionStartSettings();
+    // Reconnects / auto-retry pass the previous session's info back in. Its hw_device_ctx is a raw pointer owned
+    // by the window (Vulkan or the bridge's D3D11 device); never inherit it: the decoder choice below assigns it
+    // again (which also re-checks the D3D11 device for removal and honours Smooth / VPP / zero copy).
+    session_info.hw_device_ctx = nullptr;
+    {
+        // LaunchSpec / congestion experiments, see lib/src/launchspec.c.
+        static const char *const exp_keys[][2] = {
+            {"min_bw", "CHIAKI_EXP_MIN_BW"}, {"rtt", "CHIAKI_EXP_RTT"}, {"bw_loss", "CHIAKI_EXP_BW_LOSS"},
+            {"enc_profile", "CHIAKI_EXP_ENC_PROFILE"}, {"adaptive", "CHIAKI_EXP_ADAPTIVE"},
+            {"cc_ms", "CHIAKI_EXP_CC_MS"}, {"min_fps", "CHIAKI_EXP_MIN_FPS"},
+        };
+        for (const auto &k : exp_keys) {
+            const QString v = settings->GetExperiment(QString::fromLatin1(k[0])).trimmed();
+            chiaki_exp_set(k[1], v.isEmpty() ? nullptr : v.toUtf8().constData());
+            if (!v.isEmpty())
+                qCInfo(chiakiGui) << "Stream experiment" << k[0] << "=" << v;
+        }
+    }
+    {
+        // Home / Away of this session (resolved once in StreamSessionConnectInfo) and adaptive bitrate start.
+        abr_timer->stop();
+        abr.reset();
+        abr_active = false;
+        abr_start_relogged = false;
+        location_hint_watch = false;
+        abr_location_remote = session_info.location_remote;
+        const QString place = abr_location_remote ? QStringLiteral("Away") : QStringLiteral("Home");
+        abr_location_line = QStringLiteral("[location] %1 (%2, mode %3)")
+            .arg(place, session_info.location_reason.isEmpty() ? QStringLiteral("unknown") : session_info.location_reason,
+                 Settings::LocationModeName(settings->GetLocationMode()));
+        qCInfo(chiakiGui).noquote() << abr_location_line;
+        settings->SetLastLocation(abr_location_remote ? QStringLiteral("away") : QStringLiteral("home"),
+                                  QDateTime::currentDateTime());
+        emit settings_qml->lastLocationChanged();
+
+        // A copied connect info (reconnect) may carry last session's lowered request: start from the cap again.
+        if (session_info.abr_cap_kbps)
+            session_info.video_profile.bitrate = session_info.abr_cap_kbps;
+        abr_cap_kbps = session_info.abr_cap_kbps;
+        const bool on = abr_location_remote ? settings->GetAutoBitrateRemote() : settings->GetAutoBitrateLocal();
+        QString detail;
+        if (!on) {
+            detail = QStringLiteral("off");
+        } else if (abr_cap_kbps == 0) {
+            detail = QStringLiteral("automatic bitrate, nothing to adapt");
+        } else {
+            const AbrState st = settings->GetAbrState(abr_location_remote);
+            if (!st.kbps) {
+                detail = QStringLiteral("cap %1, nothing stored").arg(abr_cap_kbps);
+            } else {
+                const QString why = AbrStoredRejectReason(st.kbps, st.cap, st.codec, st.fps, st.time, abr_cap_kbps,
+                    static_cast<int>(session_info.video_profile.codec), static_cast<int>(session_info.video_profile.max_fps),
+                    QDateTime::currentDateTime());
+                if (!why.isEmpty()) {
+                    settings->ClearAbrState(abr_location_remote);
+                    emit settings_qml->abrChanged();
+                    detail = QStringLiteral("cap %1, stored value dropped (%2)").arg(abr_cap_kbps).arg(why);
+                } else {
+                    session_info.video_profile.bitrate = st.kbps;
+                    detail = QStringLiteral("cap %1, stored %2 (%3, %4)").arg(abr_cap_kbps).arg(st.kbps)
+                        .arg(st.time.date().toString(Qt::ISODate), st.reason);
+                }
+            }
+        }
+        abr_used_kbps = session_info.video_profile.bitrate;
+        abr_start_line = QStringLiteral("Adaptive bitrate [%1]: %2 -> requesting %3").arg(place, detail).arg(abr_used_kbps);
+        qCInfo(chiakiGui).noquote() << abr_start_line;
+        abr_first_frame_pending.storeRelaxed(1);
+    }
     window->setStreamMaxFPS(connect_info.video_profile.max_fps);
     disable_zero_copy = !settings->GetUseZeroCopy();
     {
@@ -1035,6 +1760,98 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             session_info.hw_decoder.clear();
         }
     };
+#ifdef Q_OS_WIN
+    {
+        // Intel driver post-processing needs d3d11va frames. On an Intel GPU with it enabled,
+        // "auto" picks d3d11va instead of vulkan.
+        IntelVppConfig vpp_cfg;
+        vpp_cfg.vsr_mode = static_cast<IntelVsrMode>(settings->GetIntelVsrMode());
+        vpp_cfg.denoise_percent = settings->GetIntelDenoise();
+        vpp_cfg.sharpen_percent = settings->GetIntelSharpen();
+        if (window && window->screen()) {
+            const QSize px = window->screen()->size() * window->screen()->devicePixelRatio();
+            vpp_cfg.display_width = px.width();
+            vpp_cfg.display_height = px.height();
+        }
+        const bool vpp_wanted = vpp_cfg.vsr_mode != IntelVsrMode::Off || vpp_cfg.denoise_percent > 0 || vpp_cfg.sharpen_percent > 0;
+        if (!vpp_wanted || !IntelVpp::IntelAdapterPresent()) {
+            vpp_cfg.vsr_mode = IntelVsrMode::Off;
+            vpp_cfg.denoise_percent = 0;
+            vpp_cfg.sharpen_percent = 0;
+        }
+        intel_vpp->SetConfig(vpp_cfg);
+        // Smooth 30 -> 60 works on d3d11va frames.
+        smooth_frames_wanted = settings->GetSmoothFrames();
+        frame_interp->Reset();
+        frame_interp->SetEnabled(smooth_frames_wanted);
+        setupFramePacer(connect_info.video_profile.max_fps);
+        if (smooth_frames_wanted && session_info.hw_decoder == "auto" && availableDecoders.contains("d3d11va")) {
+            qCInfo(chiakiGui) << "Smooth 30->60 enabled, selecting d3d11va decoder";
+            session_info.hw_decoder = "d3d11va";
+        }
+        // Vulkan video decode on the Intel Windows driver lost the device on the first frame (2026-12-04)
+        // because the decode images lacked VK_IMAGE_USAGE_HOST_TRANSFER_BIT; with VK_EXT_host_image_copy
+        // enabled (vulkanHwDeviceCtx checks it) it decodes bit-exact, and it is the default: frames go to the
+        // renderer with no copy at all. If it ever loses the device, settings/intel_vk_decode_failed makes
+        // "auto" use d3d11va (with the D3D11 -> Vulkan bridge) from then on. settings/vulkan_decode_mode
+        // (1 always, 2 never) or CHIAKI_VK_DECODE=0/1 in chiaki_exp.txt (or the environment) override both.
+        // Only inside this guard: Smooth / VPP keep d3d11va whatever the mode says.
+        if (intelRenderGpu() && !intel_vpp->Enabled() && session_info.hw_decoder == "auto"
+            && availableDecoders.contains("d3d11va")) {
+            const char *vk_decode_exp = chiaki_exp_get("CHIAKI_VK_DECODE");
+            const int vk_decode_mode = settings->GetEffectiveVulkanDecodeMode();
+            bool use_vulkan_decode;
+            QString reason;
+            if (vk_decode_exp && *vk_decode_exp) {
+                use_vulkan_decode = vk_decode_mode == 1;
+                reason = QStringLiteral("CHIAKI_VK_DECODE=%1").arg(QLatin1String(vk_decode_exp));
+            } else if (vk_decode_mode == 1) {
+                use_vulkan_decode = true;
+                reason = QStringLiteral("Vulkan decode set to always");
+            } else if (vk_decode_mode == 2) {
+                use_vulkan_decode = false;
+                reason = QStringLiteral("Vulkan decode set to never");
+            } else if (settings->GetIntelVkDecodeFailed()) {
+                use_vulkan_decode = false;
+                reason = QStringLiteral("Vulkan decode lost the GPU device in an earlier session");
+            } else {
+                use_vulkan_decode = true;
+                reason = QStringLiteral("default");
+            }
+            if (use_vulkan_decode && !use_opengl_renderer && availableDecoders.contains("vulkan")) {
+                qCInfo(chiakiGui) << "Intel GPU: Vulkan video decode (zero copy)," << reason;
+                session_info.hw_decoder = "vulkan";
+            } else {
+                qCInfo(chiakiGui) << "Intel GPU: selecting d3d11va decoder," << reason;
+                session_info.hw_decoder = "d3d11va";
+            }
+        }
+        if (intel_vpp->Enabled() && session_info.hw_decoder == "auto" && availableDecoders.contains("d3d11va")) {
+            qCInfo(chiakiGui).nospace() << "Intel VPP enabled (VSR mode " << static_cast<int>(vpp_cfg.vsr_mode)
+                << ", denoise " << vpp_cfg.denoise_percent << "%, display " << vpp_cfg.display_width << "x"
+                << vpp_cfg.display_height << "), selecting d3d11va decoder";
+            session_info.hw_decoder = "d3d11va";
+        }
+    }
+#else
+    // Smooth 30 -> 60 (D3D11 compute) is Windows-only; the pacer runs everywhere.
+    smooth_frames_wanted = false;
+    setupFramePacer(connect_info.video_profile.max_fps);
+#endif
+    {
+        // LaunchSpec minBandwidth: the library default is 0, as upstream. For a PS5 this client asks for the
+        // requested rate (measured +35 % real bitrate on a PS5 Pro, 2026-12-05). An explicit min_bw (stream
+        // experiment setting, chiaki_exp.txt or the environment; re-read by setupFramePacer) wins. Not for
+        // PS4, where it is untested.
+        const bool explicit_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
+        const char *file_or_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
+        const bool explicit_min_bw = explicit_setting || (file_or_env && *file_or_env);
+        if (!explicit_min_bw && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
+            && !(session_info.audio_video_disabled & CHIAKI_VIDEO_DISABLED)) {
+            chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(session_info.video_profile.bitrate).constData());
+            qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << session_info.video_profile.bitrate << "kbps (PS5 default)";
+        }
+    }
     if(session_info.hw_decoder == "auto")
     {
         session_info.hw_decoder = QString();
@@ -1079,6 +1896,23 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #endif
     }
     fallbackVulkanDecoderForOpenGL();
+#ifdef Q_OS_WIN
+    // Vulkan video decode of multi-slice H.264 corrupts the process heap on the Intel Windows driver
+    // (32.0.101.8860; access violation in igddxvacommon64.dll, then RtlFreeHeap / RtlAllocateHeap faults
+    // in avcodec_send_packet; 2026-12-05). The PS5 sends H.264 with several slices per frame, so the
+    // stream crashed within seconds to minutes. HEVC sessions on Vulkan ran clean and stay as they are.
+    // Applies to "auto" and an explicit vulkan choice alike; CHIAKI_VK_DECODE_H264=1 (chiaki_exp.txt or
+    // the environment) turns the guard off for testing a newer driver.
+    if (session_info.hw_decoder == "vulkan" && !chiaki_codec_is_h265(session_info.video_profile.codec)
+        && intelRenderGpu() && availableDecoders.contains("d3d11va")) {
+        const char *vk_h264 = chiaki_exp_get("CHIAKI_VK_DECODE_H264");
+        if (!(vk_h264 && vk_h264[0] == '1')) {
+            qCInfo(chiakiGui) << "Intel GPU: H.264 stream, selecting d3d11va decoder instead of vulkan"
+                              << "(Vulkan decode of multi-slice H.264 corrupts the heap on this driver)";
+            session_info.hw_decoder = "d3d11va";
+        }
+    }
+#endif
     if (session_info.hw_decoder == "vulkan") {
         session_info.hw_device_ctx = window->vulkanHwDeviceCtx();
         if (!session_info.hw_device_ctx)
@@ -1112,13 +1946,71 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         if(session_info.hw_decoder.isEmpty())
             qCInfo(chiakiGui) << "Falling back to software decoder";
     }
+#ifdef Q_OS_WIN
+    {
+        // D3D11 -> Vulkan zero-copy bridge (default on, settings/d3d11_vk_bridge). CHIAKI_D3D11_VK_BRIDGE=0
+        // (chiaki_exp.txt or the environment, also off/false/no) or the zero copy setting turn it off.
+        const bool env_on = settings->GetEffectiveD3D11VkBridge();
+        const bool wanted = env_on && !disable_zero_copy && !use_opengl_renderer;
+        zc_off_reason = !env_on ? QStringLiteral("D3D11->Vulkan bridge is off (setting, chiaki_exp.txt or environment)")
+                      : disable_zero_copy ? QStringLiteral("zero copy is turned off in the settings")
+                      : use_opengl_renderer ? QStringLiteral("OpenGL renderer") : QString();
+        zc_bridge_wanted.storeRelaxed(wanted ? 1 : 0);
+        // The decoder's D3D11 device on the Vulkan adapter so its frames can be shared. Smooth 30->60 and
+        // Intel VPP keep the device the decoder creates itself, exactly as before.
+        if (wanted && session_info.hw_decoder == "d3d11va" && !session_info.hw_device_ctx
+            && !smooth_frames_wanted && !intel_vpp->Enabled())
+            session_info.hw_device_ctx = window->d3d11HwDeviceCtx();
+        zc_new_session.storeRelease(1);
+    }
+#endif
+    active_decoder = session_info.hw_decoder.isEmpty() ? QStringLiteral("software") : session_info.hw_decoder;
+    {
+        // Human-readable decode / present path for the settings and stream panels.
+        QString text;
+        const QString dec = session_info.hw_decoder;
+        if (dec.isEmpty())
+            text = tr("Software decode");
+        else if (dec == QLatin1String("vulkan"))
+            text = tr("Vulkan video decode, zero copy");
+#ifdef Q_OS_WIN
+        else if (dec == QLatin1String("d3d11va")) {
+            if (smooth_frames_wanted)
+                text = tr("Direct3D 11 + Smooth 30→60 (own GPU copy)");
+            else if (intel_vpp->Enabled())
+                text = tr("Direct3D 11 + Intel VSR / noise reduction (own GPU copy)");
+            else if (zc_bridge_wanted.loadRelaxed() && session_info.hw_device_ctx)
+                text = tr("Direct3D 11 + D3D11→Vulkan bridge (zero copy)");
+            else
+                text = tr("Direct3D 11, CPU copy (%1)").arg(zc_off_reason.isEmpty() ? tr("bridge not available") : zc_off_reason);
+        }
+#endif
+        else if (dec == QLatin1String("cuda"))
+            text = tr("NVIDIA CUDA decode");
+        else
+            text = tr("Hardware decode (%1)").arg(dec);
+        setLastVideoPipeline(text);
+    }
+    stream_stats.clear();
+    emit streamStatsChanged();
 
     try {
         session = new StreamSession(session_info, this);
     } catch (const Exception &e) {
-        emit error(tr("Stream failed"), tr("Failed to initialize Stream Session: %1").arg(e.what()));
+        const QString why = tr("Failed to initialize Stream Session: %1").arg(e.what());
+        if (reconnecting_session) {
+            reconnectFailed(why);
+        } else {
+            failConnect(why, true);
+        }
+        emit error(tr("Stream failed"), why);
         return;
     }
+    // 2 ms precise controller poll and [input] statistics while the session exists (teardownSession undoes it).
+    ControllerManager::GetInstance()->SetStreamActive(true);
+    if (updater)
+        updater->setStreamActive(true);
+    connect(session, &StreamSession::FecFailure, this, [this]() { fec_failures++; });
 
     connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer]() {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
@@ -1134,7 +2026,94 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         logDecoderFramePtsStats(static_cast<qint64>(chiaki_time_now_monotonic_us()), frame.pts, frame.duration);
         if (frame.recovered)
             pending_recovered_frame.storeRelaxed(1);
+        if (abr_first_frame_pending.fetchAndStoreRelaxed(0) != 0)
+            QMetaObject::invokeMethod(this, [this]() { abrFirstFrame(); }, Qt::QueuedConnection);
 
+#ifdef Q_OS_WIN
+        {
+            // Register the frame thread with the Windows multimedia scheduler (MMCSS "Games"), as games do
+            // for their render threads, so it is not delayed behind background work.
+            static thread_local bool mmcss_done = false;
+            if (!mmcss_done) {
+                mmcss_done = true;
+                DWORD task_index = 0;
+                if (HANDLE h = AvSetMmThreadCharacteristicsW(L"Games", &task_index))
+                    AvSetMmThreadPriority(h, AVRT_PRIORITY_HIGH);
+            }
+        }
+#endif
+        // Test-data capture, only with CHIAKI_FRAME_DUMP=1 in the environment: when <app data>/frame_dump.flag
+        // exists, write the next 240 decoded frames as raw NV12 (with timestamps) to <app data>/frame_dump/, then
+        // remove the flag. <app data> is the per-user QStandardPaths::AppLocalDataLocation.
+        static const bool dump_enabled = qEnvironmentVariable("CHIAKI_FRAME_DUMP") == QLatin1String("1");
+        static const QString dump_base = dump_enabled
+            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : QString();
+        if (dump_enabled && !dump_base.isEmpty()) {
+            static thread_local int dump_left = 0, dump_index = 0;
+            static thread_local qint64 dump_check_us = 0;
+            static thread_local bool dump_stopped = false;
+            const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            const QString flag = dump_base + QStringLiteral("/frame_dump.flag");
+            const QString dump_dir = dump_base + QStringLiteral("/frame_dump");
+            if (!dump_left && !dump_stopped && now_us - dump_check_us > 1000000) {
+                dump_check_us = now_us;
+                if (QFile::exists(flag)) {
+                    if (!QFile::remove(flag)) {
+                        // Would start again every second: stop for this run.
+                        dump_stopped = true;
+                        qCWarning(chiakiGui) << "[dump] could not remove" << flag << "- frame dump disabled for this run";
+                    } else {
+                        QDir().mkpath(dump_dir);
+                        dump_left = 240;
+                        dump_index = 0;
+                        qCInfo(chiakiGui) << "[dump] capturing 240 frames to" << dump_dir;
+                    }
+                }
+            }
+            if (dump_left > 0 && frame.frame) {
+                AVFrame *sw = av_frame_alloc();
+                const AVFrame *src = frame.frame;
+                bool ok = true;
+                if (src->hw_frames_ctx) {
+                    sw->format = AV_PIX_FMT_NV12;
+                    ok = av_hwframe_transfer_data(sw, src, 0) >= 0;
+                    src = sw;
+                }
+                if (ok && (src->format == AV_PIX_FMT_NV12 || src->format == AV_PIX_FMT_YUV420P)) {
+                    QFile f(dump_dir + QStringLiteral("/frame_%1.nv12").arg(dump_index, 4, 10, QLatin1Char('0')));
+                    if (f.open(QIODevice::WriteOnly)) {
+                        const int w = src->width, h = src->height;
+                        for (int y = 0; y < h; y++)
+                            f.write(reinterpret_cast<const char *>(src->data[0] + static_cast<qint64>(y) * src->linesize[0]), w);
+                        if (src->format == AV_PIX_FMT_NV12) {
+                            for (int y = 0; y < h / 2; y++)
+                                f.write(reinterpret_cast<const char *>(src->data[1] + static_cast<qint64>(y) * src->linesize[1]), w);
+                        } else {
+                            // planar 4:2:0 -> interleave to NV12
+                            QByteArray row(w, 0);
+                            for (int y = 0; y < h / 2; y++) {
+                                for (int x = 0; x < w / 2; x++) {
+                                    row[2 * x] = src->data[1][y * src->linesize[1] + x];
+                                    row[2 * x + 1] = src->data[2][y * src->linesize[2] + x];
+                                }
+                                f.write(row);
+                            }
+                        }
+                    }
+                    QFile idx(dump_dir + QStringLiteral("/index.txt"));
+                    if (idx.open(QIODevice::Append | QIODevice::Text))
+                        idx.write(QStringLiteral("%1 %2 %3 %4\n").arg(dump_index).arg(src->width).arg(src->height).arg(now_us).toUtf8());
+                    dump_index++;
+                    dump_left--;
+                    if (!dump_left)
+                        qCInfo(chiakiGui) << "[dump] done";
+                } else {
+                    qCWarning(chiakiGui) << "[dump] could not read frame format" << src->format;
+                    dump_left = 0;
+                }
+                av_frame_free(&sw);
+            }
+        }
         const qint64 prepare_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         if (!prepareFrameForPresentation(frame, use_opengl_renderer))
         {
@@ -1142,6 +2121,133 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             return;
         }
         const qint64 prepare_end_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        {
+            // Latency telemetry, frame thread only: 1 s windows for the stream overlay, logged every 5 s.
+            static thread_local qint64 win_start_us = 0, sum_decode_us = 0, max_decode_us = 0, sum_prep_us = 0, max_prep_us = 0;
+            static thread_local int n = 0, lost = 0, windows = 0;
+            // Prepare time split by path: D3D11->Vulkan bridge frames vs all others (readback, Smooth, VPP...)
+            static thread_local qint64 sum_zc_prep_us = 0, sum_other_prep_us = 0;
+            static thread_local int n_zc = 0;
+            if (!win_start_us)
+                win_start_us = prepare_end_us;
+            const qint64 prep_us = prepare_end_us - prepare_begin_us;
+            if (D3D11VkBridge::IsTicket(frame.frame)) {
+                sum_zc_prep_us += prep_us;
+                n_zc++;
+            } else {
+                sum_other_prep_us += prep_us;
+            }
+            sum_decode_us += frame.decode_latency_us;
+            max_decode_us = qMax(max_decode_us, static_cast<qint64>(frame.decode_latency_us));
+            sum_prep_us += prep_us;
+            max_prep_us = qMax(max_prep_us, prep_us);
+            lost += frames_lost;
+            n++;
+            if (prepare_end_us - win_start_us >= 1000000) {
+                const double fps = n * 1e6 / (prepare_end_us - win_start_us);
+                const double decode_avg = sum_decode_us / 1000.0 / n, prep_avg = sum_prep_us / 1000.0 / n;
+                const double decode_max = max_decode_us / 1000.0, prep_max = max_prep_us / 1000.0;
+                const bool log_now = (++windows % 5 == 0);
+                QVariantMap stats;
+                stats["fps"] = fps;
+                stats["decodeMs"] = decode_avg;
+                stats["decodeMaxMs"] = decode_max;
+                stats["prepareMs"] = prep_avg;
+                stats["prepareMaxMs"] = prep_max;
+                stats["lost"] = lost;
+                stats["n"] = n;
+                stats["decoder"] = active_decoder;
+#ifdef Q_OS_WIN
+                {
+                    static thread_local uint64_t last_interp = 0, last_frames = 0;
+                    const FrameInterpStats fs = frame_interp->Stats();
+                    // Picture mode 1/2 (Ctrl+R) bypasses Smooth: not "on" then, so no overlay claims it.
+                    const bool on = frame_interp->Enabled() && !(window && window->originalView());
+                    stats["smoothOn"] = on;
+                    stats["smoothActive"] = on && fs.active;
+                    const uint64_t df = fs.frames - last_frames, di = fs.interpolated - last_interp;
+                    stats["smoothShare"] = df ? static_cast<double>(di) / df : 0.0;
+                    stats["smoothGpuMs"] = frame_interp->LastGpuMs();
+                    last_frames = fs.frames;
+                    last_interp = fs.interpolated;
+                }
+                if (zc_bridge || n_zc) {
+                    stats["zcFrames"] = n_zc;
+                    stats["zcPrepMs"] = n_zc ? sum_zc_prep_us / 1000.0 / n_zc : 0.0;
+                    stats["otherPrepMs"] = n > n_zc ? sum_other_prep_us / 1000.0 / (n - n_zc) : 0.0;
+                    stats["zcNoSlot"] = zc_bridge ? static_cast<qulonglong>(zc_bridge->TakeNoSlotCount()) : 0ull;
+                }
+#endif
+                stats["width"] = frame.frame->width;
+                stats["height"] = frame.frame->height;
+                QMetaObject::invokeMethod(this, [this, stats, log_now]() mutable {
+                    // Network numbers live on the main thread with the session object.
+                    if (session) {
+                        stats["mbps"] = session->GetMeasuredBitrate();
+                        stats["packetLoss"] = session->GetAveragePacketLoss();
+                        stats["rttMs"] = session->GetRttMs();
+                    }
+                    stats["requestedKbps"] = static_cast<int>(abr_used_kbps);
+                    if (window)
+                        stats["dropped"] = window->droppedFrames();
+                    if (frame_pacer) {
+                        int released = 0, drops = 0;
+                        double hold = 0, target = 0;
+                        frame_pacer->TakeStats(&released, &drops, &hold, &target);
+                        stats["pacerHoldMs"] = hold;
+                        stats["pacerTargetMs"] = target;
+                        stats["pacerDrops"] = drops;
+                    }
+                    if (log_now)
+                        qCInfo(chiakiGui).nospace() << "[latency] decoder=" << stats["decoder"].toString()
+                            << " " << stats["width"].toInt() << "x" << stats["height"].toInt()
+                            << " fps=" << QString::number(stats["fps"].toDouble(), 'f', 1)
+                            << " decode_ms avg=" << QString::number(stats["decodeMs"].toDouble(), 'f', 2)
+                            << " max=" << QString::number(stats["decodeMaxMs"].toDouble(), 'f', 2)
+                            << " prepare_ms avg=" << QString::number(stats["prepareMs"].toDouble(), 'f', 2)
+                            << " max=" << QString::number(stats["prepareMaxMs"].toDouble(), 'f', 2)
+                            << " lost=" << stats["lost"].toInt()
+                            << " mbps=" << QString::number(stats["mbps"].toDouble(), 'f', 1)
+                            << " loss_pct=" << QString::number(stats["packetLoss"].toDouble() * 100.0, 'f', 2)
+                            << " rtt_ms=" << QString::number(stats["rttMs"].toDouble(), 'f', 1)
+                            << " dropped_per_s=" << stats["dropped"].toInt()
+                            << (stats.contains("pacerHoldMs")
+                                ? QStringLiteral(" pacer_hold_ms=%1 pacer_target_ms=%3 pacer_drops=%2")
+                                    .arg(stats["pacerHoldMs"].toDouble(), 0, 'f', 1).arg(stats["pacerDrops"].toInt())
+                                    .arg(stats["pacerTargetMs"].toDouble(), 0, 'f', 1)
+                                : QString())
+                            << (stats["smoothOn"].toBool()
+                                ? QStringLiteral(" smooth interpolated_pct=%1 gpu_ms=%2")
+                                    .arg(stats["smoothShare"].toDouble() * 100.0, 0, 'f', 0)
+                                    .arg(stats["smoothGpuMs"].toDouble(), 0, 'f', 2)
+                                : QString())
+                            << (stats.contains("zcFrames")
+                                ? QStringLiteral(" zerocopy_frames=%1/%2 prepare_ms bridge=%3 other=%4 no_free_slot=%5")
+                                    .arg(stats["zcFrames"].toInt()).arg(stats["n"].toInt())
+                                    .arg(stats["zcPrepMs"].toDouble(), 0, 'f', 2)
+                                    .arg(stats["otherPrepMs"].toDouble(), 0, 'f', 2)
+                                    .arg(stats["zcNoSlot"].toULongLong())
+                                : QString());
+                    {
+                        // requested stream format of this session
+                        const ChiakiConnectVideoProfile &vp = session_info.video_profile;
+                        stats["codec"] = vp.codec == CHIAKI_CODEC_H265_HDR ? QStringLiteral("H.265 HDR")
+                                       : (vp.codec == CHIAKI_CODEC_H265 ? QStringLiteral("H.265") : QStringLiteral("H.264"));
+                        stats["hdr"] = vp.codec == CHIAKI_CODEC_H265_HDR;
+                        stats["streamWidth"] = static_cast<int>(vp.width);
+                        stats["streamHeight"] = static_cast<int>(vp.height);
+                        stats["targetFps"] = static_cast<int>(vp.max_fps);
+                        stats["fecFailures"] = fec_failures;
+                    }
+                    stream_stats = stats;
+                    emit streamStatsChanged();
+                });
+                win_start_us = prepare_end_us;
+                sum_decode_us = max_decode_us = sum_prep_us = max_prep_us = 0;
+                sum_zc_prep_us = sum_other_prep_us = 0;
+                n = lost = n_zc = 0;
+            }
+        }
         if (prepare_end_us >= prepare_begin_us && prepare_end_us - prepare_begin_us >= 5000) {
             CHIAKI_NOISY_DEBUG().nospace()
                 << "[decode] prepare_frame_us=" << (prepare_end_us - prepare_begin_us)
@@ -1152,23 +2258,40 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             frame.recovered = true;
         }
 
+        if (frame_pacer && !frame.recovered) {
+            frame_pacer->Push({frame, frames_lost});
+            return;
+        }
         const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         QmlMainWindow *target_window = window;
         QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
             target_window->presentFrame(frame, frames_lost, delivery_us);
         });
-    });
+    }, Qt::QueuedConnection); // queued also from the frame thread itself, so frames held by the decoder keep their order
 
     StreamSession *session_for_connections = session;
     connect(session, &StreamSession::SessionQuit, this, [this, session_for_connections](ChiakiQuitReason reason, const QString &reason_str) {
         if (session != session_for_connections)
             return;
 
-        if (chiaki_quit_reason_is_error(reason)) {
-            QString m = tr("Chiaki Session has quit") + ":\n" + chiaki_quit_reason_string(reason);
+        evaluateAutoBitrate();
+        if (reconnect_pending) {
+            // reconnectSession(): this quit is ours, no error dialog
+            qCInfo(chiakiGui) << "Session stopped for reconnect";
+        } else if (chiaki_quit_reason_is_error(reason)) {
+            QString m = tr("%1 session has quit").arg(AppDisplayName()) + ":\n" + chiaki_quit_reason_string(reason);
             if (!reason_str.isEmpty())
                 m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
             emit sessionError(tr("Session has quit"), m);
+            QString plain = QString::fromUtf8(chiaki_quit_reason_string(reason));
+            if (!reason_str.isEmpty())
+                plain += QStringLiteral(" (%1)").arg(reason_str);
+            if (reconnecting_session)
+                reconnectFailed(plain);
+            else
+                failConnect(plain, true);
+        } else if (!auto_regist_running && !reconnecting_session) {
+            resetProgress();
         }
 
         chiaki_log_mutex.lock();
@@ -1182,10 +2305,32 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         }
 
         teardownSession();
+        auto_regist_running = false;
         emit sessionChanged(session);
 
         sleep_inhibit->release();
-        setDiscoveryEnabled(true);
+        applyDiscoveryState();
+        if (reconnect_pending) {
+            reconnect_pending = false;
+            // Give the console a moment to release the old session, then connect again with the new settings.
+            const quint64 generation = connect_generation;
+            QTimer::singleShot(1000, this, [this, generation]() {
+                if (generation != connect_generation || !reconnecting_session)
+                    return;
+                if (session) {
+                    reconnectFailed(tr("Another session started"));
+                    return;
+                }
+                qCInfo(chiakiGui) << "Reconnecting to" << current_host_name;
+                if (reconnect_info.duid.isEmpty())
+                    createSession(reconnect_info);
+                else
+                    startPsnConnect(reconnect_info, current_host_id, current_host_name, false);
+            });
+        }
+        // "Link and play": start the stream once the linked console can be resolved.
+        if (!play_after_id.isEmpty())
+            QTimer::singleShot(0, this, &QmlBackend::tryPlayAfter);
 #ifdef Q_OS_WINDOWS
         qCInfo(chiakiGui) << "Checking sleep state: ";
         if(windows_wake_sleep->getWakeState() == WindowsWakeState::Awake)
@@ -1219,8 +2364,11 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         if (session != session_for_connections)
             return;
 
-        if (session_for_connections->IsConnected())
-            setDiscoveryEnabled(false);
+        if (session_for_connections->IsConnected()) {
+            applyDiscoveryState(); // off while streaming
+            if (!auto_regist_running)
+                resetProgress();
+        }
     });
     chiaki_log_mutex.lock();
     chiaki_log_ctx = session->GetChiakiLog();
@@ -1233,6 +2381,10 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             wakeup_start = true;
             wakeup_start_timer->start(WAKEUP_WAIT_SECONDS * 1000);
             wakeup_resend_timer->start();
+            countdown_left = WAKEUP_WAIT_SECONDS;
+            countdown_timer->start();
+            setProgress(QStringLiteral("waitingForConsole"), {{"secondsLeft", countdown_left}});
+            applyDiscoveryState(); // the wake waits for discovery to report the console ready
             emit wakeupStartInitiated();
             QTimer::singleShot(0, this, &QmlBackend::updateDiscoveryHosts);
         }
@@ -1243,13 +2395,16 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
     else
     {
-        setDiscoveryEnabled(false);
-        emit showPsnView();
+        applyDiscoveryState(); // off during the PSN connect
+        // While reconnecting the stream view stays (PsnView would replace it); ConnectOverlay shows progress.
+        if (!reconnecting_session)
+            emit showPsnView();
+        auto_regist_running = session_info.auto_regist;
         if(session_info.auto_regist)
             setConnectState(PsnConnectState::RegisteringConsole);
         else
             setConnectState(PsnConnectState::InitiatingConnection);
-            emit psnConnect(session, session_info.duid, chiaki_target_is_ps5(session_info.target));
+        emit psnConnect(session, session_info.duid, chiaki_target_is_ps5(session_info.target));
     }
 }
 
@@ -1288,6 +2443,30 @@ void QmlBackend::deleteHost(int index)
     settings->RemoveManualHost(id);
 }
 
+bool QmlBackend::deleteHostId(const QString &id)
+{
+    const DisplayServer server = displayServerById(id);
+    if (!server.valid)
+        return false;
+    if (id.startsWith(QLatin1String("manual:"))) {
+        qCInfo(chiakiGui) << "Removing manual console address" << server.manual_host.GetHost();
+        settings->RemoveManualHost(server.manual_host.GetID());
+        return true;
+    }
+    if (!server.registered || server.registered_host.GetServerMAC().GetValue() == 0)
+        return false;
+    const HostMAC mac = server.registered_host.GetServerMAC();
+    qCInfo(chiakiGui) << "Removing registered console" << server.registered_host.GetServerNickname() << mac.ToString();
+    for (const auto &manual_host : settings->GetManualHosts()) {
+        if (manual_host.GetRegistered() && manual_host.GetMAC() == mac)
+            settings->RemoveManualHost(manual_host.GetID());
+    }
+    settings->RemoveRegisteredHost(mac);
+    updatePsnHosts(); // the PSN list only lists registered consoles
+    emit hostsChanged();
+    return true;
+}
+
 void QmlBackend::wakeUpHost(int index, QString nickname)
 {
     auto server = displayServerAt(index);
@@ -1298,7 +2477,7 @@ void QmlBackend::wakeUpHost(int index, QString nickname)
     if (!nickname.isEmpty())
     {
         waking_sleeping_nicknames.append(nickname);
-        QTimer::singleShot(WAKEUP_PSN_IGNORE_SECONDS * 1000, [this, nickname]{
+        QTimer::singleShot(WAKEUP_PSN_IGNORE_SECONDS * 1000, this, [this, nickname]{
             waking_sleeping_nicknames.removeOne(nickname);
             emit hostsChanged();
         });
@@ -1312,6 +2491,30 @@ void QmlBackend::wakeUpHost(int index, QString nickname)
     });
 }
 
+bool QmlBackend::wakeUpHostId(const QString &id)
+{
+    const DisplayServer server = displayServerById(id);
+    if (!server.valid || !server.registered || server.psn_only || server.GetHostAddr().isEmpty())
+        return false;
+    const QString nickname = server.discovered ? server.discovery_host.host_name : QString();
+    if (!nickname.isEmpty())
+    {
+        waking_sleeping_nicknames.append(nickname);
+        QTimer::singleShot(WAKEUP_PSN_IGNORE_SECONDS * 1000, this, [this, nickname]{
+            waking_sleeping_nicknames.removeOne(nickname);
+            emit hostsChanged();
+        });
+    }
+    qCInfo(chiakiGui) << "Waking" << (nickname.isEmpty() ? server.GetHostAddr() : nickname);
+    if (!sendWakeup(server.GetHostAddr(), server.registered_host.GetRPRegistKey(), server.IsPS5())) {
+        qCWarning(chiakiGui) << "Couldn't wakeup server";
+        return false;
+    }
+    emit notice(QStringLiteral("info"), tr("Wake-up sent"),
+                tr("%1 is starting. This can take up to half a minute.").arg(nickname.isEmpty() ? server.GetHostAddr() : nickname), QString());
+    return true;
+}
+
 void QmlBackend::setConsolePin(int index, QString console_pin)
 {
     auto server = displayServerAt(index);
@@ -1319,6 +2522,19 @@ void QmlBackend::setConsolePin(int index, QString console_pin)
         return;
     server.registered_host.SetConsolePin(server.registered_host, std::move(console_pin));
     settings->AddRegisteredHost(server.registered_host);
+}
+
+bool QmlBackend::setConsolePinId(const QString &id, const QString &pin_in)
+{
+    const QString pin = pin_in.trimmed();
+    if (!pin.isEmpty() && !QRegularExpression(QStringLiteral("^\\d{4}$")).match(pin).hasMatch())
+        return false;
+    DisplayServer server = displayServerById(id);
+    if (!server.valid || !server.registered || server.registered_host.GetServerMAC().GetValue() == 0)
+        return false;
+    server.registered_host.SetConsolePin(server.registered_host, pin);
+    settings->AddRegisteredHost(server.registered_host);
+    return true;
 }
 
 void QmlBackend::addManualHost(int index, const QString &address)
@@ -1330,6 +2546,43 @@ void QmlBackend::addManualHost(int index, const QString &address)
         hmac = registered_hosts.at(index).GetServerMAC();
     ManualHost host(-1, address, registered, hmac);
     settings->SetManualHost(host);
+}
+
+QString QmlBackend::addManualHostAddress(const QString &address_in, const QString &mac_in)
+{
+    const QString address = address_in.trimmed();
+    if (address.isEmpty())
+        return QString();
+    QString mac = mac_in.trimmed().remove(QLatin1Char(':')).remove(QLatin1Char('-'));
+    if (mac.isEmpty())
+        mac = probe_macs.value(address);
+    HostMAC hmac;
+    bool registered = false;
+    if (!mac.isEmpty()) {
+        const QByteArray bytes = QByteArray::fromHex(mac.toLatin1());
+        if (bytes.size() == 6) {
+            hmac = HostMAC(reinterpret_cast<const uint8_t *>(bytes.constData()));
+            registered = settings->GetRegisteredHostRegistered(hmac);
+        }
+    }
+    for (const auto &existing : settings->GetManualHosts()) {
+        if (existing.GetHost().compare(address, Qt::CaseInsensitive) != 0)
+            continue;
+        if (registered && (!existing.GetRegistered() || existing.GetMAC() != hmac)) {
+            ManualHost updated(existing.GetID(), address, true, hmac);
+            settings->SetManualHost(updated);
+        }
+        return QStringLiteral("manual:%1").arg(existing.GetID());
+    }
+    ManualHost host(-1, address, registered, registered ? hmac : HostMAC());
+    const int id = settings->SetManualHost(host);
+    qCInfo(chiakiGui) << "Saved console address" << address << (registered ? "linked to" : "") << (registered ? hmac.ToString() : QString());
+    return QStringLiteral("manual:%1").arg(id);
+}
+
+void QmlBackend::probeConsole(const QString &address)
+{
+    discovery_manager.Probe(address.trimmed(), 2500);
 }
 
 void QmlBackend::hideHost(const QString &mac_string, const QString &host_nickname)
@@ -1348,16 +2601,27 @@ void QmlBackend::hideHost(const QString &mac_string, const QString &host_nicknam
     emit hostsChanged();
 }
 
+bool QmlBackend::hideHostId(const QString &id)
+{
+    const DisplayServer server = displayServerById(id);
+    // Hidden consoles are keyed by MAC and only unregistered consoles found on the LAN can be hidden
+    // (a registered console is unhidden automatically).
+    if (!server.valid || !server.discovered || server.registered)
+        return false;
+    hideHost(server.discovery_host.GetHostMAC().ToString(), server.discovery_host.host_name);
+    return true;
+}
+
 void QmlBackend::unhideHost(const QString &mac_string)
 {
-    QByteArray mac_array = QByteArray::fromHex(mac_string.toUtf8());
-    const char *mac_ptr = mac_array.constData();
-    if (strlen(mac_ptr) != 6)
+    // MACs can contain 00 bytes: check the decoded size, not strlen
+    const QByteArray mac_array = QByteArray::fromHex(mac_string.toUtf8());
+    if (mac_array.size() != 6)
     {
-        qCCritical(chiakiGui) << " Aborting hidden host creation because mac string couldn't be converted to a valid host mac!";
+        qCCritical(chiakiGui) << "Aborting unhide because the mac string" << mac_string << "is not a valid host mac";
         return;
     }
-    HostMAC mac((const uint8_t *)mac_ptr);
+    HostMAC mac(reinterpret_cast<const uint8_t *>(mac_array.constData()));
     settings->RemoveHiddenHost(mac);
     emit hostsChanged();
 }
@@ -1374,6 +2638,30 @@ QVariantList QmlBackend::hiddenHosts() const
     return out;
 }
 
+// ---- Registration ---------------------------------------------------------------------------------------
+
+// Reason for a failed PIN registration, from the library's log lines (regist.c / session.c texts).
+static QString registReasonFromLog(const QString &msg)
+{
+    if (msg.contains(QLatin1String("probably invalid PIN")))
+        return QStringLiteral("wrongPin");
+    if (msg.contains(QLatin1String("Invalid PSN ID")))
+        return QStringLiteral("psnFailed");
+    if (msg.contains(QLatin1String("HTTP code 403")))
+        return QStringLiteral("wrongPin");
+    if (msg.contains(QLatin1String("refused the registration search"))
+        || msg.contains(QLatin1String("timed out waiting for search response")))
+        return QStringLiteral("notInLinkMode");
+    if (msg.contains(QLatin1String("failed to getaddrinfo"))
+        || msg.contains(QLatin1String("eventually failed to connect"))
+        || msg.contains(QLatin1String("tried all addresses"))
+        || msg.contains(QLatin1String("Regist connect failed"))
+        || msg.contains(QLatin1String("failed to send search")))
+        return QStringLiteral("unreachable");
+    if (msg.contains(QLatin1String("Remote is already in use")) || msg.contains(QLatin1String("RP-Version mismatch")))
+        return QStringLiteral("other");
+    return QString();
+}
 
 bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback)
 {
@@ -1399,44 +2687,245 @@ bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const 
         info.psn_online_id = nullptr;
         memcpy(info.psn_account_id, account_id.constData(), CHIAKI_PSN_ACCOUNT_ID_SIZE);
     }
+    return startRegist(info, host, broadcast, false, callback);
+}
+
+bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &address, bool broadcast, bool play_after, const QJSValue &callback)
+{
+    if (active_regist) {
+        qCWarning(chiakiGui) << "A registration is already running";
+        emit registrationFinished(false, QStringLiteral("other"), tr("Linking is already in progress."), QString());
+        return false;
+    }
     auto regist = new QmlRegist(info, settings->GetLogLevelMask(), this);
-    connect(regist, &QmlRegist::log, this, [callback](ChiakiLogLevel level, QString msg) {
+    active_regist = regist;
+    regist_active = true;
+    regist_reason.clear();
+    regist_message.clear();
+    regist_play_after = play_after;
+    regist_broadcast = broadcast;
+    regist_address = address;
+    emit registrationActiveChanged();
+    connect(regist, &QmlRegist::log, this, [this, callback](ChiakiLogLevel level, QString msg) {
         QJSValue cb = callback;
+        const QString line = QString("[%1] %2").arg(chiaki_log_level_char(level)).arg(msg);
         if (cb.isCallable())
-            cb.call({QString("[%1] %2").arg(chiaki_log_level_char(level)).arg(msg), true, false});
+            cb.call({line, true, false});
+        emit registrationLog(line);
+        const QString reason = registReasonFromLog(msg);
+        // The application reason line (wrong PIN, PSN id) is more specific than the HTTP code line before it.
+        if (!reason.isEmpty() && (regist_reason.isEmpty() || reason == QLatin1String("wrongPin") || reason == QLatin1String("psnFailed")))
+            regist_reason = reason;
+        if (level == CHIAKI_LOG_ERROR)
+            regist_message = msg;
     });
-    connect(regist, &QmlRegist::failed, this, [this, callback]() {
+    connect(regist, &QmlRegist::failed, this, [this, callback, regist]() {
         QJSValue cb = callback;
         if (cb.isCallable())
             cb.call({QString(), false, true});
-
         regist_dialog_server = {};
+        if (active_regist != regist)
+            return;
+        active_regist = nullptr;
+        const QString reason = regist_reason.isEmpty() ? QStringLiteral("other") : regist_reason;
+        QString message;
+        if (reason == QLatin1String("wrongPin"))
+            message = tr("Wrong code - check the 8 digits on the PS5 screen (a new code is shown every few minutes).");
+        else if (reason == QLatin1String("notInLinkMode"))
+            message = tr("The console did not answer. Keep Settings → System → Remote Play → Link Device open on the console while linking.");
+        else if (reason == QLatin1String("unreachable"))
+            message = regist_broadcast ? tr("No console answered on the local network.")
+                                       : tr("Could not reach the console at %1.").arg(regist_address);
+        else if (reason == QLatin1String("psnFailed"))
+            message = tr("The console rejected the PlayStation account. Sign in to PlayStation Network again and retry.");
+        else
+            message = regist_message.isEmpty() ? tr("Linking failed.") : tr("Linking failed: %1").arg(regist_message);
+        if (reason == QLatin1String("other"))
+            qCWarning(chiakiGui) << "Registration failed for an unclassified reason, last error:" << regist_message;
+        finishRegistration(false, reason, message, QString());
     });
-    connect(regist, &QmlRegist::success, this, [this, host, callback](const RegisteredHost &rhost) {
+    connect(regist, &QmlRegist::canceled, this, [this, callback, regist]() {
+        QJSValue cb = callback;
+        if (cb.isCallable())
+            cb.call({QStringLiteral("[I] Registration canceled"), false, true});
+        regist_dialog_server = {};
+        if (active_regist != regist)
+            return;
+        active_regist = nullptr;
+        finishRegistration(false, QStringLiteral("canceled"), tr("Linking was cancelled."), QString());
+    });
+    connect(regist, &QmlRegist::success, this, [this, address, broadcast, callback, regist](const RegisteredHost &rhost) {
         QJSValue cb = callback;
         if (cb.isCallable())
             cb.call({QString(), true, true});
-
-        settings->AddRegisteredHost(rhost);
-        if(regist_dialog_server.discovered == false)
-        {
-            ManualHost manual_host = regist_dialog_server.manual_host;
-            if(manual_host.GetHost().isEmpty())
-                manual_host.SetHost(host);
-            manual_host.Register(rhost);
-            settings->SetManualHost(manual_host);
-        }
+        const QString host_id = saveRegisteredHost(rhost, address, broadcast);
+        if (active_regist != regist)
+            return;
+        active_regist = nullptr;
+        const bool play_after = regist_play_after;
+        current_host_name = rhost.GetServerNickname();
+        finishRegistration(true, QString(), tr("Linked with %1.").arg(rhost.GetServerNickname()), host_id);
+        if (play_after)
+            startPlayAfter(host_id);
     });
     return true;
+}
+
+QString QmlBackend::saveRegisteredHost(const RegisteredHost &rhost, const QString &address, bool broadcast)
+{
+    settings->AddRegisteredHost(rhost);
+    const HostMAC mac = rhost.GetServerMAC();
+    const QString mac_id = hostIdForMac(mac);
+    const DisplayServer dialog_server = regist_dialog_server;
+    regist_dialog_server = {};
+    // Broadcast ("Register New" without an address) never creates a manual entry (D5).
+    if (broadcast || address.isEmpty() || address == QLatin1String("255.255.255.255"))
+        return mac_id;
+    // A console found on the LAN at this address needs no manual entry either (no duplicate cards).
+    for (const auto &host : discovery_manager.GetHosts()) {
+        if (host.host_addr == address)
+            return mac_id;
+    }
+    ManualHost manual_host;
+    if (dialog_server.valid && !dialog_server.discovered && dialog_server.manual_host.GetID() >= 0
+        && dialog_server.manual_host.GetHost() == address)
+        manual_host = dialog_server.manual_host;
+    else {
+        for (const auto &existing : settings->GetManualHosts()) {
+            if (existing.GetHost().compare(address, Qt::CaseInsensitive) == 0) {
+                manual_host = existing;
+                break;
+            }
+        }
+    }
+    if (manual_host.GetHost().isEmpty())
+        manual_host.SetHost(address);
+    manual_host.Register(rhost);
+    const int id = settings->SetManualHost(manual_host);
+    return QStringLiteral("manual:%1").arg(id);
+}
+
+void QmlBackend::finishRegistration(bool ok, const QString &reason, const QString &message, const QString &host_id)
+{
+    qCInfo(chiakiGui).noquote() << "Registration finished:" << (ok ? "ok" : reason) << message;
+    if (regist_active) {
+        regist_active = false;
+        emit registrationActiveChanged();
+    }
+    if (ok) {
+        if (!regist_play_after)
+            setProgress(QStringLiteral("registered"), {{"hostId", host_id}});
+    } else if (reason == QLatin1String("canceled")) {
+        resetProgress();
+    } else if (connect_progress.value("phase").toString() == QLatin1String("registering")) {
+        setProgress(QStringLiteral("failed"), {{"error", message}, {"canRetry", false}});
+    }
+    regist_play_after = false;
+    emit registrationFinished(ok, reason, message, host_id);
+}
+
+void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_in, const QString &consolePin, bool ps5, bool playAfter, int target)
+{
+    const QString address = address_in.trimmed();
+    const QString pin = pin_in.trimmed().remove(QLatin1Char(' '));
+    const QString cpin = consolePin.trimmed();
+    if (address.isEmpty()) {
+        emit registrationFinished(false, QStringLiteral("unreachable"), tr("Enter the console's address."), QString());
+        return;
+    }
+    if (!QRegularExpression(QStringLiteral("^\\d{8}$")).match(pin).hasMatch()) {
+        emit registrationFinished(false, QStringLiteral("wrongPin"), tr("The code has 8 digits."), QString());
+        return;
+    }
+    if (!cpin.isEmpty() && !QRegularExpression(QStringLiteral("^\\d{4}$")).match(cpin).hasMatch()) {
+        emit registrationFinished(false, QStringLiteral("other"), tr("The console login passcode has 4 digits."), QString());
+        return;
+    }
+    const ChiakiTarget regist_target = target > 0 ? static_cast<ChiakiTarget>(target)
+                                                  : (ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10);
+    ChiakiRegistInfo info = {};
+    const QByteArray hostb = address.toUtf8();
+    info.host = hostb.constData();
+    info.target = regist_target;
+    info.broadcast = address == QLatin1String("255.255.255.255");
+    info.pin = pin.toUInt();
+    info.console_pin = cpin.isEmpty() ? 0 : cpin.toUInt();
+    info.holepunch_info = nullptr;
+    info.rudp = nullptr;
+    QByteArray online_idb;
+    if (regist_target == CHIAKI_TARGET_PS4_8) {
+        online_idb = settings->GetPsnOnlineId().toUtf8();
+        if (online_idb.isEmpty()) {
+            emit registrationFinished(false, QStringLiteral("noAccountId"),
+                                      tr("This PS4 firmware needs the PSN online ID. Sign in to PlayStation Network first."), QString());
+            return;
+        }
+        info.psn_online_id = online_idb.constData();
+    } else {
+        const QByteArray account_id = QByteArray::fromBase64(settings->GetPsnAccountId().toUtf8());
+        if (account_id.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE) {
+            emit registrationFinished(false, QStringLiteral("noAccountId"),
+                                      tr("Sign in to PlayStation Network first: the console is linked to your account."), QString());
+            return;
+        }
+        info.psn_online_id = nullptr;
+        memcpy(info.psn_account_id, account_id.constData(), CHIAKI_PSN_ACCOUNT_ID_SIZE);
+    }
+    // D5: the address decides where the console is saved (LAN console: no manual entry), not a stale dialog state.
+    regist_dialog_server = {};
+    QString name = address;
+    for (const auto &host : discovery_manager.GetHosts()) {
+        if (host.host_addr == address) {
+            name = host.host_name;
+            break;
+        }
+    }
+    current_host_id.clear();
+    current_host_name = info.broadcast ? tr("PlayStation console") : name;
+    current_host_ps5 = chiaki_target_is_ps5(regist_target);
+    setProgress(QStringLiteral("registering"), {{"playAfter", playAfter}, {"attempt", 1}, {"maxAttempts", 1}});
+    qCInfo(chiakiGui) << "Linking" << (info.broadcast ? QStringLiteral("(broadcast)") : address) << "target" << static_cast<int>(regist_target);
+    startRegist(info, address, info.broadcast, playAfter, QJSValue());
+}
+
+void QmlBackend::cancelRegistration()
+{
+    if (active_regist) {
+        qCInfo(chiakiGui) << "Cancelling registration";
+        active_regist->Stop(); // reports canceled(); nothing is saved
+        return;
+    }
+    if (auto_regist_pending) {
+        qCInfo(chiakiGui) << "Cancelling PSN link";
+        auto_regist_play_after = false;
+        play_after_id.clear();
+        cancelConnect();
+    }
 }
 
 void QmlBackend::autoRegister()
 {
     const auto &server = regist_dialog_server;
     resume_session = false;
+    if (session) {
+        emit registrationFinished(false, QStringLiteral("other"), tr("Disconnect the running stream first."), QString());
+        return;
+    }
+    connect_generation++;
+    psn_auto_retries_left = 1;
+    // Manual hosts have no discovery data; automatic registration for them is PS5 only.
+    const ChiakiTarget regist_target = server.discovered ? server.discovery_host.target
+                                     : (server.psn_only ? server.psn_host.GetTarget() : CHIAKI_TARGET_PS5_1);
+    current_host_id = server.id;
+    current_host_ps5 = chiaki_target_is_ps5(regist_target);
+    current_host_name = server.discovered ? server.discovery_host.host_name
+                      : (server.psn_only ? server.psn_host.GetName() : server.GetHostAddr());
+    last_connect_id = QStringLiteral("link:") + server.duid;
+    auto_regist_pending = true;
+    setProgress(QStringLiteral("registering"), {{"playAfter", auto_regist_play_after}, {"attempt", 1}, {"maxAttempts", 1}});
     StreamSessionConnectInfo info(
             settings,
-            server.discovery_host.target,
+            regist_target,
             QString(),
             QString(),
             QByteArray(),
@@ -1447,46 +2936,102 @@ void QmlBackend::autoRegister()
             false,
             false,
             false);
+    startPsnConnect(info, server.id, current_host_name, true);
+}
 
-    QString expiry_s = settings->GetPsnAuthTokenExpiry();
-    QString refresh = settings->GetPsnRefreshToken();
-    if(expiry_s.isEmpty() || refresh.isEmpty())
+void QmlBackend::autoRegisterDuid(const QString &duid_in, bool playAfter)
+{
+    const QString duid = duid_in.trimmed().toLower();
+    if (duid.isEmpty())
         return;
-    QDateTime expiry = QDateTime::fromString(expiry_s, settings->GetTimeFormat());
-    // give 1 minute buffer
-    QDateTime now = QDateTime::currentDateTime().addSecs(60);
-    if(now.secsTo(expiry) < 1)
-    {
-        PSNToken *psnToken = new PSNToken(settings, this);
-        connect(psnToken, &PSNToken::PSNTokenError, this, [this](const QString &error) {
-            qCWarning(chiakiGui) << "Could not refresh token. Automatic PSN Connection Unavailable!" << error;
-        });
-        connect(psnToken, &PSNToken::UnauthorizedError, this, &QmlBackend::psnCredsExpired);
-        connect(psnToken, &PSNToken::PSNTokenSuccess, this, []() {
-            qCWarning(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
-        });
-        connect(psnToken, &PSNToken::PSNTokenSuccess, this, [this, info]() {
-            createSession(info);
-        });
-        connect(psnToken, &PSNToken::Finished, psnToken, &QObject::deleteLater);
-        QString refresh_token = settings->GetPsnRefreshToken();
-        psnToken->RefreshPsnToken(std::move(refresh_token));
+    // The LAN / manual entry for this device if there is one (finishAutoRegister checks PS4 names against it)
+    regist_dialog_server = {};
+    for (const auto &server : buildDisplayServers(nullptr)) {
+        if (!server.registered && server.duid.compare(duid, Qt::CaseInsensitive) == 0) {
+            regist_dialog_server = server;
+            break;
+        }
     }
-    else
-        createSession(info);
+    if (!regist_dialog_server.valid) {
+        QString name;
+        bool ps5 = true;
+        for (const auto &v : std::as_const(psn_devices_raw)) {
+            const QVariantMap d = v.toMap();
+            if (d.value("duid").toString().compare(duid, Qt::CaseInsensitive) == 0) {
+                name = d.value("name").toString();
+                ps5 = d.value("ps5").toBool();
+                break;
+            }
+        }
+        DisplayServer server;
+        server.valid = true;
+        server.psn_only = true;
+        server.psn_host = PsnHost(duid, name, ps5);
+        server.duid = duid;
+        server.id = QStringLiteral("psn:") + duid;
+        regist_dialog_server = server;
+    }
+    auto_regist_play_after = playAfter;
+    autoRegister();
 }
 
 void QmlBackend::finishAutoRegister(const ChiakiRegisteredHost &host)
 {
     QString nickname(host.server_nickname);
-    if(!regist_dialog_server.discovery_host.ps5 && regist_dialog_server.discovery_host.host_name != nickname)
+    auto_regist_pending = false;
+    if(!regist_dialog_server.IsPS5() && regist_dialog_server.discovered && regist_dialog_server.discovery_host.host_name != nickname)
     {
-        emit error(tr("PS4 Console Not Main"), tr("Can't proceed...%1 is not your main PS4 console in PSN").arg(regist_dialog_server.discovery_host.host_name));
+        const QString why = tr("Can't proceed...%1 is not your main PS4 console in PSN").arg(regist_dialog_server.discovery_host.host_name);
+        emit error(tr("PS4 Console Not Main"), why);
+        emit registrationFinished(false, QStringLiteral("psnFailed"), why, QString());
+        auto_regist_play_after = false;
         return;
     }
-    settings->AddRegisteredHost(host);
+    const RegisteredHost rhost(host);
+    settings->AddRegisteredHost(rhost);
+    const QString host_id = hostIdForMac(rhost.GetServerMAC());
+    current_host_id = host_id;
+    current_host_name = nickname;
     setConnectState(PsnConnectState::RegistrationFinished);
     updatePsnHosts();
+    qCInfo(chiakiGui) << "Linked" << nickname << "via PSN" << (auto_regist_play_after ? ", starting the stream next" : "");
+    emit registrationFinished(true, QString(), tr("Linked with %1.").arg(nickname), host_id);
+    if (auto_regist_play_after) {
+        auto_regist_play_after = false;
+        // A11: the link session ends first, then the PSN list (or discovery) must know the console.
+        startPlayAfter(host_id);
+    }
+}
+
+void QmlBackend::startPlayAfter(const QString &host_id)
+{
+    play_after_id = host_id;
+    play_after_psn_requested = false;
+    play_after_timer->start(30000);
+    setProgress(QStringLiteral("starting"), {{"hostId", host_id}, {"playAfter", true}});
+    applyDiscoveryState();
+    QTimer::singleShot(0, this, &QmlBackend::tryPlayAfter);
+}
+
+void QmlBackend::tryPlayAfter()
+{
+    if (play_after_id.isEmpty() || session || active_regist)
+        return; // wait for the link session / registration to end
+    const DisplayServer server = displayServerById(play_after_id);
+    if (!server.valid || !server.registered) {
+        // Over PSN the console appears after the device list refresh started by the link.
+        if (!play_after_psn_requested && psnSignedIn()) {
+            play_after_psn_requested = true;
+            updatePsnHosts();
+        }
+        return;
+    }
+    const QString id = play_after_id;
+    play_after_id.clear();
+    play_after_timer->stop();
+    qCInfo(chiakiGui) << "Linked console" << id << "is ready, starting the stream";
+    connectToHostId(id);
+    applyDiscoveryState();
 }
 
 #ifdef CHIAKI_HAVE_WEBENGINE
@@ -1532,35 +3077,125 @@ void QmlBackend::setWebEngineHints(QQuickWebEngineProfile *profile)
 
 void QmlBackend::connectToHost(int index, QString nickname)
 {
-    window->setWindowAdjustable(false);
-    auto server = displayServerAt(index);
+    const DisplayServer server = displayServerAt(index);
+    if (!server.valid) {
+        qCWarning(chiakiGui) << "connectToHost: no console at index" << index;
+        return;
+    }
+    connectToServer(server, std::move(nickname));
+}
+
+void QmlBackend::connectToHostId(const QString &id)
+{
+    const DisplayServer server = displayServerById(id);
+    if (!server.valid) {
+        qCWarning(chiakiGui) << "connectToHostId: no console with id" << id;
+        emit notice(QStringLiteral("error"), tr("Console not found"),
+                    tr("That console is no longer in the list. Wait for the list to refresh and try again."), QString());
+        return;
+    }
+    connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
+}
+
+static QString displayNameOf(const QmlBackend *, const QString &discovered_name, const QString &registered_name,
+                             const QString &psn_name, const QString &address)
+{
+    if (!discovered_name.isEmpty())
+        return discovered_name;
+    if (!registered_name.isEmpty())
+        return registered_name;
+    if (!psn_name.isEmpty())
+        return psn_name;
+    return address;
+}
+
+void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
+{
     if (!server.valid)
         return;
+    if (session) {
+        qCWarning(chiakiGui) << "Another session is already active";
+        emit notice(QStringLiteral("warning"), tr("A stream is already running"),
+                    tr("Disconnect the current stream first."), QString());
+        return;
+    }
+    connect_generation++;
+    psn_auto_retries_left = 1;
+    psn_reconnect_tries = 0;
+    last_connect_id = server.id;
+    current_host_id = server.id;
+    current_host_ps5 = server.IsPS5();
+    current_host_name = displayNameOf(this, server.discovered ? server.discovery_host.host_name : QString(),
+                                      server.registered ? server.registered_host.GetServerNickname() : QString(),
+                                      server.psn_only ? server.psn_host.GetName() : QString(), server.GetHostAddr());
+    qCInfo(chiakiGui).noquote() << "Connect to" << current_host_name << "(" + server.id + ")"
+                                << (server.psn_only ? "via PSN" : server.GetHostAddr());
+    if (server.registered && !server.psn_only && !server.discovered && server.GetHostAddr().isEmpty()) {
+        // An offline linked console resolved from settings only (displayServerById): nothing to connect to.
+        failConnect(tr("%1 was not found on the network or on your PlayStation account. Turn it on, or add its address.")
+                    .arg(current_host_name), true);
+        return;
+    }
+    if (server.psn_only && server.registered && server.registered_host.GetServerMAC().GetValue() != 0
+        && !discovery_manager.GetActive() && lan_check_id != server.id) {
+        // Search is off, so a linked console on this network shows as "Over internet". Look for it on the
+        // LAN for up to 2.5 s first and play locally when it answers (E5), else continue over PSN.
+        qCInfo(chiakiGui).noquote() << "Search is off: looking for" << current_host_name << "on the local network first";
+        holdDiscovery(QStringLiteral("lanCheck"), true);
+        setProgress(QStringLiteral("starting"), {{"attempt", 1}, {"maxAttempts", 1}});
+        const quint64 generation = connect_generation;
+        auto tries = std::make_shared<int>(0);
+        QTimer *t = new QTimer(this);
+        t->setInterval(250);
+        connect(t, &QTimer::timeout, this, [this, t, tries, generation, server, nickname]() {
+            const bool cancelled = generation != connect_generation || session;
+            DisplayServer lan;
+            if (!cancelled)
+                lan = displayServerById(server.id);
+            const bool found = lan.valid && lan.discovered;
+            if (!cancelled && !found && ++*tries < 10)
+                return;
+            t->stop();
+            t->deleteLater();
+            if (!cancelled) {
+                if (found)
+                    qCInfo(chiakiGui).noquote() << current_host_name << "answered on the local network, playing locally";
+                lan_check_id = server.id;
+                connectToServer(found ? lan : server, nickname);
+                lan_check_id.clear();
+            }
+            holdDiscovery(QStringLiteral("lanCheck"), false);
+        });
+        t->start();
+        return;
+    }
+    window->setWindowAdjustable(false);
 
     if (!server.registered) {
+        window->setWindowAdjustable(true);
+        resetProgress();
         regist_dialog_server = server;
         emit registDialogRequested(server.GetHostAddr(), server.IsPS5(), server.duid);
         return;
     }
 
+    setProgress(QStringLiteral("starting"), {{"attempt", 1}, {"maxAttempts", 1}});
     if (server.discovered && server.discovery_host.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY)
     {
+        if (nickname.isEmpty())
+            nickname = server.discovery_host.host_name;
+        setProgress(QStringLiteral("waking"));
         const QString wake_host = server.GetHostAddr();
         const QByteArray wake_regist_key = server.registered_host.GetRPRegistKey();
         const bool wake_ps5 = server.IsPS5();
         if(!sendWakeup(wake_host, wake_regist_key, wake_ps5))
         {
             qCWarning(chiakiGui) << "Couldn't wakeup server";
-            window->setWindowAdjustable(true);
-            return;
-        }
-        if(nickname.isEmpty())
-        {
-            qCWarning(chiakiGui) << "No nickname given for registered connection, not connecting...";
+            failConnect(tr("Could not send the wake-up signal to %1.").arg(current_host_name), true, QStringLiteral("retry"));
             return;
         }
         waking_sleeping_nicknames.append(nickname);
-        QTimer::singleShot(WAKEUP_PSN_IGNORE_SECONDS * 1000, [this, nickname]{
+        QTimer::singleShot(WAKEUP_PSN_IGNORE_SECONDS * 1000, this, [this, nickname]{
             waking_sleeping_nicknames.removeOne(nickname);
             emit hostsChanged();
         });
@@ -1623,34 +3258,80 @@ void QmlBackend::connectToHost(int index, QString nickname)
                 fullscreen,
                 zoom,
                 stretch);
-
-        QString expiry_s = settings->GetPsnAuthTokenExpiry();
-        QString refresh = settings->GetPsnRefreshToken();
-        if(expiry_s.isEmpty() || refresh.isEmpty())
-            return;
-        QDateTime expiry = QDateTime::fromString(expiry_s, settings->GetTimeFormat());
-        // give 1 minute buffer
-        QDateTime now = QDateTime::currentDateTime().addSecs(60);
-        if(now.secsTo(expiry) < 1)
-        {
-            PSNToken *psnToken = new PSNToken(settings, this);
-            connect(psnToken, &PSNToken::PSNTokenError, this, [this](const QString &error) {
-                qCWarning(chiakiGui) << "Could not refresh token. Automatic PSN Connection Unavailable!" << error;
-            });
-            connect(psnToken, &PSNToken::UnauthorizedError, this, &QmlBackend::psnCredsExpired);
-            connect(psnToken, &PSNToken::PSNTokenSuccess, this, []() {
-                qCWarning(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
-            });
-            connect(psnToken, &PSNToken::PSNTokenSuccess, this, [this, info]() {
-                createSession(info);
-            });
-                connect(psnToken, &PSNToken::Finished, psnToken, &QObject::deleteLater);
-            QString refresh_token = settings->GetPsnRefreshToken();
-            psnToken->RefreshPsnToken(std::move(refresh_token));
-        }
-        else
-            createSession(info);
+        startPsnConnect(info, server.id, current_host_name, false);
     }
+}
+
+void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const QString &host_id, const QString &host_name, bool registering)
+{
+    current_host_id = host_id;
+    current_host_name = host_name;
+    const QString expiry_s = settings->GetPsnAuthTokenExpiry();
+    const QString refresh = settings->GetPsnRefreshToken();
+    if (expiry_s.isEmpty() || refresh.isEmpty() || settings->GetPsnAccountId().isEmpty()) {
+        qCWarning(chiakiGui) << "No PSN sign-in, can't connect" << host_name << "over PSN";
+        window->setWindowAdjustable(true);
+        const QString why = registering
+            ? tr("Sign in to PlayStation Network to link %1 without a code.").arg(host_name)
+            : tr("Sign in to PlayStation Network to play %1 over the internet.").arg(host_name);
+        if (reconnecting_session) {
+            reconnectFailed(why);
+            return;
+        }
+        failConnect(why, false, QStringLiteral("signIn"));
+        return;
+    }
+    const QDateTime expiry = QDateTime::fromString(expiry_s, settings->GetTimeFormat());
+    // give 1 minute buffer
+    if (QDateTime::currentDateTime().addSecs(60).secsTo(expiry) >= 1) {
+        StreamSessionConnectInfo info = info_in;
+        info.psn_token = settings->GetPsnAuthToken();
+        info.psn_account_id = settings->GetPsnAccountId();
+        createSession(info);
+        return;
+    }
+
+    setProgress(QStringLiteral("psnRefreshingToken"));
+    const quint64 generation = connect_generation;
+    auto error_text = std::make_shared<QString>();
+    auto unauthorized = std::make_shared<bool>(false);
+    PSNToken *psnToken = new PSNToken(settings, this);
+    connect(psnToken, &PSNToken::PSNTokenError, this, [error_text](const QString &error) { *error_text = error; });
+    connect(psnToken, &PSNToken::UnauthorizedError, this, [unauthorized]() { *unauthorized = true; });
+    connect(psnToken, &PSNToken::PSNTokenSuccess, this, [this, info_in, generation]() {
+        qCInfo(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
+        emit settings_qml->psnAuthTokenChanged();
+        emit settings_qml->psnRefreshTokenChanged();
+        emit settings_qml->psnAuthTokenExpiryChanged();
+        emit psnTokenChanged();
+        if (generation != connect_generation)
+            return; // cancelled meanwhile
+        // The connect info was built before the refresh: give it the new token.
+        StreamSessionConnectInfo info = info_in;
+        info.psn_token = settings->GetPsnAuthToken();
+        info.psn_account_id = settings->GetPsnAccountId();
+        createSession(info);
+    });
+    connect(psnToken, &PSNToken::Finished, this, [this, psnToken, error_text, unauthorized, generation]() {
+        psnToken->deleteLater();
+        if (error_text->isEmpty() && !*unauthorized)
+            return; // success, handled above
+        qCWarning(chiakiGui) << "Could not refresh token. Automatic PSN Connection Unavailable!" << *error_text;
+        if (*unauthorized)
+            handlePsnCredsExpired();
+        if (generation != connect_generation)
+            return;
+        window->setWindowAdjustable(true);
+        const QString why = *unauthorized
+            ? tr("Your PlayStation sign-in has expired. Sign in again to play over the internet.")
+            : tr("Could not refresh the PlayStation sign-in: %1").arg(*error_text);
+        if (reconnecting_session) {
+            reconnectFailed(why);
+            return;
+        }
+        failConnect(why, !*unauthorized, *unauthorized ? QStringLiteral("signIn") : QStringLiteral("retry"));
+    });
+    psnToken->RefreshPsnToken(settings->GetPsnRefreshToken());
 }
 
 void QmlBackend::stopSession(bool sleep)
@@ -1715,7 +3396,15 @@ bool QmlBackend::handlePsnLoginRedirect(const QUrl &url)
         emit psnLoginAccountIdDone(accountId);
     });
     connect(psnId, &PSNAccountID::AccountIDResponse, this, &QmlBackend::updatePsnHosts);
-    connect(psnId, &PSNAccountID::AccountIDError, [this](const QString &error) {
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, [this]() {
+        emit settings_qml->psnAuthTokenChanged();
+        emit settings_qml->psnRefreshTokenChanged();
+        emit settings_qml->psnAuthTokenExpiryChanged();
+        emit settings_qml->psnAccountIdChanged();
+        emit psnTokenChanged();
+    });
+    // AccountIDError(url, error): the url is never shown (the account info URL carries the access token)
+    connect(psnId, &PSNAccountID::AccountIDError, this, [this](const QString &, const QString &error) {
         qCWarning(chiakiGui) << "Could not retrieve psn token or account Id!" << error;
         emit psnLoginAccountIdError(error);
     });
@@ -1728,102 +3417,38 @@ bool QmlBackend::handlePsnLoginRedirect(const QUrl &url)
 void QmlBackend::stopAutoConnect()
 {
     auto_connect_mac = {};
+    if (psn_auto_connect_timer)
+        psn_auto_connect_timer->stop();
     if(!wakeup_nickname.isEmpty())
     {
         wakeup_start_timer->stop();
+        wakeup_resend_timer->stop();
+        countdown_timer->stop();
         wakeup_nickname.clear();
         if(wakeup_start)
         {
             wakeup_start = false;
             teardownSession();
+            if (window)
+                window->setWindowAdjustable(true);
         }
     }
+    const QString phase = connect_progress.value("phase").toString();
+    if (phase == QLatin1String("waking") || phase == QLatin1String("waitingForConsole") || phase == QLatin1String("failed"))
+        resetProgress();
+    applyDiscoveryState();
     emit autoConnectChanged();
 }
 
 QmlBackend::DisplayServer QmlBackend::displayServerAt(int index) const
 {
+    // Same list and order as hosts(), so a QML model index always names the clicked card.
     if (index < 0)
         return {};
-    auto discovered = discovery_manager.GetHosts();
-    auto manual = settings->GetManualHosts();
-    if (index < discovered.size()) {
-        DisplayServer server;
-        server.valid = true;
-        server.discovered = true;
-        server.discovery_host = discovered.at(index);
-        auto host_mac = server.discovery_host.GetHostMAC();
-        server.registered = settings->GetRegisteredHostRegistered(host_mac);
-        QString duid = "";
-        if(!server.registered)
-        {
-            if(psn_nickname_hosts.contains(server.discovery_host.host_name))
-                duid = psn_nickname_hosts.value(server.discovery_host.host_name).GetDuid();
-            else if(!server.discovery_host.ps5)
-                duid =  psn_nickname_hosts.value(QString("Main PS4 Console")).GetDuid();
-        }
-        server.duid = std::move(duid);
-        if (server.registered)
-            server.registered_host = settings->GetRegisteredHost(host_mac);
-        for (int i = 0; i < manual.size(); i++)
-        {
-            const auto &manual_host = manual.at(i);
-            if(manual_host.GetRegistered() && manual_host.GetMAC() == host_mac && manual_host.GetHost() == server.discovery_host.host_addr)
-            {
-                server.manual_host = std::move(manual_host);
-                break;
-            }
-        }
-        return server;
-    }
-    index -= discovered.size();
-    if (index < manual.size()) {
-        DisplayServer server;
-        server.valid = true;
-        server.discovered = false;
-        server.manual_host = manual.at(index);
-        server.registered = false;
-        server.duid = QString();
-        if (server.manual_host.GetRegistered() && settings->GetRegisteredHostRegistered(server.manual_host.GetMAC())) {
-            server.registered = true;
-            server.registered_host = settings->GetRegisteredHost(server.manual_host.GetMAC());
-        }
-        return server;
-    }
-    index -= manual.size();
-    if (index < psn_hosts.count())
-    {
-        DisplayServer server;
-
-        QMapIterator<QString, PsnHost> i(psn_hosts);
-        size_t j = 0;
-        while (i.hasNext())
-        {
-            i.next();
-            PsnHost psn_host = i.value();
-            bool hidden = false;
-            for (const auto &host : discovery_manager.GetHosts())
-            {
-                if(host.host_name == psn_host.GetName())
-                    hidden = true;
-            }
-            if(hidden)
-                continue;
-            if(j == index)
-            {
-                server.valid = true;
-                server.discovered = false;
-                server.psn_host = std::move(psn_host);
-                server.duid = i.key();
-                server.registered = true;
-                server.registered_host = settings->GetNicknameRegisteredHost(server.psn_host.GetName());
-                return server;
-            }
-            j++;
-        }
+    const auto servers = buildDisplayServers(nullptr);
+    if (index >= servers.size())
         return {};
-    }
-    return {};
+    return servers.at(index);
 }
 
 bool QmlBackend::sendWakeup(const DisplayServer &server)
@@ -2343,6 +3968,9 @@ void QmlBackend::updateDiscoveryHosts()
                 wakeup_nickname.clear();
                 wakeup_start = false;
                 wakeup_start_timer->stop();
+                countdown_timer->stop();
+                qCInfo(chiakiGui) << host.host_name << "is awake, starting the stream";
+                applyDiscoveryState();
                 startSession(true);
             }
             else if(host.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY && session && session->IsConnecting())
@@ -2402,7 +4030,7 @@ void QmlBackend::applyStartupWindowSizing()
     {
         window->normalTime();
         if(!settings->GetStreamGeometry().isEmpty())
-            window->setGeometry(settings->GetStreamGeometry());
+            window->setGeometry(QmlMainWindow::FitToScreens(settings->GetStreamGeometry()));
     }
     else if (connect_info.video_profile.width > 0 && connect_info.video_profile.height > 0)
     {
@@ -2513,18 +4141,17 @@ void QmlBackend::createSteamShortcut(QString shortcutName, QString launchOptions
 
 QString QmlBackend::openPsnLink()
 {
-    QUrl url = psnLoginUrl();
+    // One URL: the one that is opened is the one that is returned (and shown / copied by the caller).
+    const QUrl url = psnLoginUrl();
     QDesktopServices::openUrl(url);
-    url = psnLoginUrl();
-    return QString(url.toEncoded());
+    return QString::fromUtf8(url.toEncoded());
 }
 
 QString QmlBackend::openPlaceboOptionsLink()
 {
-    QUrl url = QUrl("https://libplacebo.org/options/");
+    const QUrl url = QUrl("https://libplacebo.org/options/");
     QDesktopServices::openUrl(url);
-    url = psnLoginUrl();
-    return QString(url.toEncoded());
+    return QString::fromUtf8(url.toEncoded());
 }
 
 bool QmlBackend::checkPsnRedirectURL(const QUrl &url) const
@@ -2550,11 +4177,17 @@ void QmlBackend::initPsnAuth(const QUrl &url, const QJSValue &callback)
     }
     PSNAccountID *psnId = new PSNAccountID(settings, this);
     connect(psnId, &PSNAccountID::AccountIDResponse, this, &QmlBackend::updatePsnHosts);
-    connect(psnId, &PSNAccountID::AccountIDError, this, [cb](const QString &error) {
+    // AccountIDError(url, error): the url is never shown (the account info URL carries the access token)
+    connect(psnId, &PSNAccountID::AccountIDError, this, [cb](const QString &, const QString &error) {
         if (cb.isCallable())
-            cb.call({error, false, true});
+            cb.call({QString("[E] ") + error, false, true});
     });
-    connect(psnId, &PSNAccountID::AccountIDResponse, this, [cb]() {
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, [this, cb]() {
+        emit settings_qml->psnAuthTokenChanged();
+        emit settings_qml->psnRefreshTokenChanged();
+        emit settings_qml->psnAuthTokenExpiryChanged();
+        emit settings_qml->psnAccountIdChanged();
+        emit psnTokenChanged();
         if (cb.isCallable())
             cb.call({QString("[I] PSN Remote Connection Tokens Generated."), true, true});
     });
@@ -2563,107 +4196,868 @@ void QmlBackend::initPsnAuth(const QUrl &url, const QJSValue &callback)
     emit psnTokenChanged();
 }
 
-void QmlBackend::refreshAuth()
+void QmlBackend::refreshAuth(bool from_ui)
 {
+    auto error_text = std::make_shared<QString>();
+    auto unauthorized = std::make_shared<bool>(false);
+    auto ok = std::make_shared<bool>(false);
     PSNToken *psnToken = new PSNToken(settings, this);
-    connect(psnToken, &PSNToken::PSNTokenError, this, [this](const QString &error) {
-        qCWarning(chiakiGui) << "Could not refresh token. Automatic PSN Connection Unavailable!" << error;
+    connect(psnToken, &PSNToken::PSNTokenError, this, [error_text](const QString &error) { *error_text = error; });
+    connect(psnToken, &PSNToken::UnauthorizedError, this, [unauthorized]() { *unauthorized = true; });
+    connect(psnToken, &PSNToken::PSNTokenSuccess, this, [ok]() { *ok = true; });
+    connect(psnToken, &PSNToken::Finished, this, [this, psnToken, error_text, unauthorized, ok, from_ui]() {
+        psnToken->deleteLater();
+        if (*ok) {
+            qCInfo(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
+            emit settings_qml->psnAuthTokenChanged();
+            emit settings_qml->psnRefreshTokenChanged();
+            emit settings_qml->psnAuthTokenExpiryChanged();
+            emit psnTokenChanged();
+            updatePsnHosts();
+            if (from_ui)
+                emit notice(QStringLiteral("success"), tr("PlayStation sign-in refreshed"),
+                            tr("The console list is being updated."), QString());
+            return;
+        }
+        qCWarning(chiakiGui) << "Could not refresh token. Automatic PSN Connection Unavailable!" << *error_text;
+        if (*unauthorized) {
+            handlePsnCredsExpired(); // shows its own notice
+            return;
+        }
+        if (from_ui)
+            emit notice(QStringLiteral("error"), tr("Could not refresh the PlayStation sign-in"),
+                        error_text->isEmpty() ? tr("No answer from PlayStation Network - try again.") : *error_text,
+                        QString());
     });
-    connect(psnToken, &PSNToken::UnauthorizedError, this, &QmlBackend::psnCredsExpired);
-    connect(psnToken, &PSNToken::PSNTokenSuccess, this, []() {
-        qCWarning(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
-    });
-    connect(psnToken, &PSNToken::PSNTokenSuccess, this, &QmlBackend::updatePsnHosts);
-    connect(psnToken, &PSNToken::Finished, psnToken, &QObject::deleteLater);
-    QString refresh_token = settings->GetPsnRefreshToken();
-    psnToken->RefreshPsnToken(std::move(refresh_token));
+    psnToken->RefreshPsnToken(settings->GetPsnRefreshToken());
 }
 
 void QmlBackend::updatePsnHosts()
 {
-    if(updating_psn_hosts)
+    if (updating_psn_hosts)
     {
-        qCInfo(chiakiGui) << "Already updating psn hosts, skipping...";
+        // run again when the running fetch is done (the token or the registered consoles may have changed)
+        psn_hosts_refresh_again = true;
         return;
     }
-    psn_hosts_future = QtConcurrent::run(&QmlBackend::updatePsnHostsThread, this);
-    psn_hosts_watcher.setFuture(psn_hosts_future);
+    // Everything the worker needs is read here, on the GUI thread (Settings is not thread-safe).
+    const QString psn_token = settings->GetPsnAuthToken();
+    if (psn_token.isEmpty())
+    {
+        if (psn_devices_loading) {
+            psn_devices_loading = false;
+            emit psnDevicesChanged();
+        }
+        return;
+    }
+    QSet<QString> registered_nicknames;
+    size_t ps4_registered = 0;
+    for (const auto &host : settings->GetRegisteredHosts()) {
+        registered_nicknames.insert(host.GetServerNickname());
+        if (!chiaki_target_is_ps5(host.GetTarget()))
+            ps4_registered++;
+    }
+    const uint32_t log_mask = settings->GetLogLevelMask();
     updating_psn_hosts = true;
+    psn_devices_loading = true;
+    emit psnDevicesChanged();
+    psn_hosts_watcher.setFuture(QtConcurrent::run(&QmlBackend::fetchPsnHosts, this, psn_token,
+                                                  registered_nicknames, ps4_registered, log_mask));
 }
 
-void QmlBackend::updatePsnHostsThread()
+// Worker thread: must not touch members or settings.
+QmlBackend::PsnHostsResult QmlBackend::fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames,
+                                                     size_t ps4_registered, uint32_t log_mask)
 {
-    QString psn_token = settings->GetPsnAuthToken();
-    if(psn_token.isEmpty())
-        return;
-
+    PsnHostsResult result;
     ChiakiHolepunchDeviceInfo *device_info_ps5 = nullptr;
     size_t num_devices_ps5 = 0;
     ChiakiLog backend_log;
-    chiaki_log_init(&backend_log, settings->GetLogLevelMask(), chiaki_log_cb_print, nullptr);
-    for(int i = 0; i < PSN_DEVICES_TRIES; i++)
+    chiaki_log_init(&backend_log, log_mask, chiaki_log_cb_print, nullptr);
+    const QByteArray token = psn_token.toUtf8();
+    bool ok = false;
+    for (int i = 0; i < PSN_DEVICES_TRIES; i++)
     {
-        ChiakiErrorCode err = chiaki_holepunch_list_devices(psn_token.toUtf8().constData(), CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5, &device_info_ps5, &num_devices_ps5, &backend_log);
-        if (err != CHIAKI_ERR_SUCCESS)
+        ChiakiErrorCode err = chiaki_holepunch_list_devices(token.constData(), CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5, &device_info_ps5, &num_devices_ps5, &backend_log);
+        if (err == CHIAKI_ERR_SUCCESS)
         {
-            if(PSN_DEVICES_TRIES - i > 1)
-            {
-                qCWarning(chiakiGui) << "Failed to get PS5 devices trying again";
-                continue;
-            }
-            else
-            {
-                qCWarning(chiakiGui) << "Failed to get PS5 devices after max tries: " << PSN_DEVICES_TRIES;
-                num_devices_ps5 = 0;
-            }
+            ok = true;
+            break;
         }
-        break;
+        num_devices_ps5 = 0;
+        if (PSN_DEVICES_TRIES - i > 1)
+            qCWarning(chiakiGui) << "Failed to get PS5 devices trying again";
+        else
+            qCWarning(chiakiGui) << "Failed to get PS5 devices after max tries: " << PSN_DEVICES_TRIES;
     }
     for (size_t i = 0; i < num_devices_ps5; i++)
     {
-        ChiakiHolepunchDeviceInfo dev = device_info_ps5[i];
-        // skip devices that don't have remote play enabled
-        if(!dev.remoteplay_enabled)
+        const ChiakiHolepunchDeviceInfo &dev = device_info_ps5[i];
+        const QByteArray duid_bytes(reinterpret_cast<const char*>(dev.device_uid), sizeof(dev.device_uid));
+        const QString duid = QString(duid_bytes.toHex());
+        const QString name = QString::fromUtf8(dev.device_name, static_cast<int>(strnlen(dev.device_name, sizeof(dev.device_name))));
+        QVariantMap d;
+        d["duid"] = duid;
+        d["name"] = name;
+        d["ps5"] = true;
+        d["remotePlayEnabled"] = dev.remoteplay_enabled;
+        result.devices.append(d);
+        // only devices with remote play enabled can be played or linked
+        if (!dev.remoteplay_enabled)
             continue;
-        QByteArray duid_bytes(reinterpret_cast<char*>(dev.device_uid), sizeof(dev.device_uid));
-        QString duid = QString(duid_bytes.toHex());
-        QString name = QString(dev.device_name);
-        bool ps5 = true;
-        PsnHost psn_host(duid, name, ps5);
-        if(!psn_nickname_hosts.contains(name))
-            psn_nickname_hosts.insert(name, psn_host);
-	    if(!psn_hosts.contains(duid) && settings->GetNicknameRegisteredHostRegistered(name))
-		    psn_hosts.insert(duid, psn_host);
+        PsnHost psn_host(duid, name, true);
+        if (!result.nickname_hosts.contains(name))
+            result.nickname_hosts.insert(name, psn_host);
+        if (!result.hosts.contains(duid) && registered_nicknames.contains(name))
+            result.hosts.insert(duid, psn_host);
     }
-    QByteArray duid_bytes(32, 'A');
-    QString duid = QString(duid_bytes.toHex());
-    QString name = QString("Main PS4 Console");
-    bool ps5 = false;
-    PsnHost psn_host(duid, name, ps5);
-    if(!psn_nickname_hosts.contains(name))
-        psn_nickname_hosts.insert(name, psn_host);
-    if(!psn_hosts.contains(duid) && (settings->GetPS4RegisteredHostsRegistered() > 0))
-        psn_hosts.insert(duid, psn_host);
-
-    emit hostsChanged();
-    qCInfo(chiakiGui) << "Updated PSN hosts";
-    if(device_info_ps5)
+    const QByteArray ps4_duid_bytes(32, 'A');
+    const QString ps4_duid = QString(ps4_duid_bytes.toHex());
+    const QString ps4_name = QString("Main PS4 Console");
+    PsnHost ps4_host(ps4_duid, ps4_name, false);
+    if (!result.nickname_hosts.contains(ps4_name))
+        result.nickname_hosts.insert(ps4_name, ps4_host);
+    if (!result.hosts.contains(ps4_duid) && ps4_registered > 0)
+        result.hosts.insert(ps4_duid, ps4_host);
+    if (device_info_ps5)
         chiaki_holepunch_free_device_list(&device_info_ps5);
+    result.ok = ok;
+    return result;
 }
 
-void QmlBackend::refreshPsnToken()
+void QmlBackend::applyPsnHostsResult(const PsnHostsResult &result)
+{
+    // A sign-out while the fetch ran: drop the result.
+    if (result.ok && !settings->GetPsnAuthToken().isEmpty())
+    {
+        psn_hosts = result.hosts;
+        psn_nickname_hosts = result.nickname_hosts;
+        psn_devices_raw = result.devices;
+        psn_devices_updated_at = QDateTime::currentDateTime();
+        qCInfo(chiakiGui) << "Updated PSN hosts:" << psn_devices_raw.size() << "PS5 device(s) on the account,"
+                          << psn_hosts.size() << "playable";
+    }
+    else if (!result.ok)
+    {
+        qCWarning(chiakiGui) << "Could not update PSN hosts, keeping the previous list";
+    }
+    psn_devices_loading = false;
+    emit psnDevicesChanged();
+    emit hostsChanged();
+}
+
+QVariantList QmlBackend::psnDevices() const
+{
+    QVariantList out;
+    const auto discovered = discovery_manager.GetHosts();
+    for (const auto &v : psn_devices_raw) {
+        QVariantMap d = v.toMap();
+        const QString name = d.value("name").toString();
+        const QString duid = d.value("duid").toString();
+        const bool registered = settings->GetNicknameRegisteredHostRegistered(name);
+        QString host_id;
+        bool on_lan = false;
+        for (const auto &host : discovered) {
+            if (host.host_name == name) {
+                on_lan = true;
+                host_id = hostIdForMac(host.GetHostMAC());
+                break;
+            }
+        }
+        if (!on_lan && registered && psn_hosts.contains(duid))
+            host_id = hostIdForMac(settings->GetNicknameRegisteredHost(name).GetServerMAC());
+        d["registered"] = registered;
+        d["onLan"] = on_lan;
+        d["hostId"] = host_id;
+        out.append(d);
+    }
+    return out;
+}
+
+void QmlBackend::refreshPsnDevices()
+{
+    if (!psnSignedIn()) {
+        emit notice(QStringLiteral("warning"), tr("Not signed in"),
+                    tr("Sign in to PlayStation Network to see the consoles on your account."), QStringLiteral("signIn"));
+        return;
+    }
+    refreshPsnToken(false);
+}
+
+void QmlBackend::refreshPsnToken(bool fromUi)
 {
     QString expiry_s = settings->GetPsnAuthTokenExpiry();
     QString refresh = settings->GetPsnRefreshToken();
-    if(expiry_s.isEmpty() || refresh.isEmpty())
+    if (expiry_s.isEmpty() || refresh.isEmpty())
+    {
+        if (fromUi)
+            emit notice(QStringLiteral("warning"), tr("Not signed in"),
+                        tr("Sign in to PlayStation Network first."), QStringLiteral("signIn"));
         return;
+    }
+    if (fromUi)
+    {
+        refreshAuth(true);
+        return;
+    }
     QDateTime expiry = QDateTime::fromString(expiry_s, settings->GetTimeFormat());
     // give 1 minute buffer
     QDateTime now = QDateTime::currentDateTime().addSecs(60);
     if (now >= expiry)
-        refreshAuth();
+        refreshAuth(false);
     else
         updatePsnHosts();
+}
+
+bool QmlBackend::psnSignedIn() const
+{
+    return !settings->GetPsnAuthToken().isEmpty() && !settings->GetPsnRefreshToken().isEmpty()
+        && !settings->GetPsnAuthTokenExpiry().isEmpty() && !settings->GetPsnAccountId().isEmpty();
+}
+
+QString QmlBackend::psnOnlineId() const
+{
+    return settings->GetPsnOnlineId();
+}
+
+bool QmlBackend::embeddedPsnLoginAvailable() const
+{
+    return PsnWebView2Available();
+}
+
+QVariantMap QmlBackend::caps() const
+{
+    if (!caps_map.isEmpty())
+        return caps_map;
+    QVariantMap m;
+#if defined(Q_OS_WIN)
+    const bool windows = true;
+    m[QStringLiteral("os")] = QStringLiteral("windows");
+    m[QStringLiteral("osName")] = QStringLiteral("Windows");
+#elif defined(Q_OS_MACOS)
+    const bool windows = false;
+    m[QStringLiteral("os")] = QStringLiteral("osx");
+    m[QStringLiteral("osName")] = QStringLiteral("macOS");
+#elif defined(Q_OS_LINUX)
+    const bool windows = false;
+    m[QStringLiteral("os")] = QStringLiteral("linux");
+    m[QStringLiteral("osName")] = QStringLiteral("Linux");
+#else
+    const bool windows = false;
+    m[QStringLiteral("os")] = QStringLiteral("other");
+    m[QStringLiteral("osName")] = tr("this system");
+#endif
+    const bool wayland = QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+    const bool gamescope = qEnvironmentVariable("XDG_CURRENT_DESKTOP").compare(QLatin1String("gamescope"), Qt::CaseInsensitive) == 0
+        || qEnvironmentVariableIsSet("SteamDeck");
+    m[QStringLiteral("wayland")] = wayland;
+    m[QStringLiteral("gamescope")] = gamescope;
+    // Implemented on Windows only; elsewhere the code is a stub (displayrefresh.cpp).
+    m[QStringLiteral("displayRefreshMatch")] = windows;
+    m[QStringLiteral("framePacer")] = true;
+    // The Bluetooth transport is only detected from Windows HID paths so far (Controller::IsBluetoothDualSense).
+    m[QStringLiteral("btHaptics")] = windows;
+    m[QStringLiteral("mouseAim")] = KbmBindings::MouseAimSupported();
+    m[QStringLiteral("kbmPlay")] = KbmBindings::PhysicalKeysSupported();
+#ifdef Q_OS_WIN
+    m[QStringLiteral("intelVpp")] = IntelVpp::IntelAdapterPresent();
+#else
+    m[QStringLiteral("intelVpp")] = false;
+#endif
+    m[QStringLiteral("frameInterpolation")] = windows;
+    m[QStringLiteral("d3d11Bridge")] = windows;
+    m[QStringLiteral("embeddedPsnLogin")] = embeddedPsnLoginAvailable();
+#ifdef Q_OS_MACOS
+    m[QStringLiteral("modifierLabel")] = QStringLiteral("Cmd");
+#else
+    m[QStringLiteral("modifierLabel")] = QStringLiteral("Ctrl");
+#endif
+    QString device_noun;
+    if (gamescope)
+        device_noun = tr("this Steam Deck");
+#if defined(Q_OS_MACOS)
+    else
+        device_noun = tr("this Mac");
+#elif defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+    else
+        device_noun = tr("this PC");
+#else
+    else
+        device_noun = tr("this device");
+#endif
+    m[QStringLiteral("deviceNoun")] = device_noun;
+    m[QStringLiteral("appName")] = AppDisplayName();
+    m[QStringLiteral("version")] = QStringLiteral(CHIAKI_VERSION);
+    m[QStringLiteral("sourceUrl")] = QString::fromUtf8(CHIAKI_FORK_SOURCE_URL);
+    m[QStringLiteral("upstreamBase")] = QStringLiteral("chiaki-ng 43728af");
+    caps_map = m;
+    return caps_map;
+}
+
+int QmlBackend::kbmNormaliseScanCode(int nativeScanCode) const
+{
+    if (nativeScanCode <= 0)
+        return nativeScanCode < 0 ? -1 : 0;
+    return KbmBindings::NormaliseScanCode(static_cast<quint32>(nativeScanCode));
+}
+
+#ifdef Q_OS_WIN
+bool QmlBackend::intelRenderGpu() const
+{
+    // The GPU that renders (and decodes with Vulkan) when the Vulkan device is known; DXGI adapter 0
+    // otherwise (OpenGL renderer). On hybrid laptops the two can differ.
+    const bool dxgi_intel = IntelVpp::IntelAdapterPresent();
+    const quint32 vk_vendor = window ? window->vulkanVendorId() : 0;
+    if (!vk_vendor)
+        return dxgi_intel;
+    const bool vk_intel = vk_vendor == 0x8086;
+    static bool mismatch_logged = false;
+    if (vk_intel != dxgi_intel && !mismatch_logged) {
+        mismatch_logged = true;
+        qCInfo(chiakiGui).nospace() << "Vulkan device vendor 0x" << QString::number(vk_vendor, 16)
+            << " differs from DXGI adapter 0 (Intel: " << dxgi_intel << "); Intel decode choices follow the Vulkan device";
+    }
+    return vk_intel;
+}
+#endif
+
+void QmlBackend::setSignInStage(const QString &stage, const QString &message)
+{
+    if (stage == psn_signin_stage && message == psn_signin_message)
+        return;
+    psn_signin_stage = stage;
+    psn_signin_message = message;
+    if (!stage.isEmpty())
+        qCInfo(chiakiGui).noquote() << "PSN sign-in:" << stage << (message.isEmpty() ? QString() : "- " + message);
+    emit psnSignInStateChanged(stage, message);
+}
+
+void QmlBackend::startPsnSignIn()
+{
+    psn_signin_exchanging = false;
+    psn_signin_last_code.clear();
+    // ONE login URL: the browser opens the same address that goes to the clipboard.
+    const QUrl url = psnLoginUrl();
+    psn_signin_url = QString::fromUtf8(url.toEncoded());
+    setSignInStage(QStringLiteral("waitingForBrowser"),
+                   tr("Sign in in your browser. When the page says the sign-in is done, copy its address - %1 picks it up by itself.").arg(AppDisplayName()));
+    psn_signin_timer->start();
+    QGuiApplication::clipboard()->setText(psn_signin_url);
+    if (!QDesktopServices::openUrl(url))
+        qCWarning(chiakiGui) << "Could not open the default browser for the PSN sign-in";
+}
+
+void QmlBackend::checkClipboardForPsnRedirect()
+{
+    if (psn_signin_stage != QLatin1String("waitingForBrowser") || psn_signin_exchanging)
+        return;
+    QClipboard *clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return;
+    const QString text = clipboard->text().trimmed();
+    if (!text.startsWith(QString::fromStdString(PSNAuth::REDIRECT_PAGE)))
+        return;
+    const QString code = QUrlQuery(QUrl(text)).queryItemValue("code");
+    if (code.isEmpty() || code == psn_signin_last_code)
+        return;
+    qCInfo(chiakiGui) << "PSN sign-in: redirect address found on the clipboard";
+    startPsnCodeExchange(code);
+}
+
+bool QmlBackend::submitPsnRedirect(const QString &text_in)
+{
+    const QString text = text_in.trimmed();
+    QString code;
+    if (text.startsWith(QLatin1String("http"), Qt::CaseInsensitive) || text.contains(QLatin1Char('/'))) {
+        if (!text.startsWith(QString::fromStdString(PSNAuth::REDIRECT_PAGE))) {
+            setSignInStage(QStringLiteral("failed"),
+                           tr("That is not the address of the PlayStation sign-in page. Copy the address that starts with https://remoteplay.dl.playstation.net/remoteplay/redirect"));
+            return false;
+        }
+        code = QUrlQuery(QUrl(text)).queryItemValue("code");
+        if (code.isEmpty()) {
+            setSignInStage(QStringLiteral("failed"),
+                           tr("The address has no sign-in code. Wait until the page has finished loading, then copy it again."));
+            return false;
+        }
+    } else {
+        static const QRegularExpression code_re(QStringLiteral("^[A-Za-z0-9._~-]{4,}$"));
+        if (!code_re.match(text).hasMatch()) {
+            setSignInStage(QStringLiteral("failed"), tr("Paste the full address of the sign-in page."));
+            return false;
+        }
+        code = text;
+    }
+    if (psn_signin_exchanging && code == psn_signin_last_code)
+        return true; // already being exchanged (the clipboard watch was faster)
+    startPsnCodeExchange(code);
+    return true;
+}
+
+void QmlBackend::startPsnCodeExchange(const QString &code)
+{
+    psn_signin_exchanging = true;
+    psn_signin_last_code = code;
+    psn_signin_timer->stop();
+    setSignInStage(QStringLiteral("exchanging"), tr("Signing in to PlayStation Network..."));
+    PSNAccountID *psnId = new PSNAccountID(settings, this);
+    connect(psnId, &PSNAccountID::TokenReceived, this, [this]() {
+        if (psn_signin_exchanging)
+            setSignInStage(QStringLiteral("fetchingAccount"), tr("Reading your account..."));
+    });
+    connect(psnId, &PSNAccountID::AccountIDResponse, this, [this](const QString &) {
+        psn_signin_exchanging = false;
+        psn_signin_url.clear();
+        settings_qml->setRemotePlayAsk(false);
+        emit settings_qml->psnAuthTokenChanged();
+        emit settings_qml->psnRefreshTokenChanged();
+        emit settings_qml->psnAuthTokenExpiryChanged();
+        emit settings_qml->psnAccountIdChanged();
+        emit psnTokenChanged();
+        const QString online_id = settings->GetPsnOnlineId();
+        setSignInStage(QStringLiteral("done"), online_id.isEmpty()
+                       ? tr("Signed in to PlayStation Network.")
+                       : tr("Signed in as %1.").arg(online_id));
+        updatePsnHosts();
+    });
+    // AccountIDError(url, error): the url is never shown (the account info URL carries the access token)
+    connect(psnId, &PSNAccountID::AccountIDError, this, [this](const QString &, const QString &error) {
+        psn_signin_exchanging = false;
+        qCWarning(chiakiGui) << "PSN sign-in failed:" << error;
+        setSignInStage(QStringLiteral("failed"), error.isEmpty() ? tr("The sign-in did not work - try again.") : error);
+        emit psnTokenChanged();
+    });
+    connect(psnId, &PSNAccountID::Finished, psnId, &QObject::deleteLater);
+    psnId->GetPsnAccountId(code);
+}
+
+void QmlBackend::cancelPsnSignIn()
+{
+    psn_signin_timer->stop();
+    psn_signin_url.clear();
+    if (psn_signin_exchanging)
+        return; // the running exchange finishes on its own (done / failed)
+    setSignInStage(QString());
+}
+
+void QmlBackend::psnSignOut()
+{
+    qCInfo(chiakiGui) << "Signing out of PlayStation Network";
+    psn_signin_timer->stop();
+    psn_signin_url.clear();
+    psn_signin_exchanging = false;
+    settings->SetPsnAuthToken(QString());
+    settings->SetPsnRefreshToken(QString());
+    settings->SetPsnAuthTokenExpiry(QString());
+    settings->SetPsnAccountId(QString());
+    settings->SetPsnOnlineId(QString());
+    psn_hosts.clear();
+    psn_nickname_hosts.clear();
+    psn_devices_raw.clear();
+    psn_devices_updated_at = QDateTime();
+    psn_hosts_refresh_again = false;
+    emit settings_qml->psnAuthTokenChanged();
+    emit settings_qml->psnRefreshTokenChanged();
+    emit settings_qml->psnAuthTokenExpiryChanged();
+    emit settings_qml->psnAccountIdChanged();
+    setSignInStage(QString());
+    emit psnTokenChanged();
+    emit psnDevicesChanged();
+    emit hostsChanged();
+}
+
+void QmlBackend::openEmbeddedPsnLogin()
+{
+    // No WebView2 in this build (embeddedPsnLoginAvailable is false): use the browser flow.
+    startPsnSignIn();
+}
+
+void QmlBackend::handlePsnCredsExpired()
+{
+    const bool had_tokens = !settings->GetPsnRefreshToken().isEmpty() || !settings->GetPsnAuthToken().isEmpty();
+    qCWarning(chiakiGui) << "PlayStation sign-in expired (refresh token rejected), clearing the tokens";
+    // The account id stays: PIN registration still works and signing in again restores the rest.
+    settings->SetPsnAuthToken(QString());
+    settings->SetPsnRefreshToken(QString());
+    settings->SetPsnAuthTokenExpiry(QString());
+    emit settings_qml->psnAuthTokenChanged();
+    emit settings_qml->psnRefreshTokenChanged();
+    emit settings_qml->psnAuthTokenExpiryChanged();
+    emit psnTokenChanged();
+    emit psnCredsExpired();
+    if (had_tokens)
+        emit notice(QStringLiteral("warning"), tr("PlayStation sign-in expired"),
+                    tr("Sign in again to play over the internet."), QStringLiteral("signIn"));
+}
+
+void QmlBackend::setupPsnTimers()
+{
+    auto_connect_mac = settings->GetAutoConnectHost().GetServerMAC();
+    auto_connect_nickname = settings->GetAutoConnectHost().GetServerNickname();
+    if (psn_auto_connect_timer) {
+        psn_auto_connect_timer->stop();
+        psn_auto_connect_timer->deleteLater();
+    }
+    if (psn_reconnect_timer) {
+        psn_reconnect_timer->stop();
+        psn_reconnect_timer->deleteLater();
+    }
+    psn_auto_connect_timer = new QTimer(this);
+    psn_auto_connect_timer->setSingleShot(true);
+    psn_reconnect_tries = 0;
+    psn_reconnect_timer = new QTimer(this);
+    if (autoConnect() && !auto_connect_nickname.isEmpty())
+    {
+        connect(psn_auto_connect_timer, &QTimer::timeout, this, [this]
+        {
+            if (session || !autoConnect())
+                return;
+            for (const auto &server : buildDisplayServers(nullptr))
+            {
+                if (server.psn_only && server.psn_host.GetName() == auto_connect_nickname)
+                {
+                    qCInfo(chiakiGui) << "Auto-connecting to" << auto_connect_nickname << "over PSN";
+                    connectToServer(server, QString());
+                    return;
+                }
+            }
+            qCWarning(chiakiGui) << "Couldn't find PSN host with the requested nickname: " << auto_connect_nickname;
+        });
+        psn_auto_connect_timer->start(PSN_INTERNET_WAIT_SECONDS * 1000);
+    }
+    // Resume after sleep over PSN: refresh the token (waits for the internet) and connect again.
+    connect(psn_reconnect_timer, &QTimer::timeout, this, [this]{
+        QString refresh = this->settings->GetPsnRefreshToken();
+        if (refresh.isEmpty())
+        {
+            qCWarning(chiakiGui) << "No refresh token found, can't refresh PSN token to use PSN remote connection";
+            psn_reconnect_tries = 0;
+            resume_session = false;
+            psn_reconnect_timer->stop();
+            failConnect(tr("Sign in to PlayStation Network to play %1 over the internet.").arg(current_host_name),
+                        false, QStringLiteral("signIn"));
+            setConnectState(PsnConnectState::ConnectFailed);
+            return;
+        }
+        const quint64 generation = connect_generation;
+        auto error_text = std::make_shared<QString>();
+        auto unauthorized = std::make_shared<bool>(false);
+        auto ok = std::make_shared<bool>(false);
+        PSNToken *psnToken = new PSNToken(this->settings, this);
+        connect(psnToken, &PSNToken::PSNTokenError, this, [error_text](const QString &error) { *error_text = error; });
+        connect(psnToken, &PSNToken::UnauthorizedError, this, [unauthorized]() { *unauthorized = true; });
+        connect(psnToken, &PSNToken::PSNTokenSuccess, this, [ok]() { *ok = true; });
+        connect(psnToken, &PSNToken::Finished, this, [this, psnToken, error_text, unauthorized, ok, generation]() {
+            psnToken->deleteLater();
+            if (generation != connect_generation)
+                return; // cancelled meanwhile
+            if (*ok) {
+                if (!psn_reconnect_timer->isActive() && !resume_session)
+                    return; // an earlier tick already reconnected
+                qCInfo(chiakiGui) << "PSN Remote Connection Tokens Refreshed. Internet is back up";
+                emit settings_qml->psnAuthTokenChanged();
+                emit settings_qml->psnRefreshTokenChanged();
+                emit settings_qml->psnAuthTokenExpiryChanged();
+                emit psnTokenChanged();
+                resume_session = false;
+                psn_reconnect_tries = 0;
+                psn_reconnect_timer->stop();
+                // The stored connect info predates the refresh: give it the new token.
+                StreamSessionConnectInfo info = session_info;
+                info.psn_token = settings->GetPsnAuthToken();
+                info.psn_account_id = settings->GetPsnAccountId();
+                createSession(info);
+                return;
+            }
+            if (*unauthorized) {
+                psn_reconnect_tries = 0;
+                resume_session = false;
+                psn_reconnect_timer->stop();
+                handlePsnCredsExpired();
+                failConnect(tr("Your PlayStation sign-in has expired. Sign in again to play over the internet."),
+                            false, QStringLiteral("signIn"));
+                setConnectState(PsnConnectState::ConnectFailed);
+                return;
+            }
+            qCWarning(chiakiGui) << "Internet is currently down...waiting 5 seconds" << *error_text;
+            psn_reconnect_tries++;
+            if (psn_reconnect_tries < MAX_PSN_RECONNECT_TRIES) {
+                setProgress(QStringLiteral("psnRefreshingToken"),
+                            {{"attempt", psn_reconnect_tries + 1}, {"maxAttempts", MAX_PSN_RECONNECT_TRIES}});
+                return;
+            }
+            resume_session = false;
+            psn_reconnect_tries = 0;
+            psn_reconnect_timer->stop();
+            failConnect(tr("No internet connection after waking up - could not reconnect to %1.").arg(current_host_name), true);
+            setConnectState(PsnConnectState::ConnectFailed);
+        });
+        psnToken->RefreshPsnToken(std::move(refresh));
+    });
+    applyDiscoveryState();
+}
+
+void QmlBackend::setProgress(const QString &phase, const QVariantMap &changes)
+{
+    QVariantMap m = connect_progress;
+    m["phase"] = phase;
+    m["hostId"] = current_host_id;
+    m["hostName"] = current_host_name;
+    m["ps5"] = current_host_ps5;
+    if (phase != QLatin1String("failed")) {
+        m["error"] = QString();
+        m["canRetry"] = false;
+    }
+    if (phase != QLatin1String("waitingForConsole"))
+        m["secondsLeft"] = 0;
+    if (m.value("attempt").toInt() < 1)
+        m["attempt"] = 1;
+    if (m.value("maxAttempts").toInt() < 1)
+        m["maxAttempts"] = 1;
+    m["playAfter"] = !play_after_id.isEmpty() || auto_regist_play_after || regist_play_after;
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it)
+        m[it.key()] = it.value();
+    if (m == connect_progress)
+        return;
+    const bool phase_changed = connect_progress.value("phase").toString() != phase;
+    connect_progress = m;
+    if (phase_changed)
+        qCInfo(chiakiGui).noquote() << "Connect progress:" << phase
+                                    << (current_host_name.isEmpty() ? QString() : "(" + current_host_name + ")");
+    emit connectProgressChanged();
+    if (phase_changed && settings)
+        applyDiscoveryState(); // a LAN connect keeps discovery on (E5)
+}
+
+void QmlBackend::resetProgress()
+{
+    QVariantMap m;
+    m["phase"] = QStringLiteral("idle");
+    m["hostId"] = QString();
+    m["hostName"] = QString();
+    m["ps5"] = true;
+    m["secondsLeft"] = 0;
+    m["attempt"] = 0;
+    m["maxAttempts"] = 0;
+    m["error"] = QString();
+    m["canRetry"] = false;
+    m["playAfter"] = false;
+    if (m == connect_progress)
+        return;
+    connect_progress = m;
+    emit connectProgressChanged();
+    if (settings)
+        applyDiscoveryState();
+}
+
+void QmlBackend::failConnect(const QString &error, bool can_retry, const QString &notice_action)
+{
+    countdown_timer->stop();
+    if (window)
+        window->setWindowAdjustable(true);
+    qCWarning(chiakiGui).noquote() << "Connect failed:" << error;
+    setProgress(QStringLiteral("failed"), {{"error", error}, {"canRetry", can_retry}});
+    if (!notice_action.isEmpty())
+        emit notice(QStringLiteral("error"),
+                    tr("Could not connect to %1").arg(current_host_name.isEmpty() ? tr("the console") : current_host_name),
+                    error, notice_action);
+    if (auto_regist_pending) {
+        auto_regist_pending = false;
+        auto_regist_play_after = false;
+        emit registrationFinished(false, QStringLiteral("psnFailed"), error, QString());
+    }
+}
+
+void QmlBackend::setReconnecting(bool on)
+{
+    if (reconnecting_session == on)
+        return;
+    reconnecting_session = on;
+    emit reconnectingChanged();
+}
+
+void QmlBackend::reconnectFailed(const QString &error)
+{
+    const bool was_reconnecting = reconnecting_session;
+    reconnect_pending = false;
+    setReconnecting(false);
+    if (error.isEmpty())
+        resetProgress();
+    else
+        failConnect(error, true);
+    // The stream view stayed open for the reconnect: now it may go home.
+    if (was_reconnecting && !session)
+        emit sessionChanged(nullptr);
+}
+
+void QmlBackend::reconnectSession()
+{
+    if (!session || !session_started || !session->IsConnected()) {
+        qCInfo(chiakiGui) << "Reconnect requested without a connected stream, ignoring";
+        return;
+    }
+    if (reconnecting_session || reconnect_pending)
+        return;
+    // Same console, CURRENT settings (the connect info constructor reads them), same window state.
+    const bool fullscreen = window && window->visibility() == QWindow::FullScreen;
+    StreamSessionConnectInfo info(
+            settings,
+            session_info.target,
+            session_info.host,
+            session_info.nickname,
+            session_info.regist_key,
+            session_info.morning,
+            session_info.initial_login_pin,
+            session_info.duid,
+            false,
+            fullscreen,
+            session_info.zoom,
+            session_info.stretch);
+    reconnect_info = info;
+    psn_auto_retries_left = 1;
+    setReconnecting(true);
+    reconnect_pending = true;
+    setProgress(QStringLiteral("starting"), {{"attempt", 1}, {"maxAttempts", 1}});
+    qCInfo(chiakiGui) << "Reconnecting to" << current_host_name << "to apply new settings";
+    session->Stop();
+}
+
+void QmlBackend::cancelConnect()
+{
+    qCInfo(chiakiGui) << "Connect cancelled";
+    connect_generation++;
+    play_after_id.clear();
+    play_after_timer->stop();
+    auto_regist_play_after = false;
+    if (psn_reconnect_timer)
+        psn_reconnect_timer->stop();
+    psn_reconnect_tries = 0;
+    resume_session = false;
+    reconnect_pending = false;
+    if (auto_regist_pending) {
+        auto_regist_pending = false;
+        finishRegistration(false, QStringLiteral("canceled"), tr("Linking was cancelled."), QString());
+    }
+    stopAutoConnect(); // wake wait (tears its session down) and the auto-connect timer
+    if (session && !session_started && !session_info.duid.isEmpty()) {
+        // PSN connect still running: checkPsnConnection(CANCELED) tears it down (and ends a reconnect)
+        connect_canceled = true;
+        psnCancel(false);
+    } else if (session && !session->IsConnected()) {
+        setReconnecting(false); // its SessionQuit then goes home
+        session->Stop();
+    } else if (!session && reconnecting_session) {
+        reconnectFailed(QString());
+    }
+    resetProgress();
+    applyDiscoveryState();
+    if (window)
+        window->setWindowAdjustable(true);
+}
+
+void QmlBackend::retryLastConnect()
+{
+    if (last_connect_id.isEmpty()) {
+        qCInfo(chiakiGui) << "Nothing to retry";
+        return;
+    }
+    if (session && session_started && session->IsConnected()) {
+        emit notice(QStringLiteral("warning"), tr("A stream is already running"),
+                    tr("Disconnect the current stream first."), QString());
+        return;
+    }
+    // A failed wake wait keeps its (never started) session until it is stopped.
+    if (session && wakeup_start)
+        stopAutoConnect();
+    const QString id = last_connect_id;
+    qCInfo(chiakiGui).noquote() << "Retrying connect to" << id;
+    if (id.startsWith(QLatin1String("link:"))) {
+        const QString duid = id.mid(5);
+        const bool play_after = connect_progress.value("playAfter").toBool();
+        QTimer::singleShot(0, this, [this, duid, play_after]() { autoRegisterDuid(duid, play_after); });
+        return;
+    }
+    QTimer::singleShot(0, this, [this, id]() { connectToHostId(id); });
+}
+
+void QmlBackend::snapshotSessionStartSettings()
+{
+    QVariantMap m;
+    const bool ps5 = chiaki_target_is_ps5(session_info.target);
+    // Home / Away as resolved for this session's video profile (Settings::ResolveLocation)
+    const bool remote = session_info.location_remote;
+    const QString suffix = QString(remote ? "Remote" : "Local") + (ps5 ? "PS5" : "PS4");
+    m["remote"] = remote;
+    m["ps5"] = ps5;
+    m["location"] = remote ? QStringLiteral("away") : QStringLiteral("home");
+    m["locationReason"] = session_info.location_reason;
+    const QString resolution_key = QStringLiteral("resolution") + suffix;
+    const QString fps_key = QStringLiteral("fps") + suffix;
+    const QString bitrate_key = QStringLiteral("bitrate") + suffix;
+    const QString codec_key = ps5 ? QStringLiteral("codec") + suffix : QString();
+    m["resolutionKey"] = resolution_key;
+    m["fpsKey"] = fps_key;
+    m["bitrateKey"] = bitrate_key;
+    m["codecKey"] = codec_key;
+    m["resolution"] = settings_qml->property(resolution_key.toLatin1().constData());
+    m["fps"] = settings_qml->property(fps_key.toLatin1().constData());
+    m["bitrate"] = settings_qml->property(bitrate_key.toLatin1().constData());
+    m["codec"] = codec_key.isEmpty() ? QVariant() : settings_qml->property(codec_key.toLatin1().constData());
+    for (const char *where : {"Local", "Remote"}) {
+        for (const char *console : {"PS4", "PS5"}) {
+            for (const char *what : {"resolution", "fps", "bitrate"}) {
+                const QByteArray name = QByteArray(what) + where + console;
+                m[QString::fromLatin1(name)] = settings_qml->property(name.constData());
+            }
+        }
+        const QByteArray codec_name = QByteArray("codec") + where + "PS5";
+        m[QString::fromLatin1(codec_name)] = settings_qml->property(codec_name.constData());
+    }
+    for (const char *name : {"audioOutDevice", "audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
+                             "intelSharpen", "smoothFrames", "framePacing", "pacerHoldUs", "videoPreset",
+                             "vulkanDecodeMode", "d3d11VkBridge", "autoBitrateLocal", "autoBitrateRemote",
+                             "iDROnFECFailureEnabled", "packetLossReportedMax", "btHaptics", "ps5KeyboardTyping",
+                             "startMicUnmuted"})
+        m[QString::fromLatin1(name)] = settings_qml->property(name);
+    m["hwDecoder"] = settings_qml->property("decoder");
+    session_start_settings = m;
+}
+
+void QmlBackend::setLastVideoPipeline(const QString &text)
+{
+    if (text == last_video_pipeline)
+        return;
+    last_video_pipeline = text;
+    qCInfo(chiakiGui).noquote() << "Video pipeline:" << text;
+    emit lastVideoPipelineChanged();
+}
+
+bool QmlBackend::isLiveSetting(const QString &name) const
+{
+    static const QSet<QString> live = {
+        QStringLiteral("audioVolume"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
+        QStringLiteral("vSync"), QStringLiteral("balancedUpscaler"), QStringLiteral("balancedChromaLanczos"),
+        QStringLiteral("balancedDeband"), QStringLiteral("upscaleSharpness"),
+        QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"), QStringLiteral("showStreamStats"),
+        QStringLiteral("showStreamHints"), QStringLiteral("keyboardEnabled"), QStringLiteral("mouseTouchEnabled"),
+        QStringLiteral("rumbleHapticsIntensity"), QStringLiteral("hapticOverride"),
+        QStringLiteral("btHapticsGain"), QStringLiteral("hapticGate"), QStringLiteral("rumbleEvents"),
+    };
+    if (live.contains(name))
+        return true;
+    for (const char *prefix : {"placebo", "kbm", "mouse", "streamMenu"})
+        if (name.startsWith(QLatin1String(prefix)))
+            return true;
+    // Intel VPP, Smooth frames, pacing, audio, resolution / fps / bitrate / codec, decoder: next session (A4)
+    return false;
+}
+
+void QmlBackend::noteInputSource(bool controller)
+{
+    if (last_input_from_controller == controller)
+        return;
+    last_input_from_controller = controller;
+    emit lastInputFromControllerChanged();
 }
 
 void PsnConnectionWorker::ConnectPsnConnection(StreamSession *session, const QString &duid, const bool &ps5)

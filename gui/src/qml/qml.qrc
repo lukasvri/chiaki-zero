@@ -8,8 +8,6 @@
     <file>ConfirmDialog.qml</file>
     <file>RemindDialog.qml</file>
     <file>DialogView.qml</file>
-    <file>ManualHostDialog.qml</file>
-    <file>RegistDialog.qml</file>
     <file>SteamShortcutDialog.qml</file>
     <file>SettingsDialog.qml</file>
     <file>DisplaySettingsDialog.qml</file>
@@ -17,7 +15,6 @@
     <file>PlaceboColorMappingDialog.qml</file>
     <file>ProfileDialog.qml</file>
     <file>ConsolePinDialog.qml</file>
-    <file>PSNLoginDialog.qml</file>
     <file>PSNTokenDialog.qml</file>
     <file>ControllerMappingDialog.qml</file>
     <file>AutoConnectView.qml</file>
@@ -28,5 +25,62 @@
     <file>controls/RadioButton.qml</file>
     <file>controls/Slider.qml</file>
     <file>controls/TextField.qml</file>
+    <file>StreamOverlayHost.qml</file>
+    <file>OnboardingView.qml</file>
+    <file>AddConsoleWizard.qml</file>
+    <file>ui/qmldir</file>
+    <file>ui/Theme.qml</file>
+    <file>ui/DitheredBackground.qml</file>
+    <file>ui/bg_dither.png</file>
+    <file>ui/bg_dither_055.png</file>
+    <file>ui/bg_dither_060.png</file>
+    <file>ui/StreamProfiles.js</file>
+    <file>ui/AppButton.qml</file>
+    <file>ui/GlyphHint.qml</file>
+    <file>ui/HintBar.qml</file>
+    <file>ui/NotificationHost.qml</file>
+    <file>ui/ConsoleCard.qml</file>
+    <file>ui/ConnectOverlay.qml</file>
+    <file>ui/SettingRow.qml</file>
+    <file>ui/SettingCard.qml</file>
+    <file>ui/SettingsPage.qml</file>
+    <file>ui/ApplyBadge.qml</file>
+    <file>ui/SegmentedControl.qml</file>
+    <file>ui/KeyCaptureDialog.qml</file>
+    <file>ui/DualSenseDiagram.qml</file>
+    <file>ui/RecommendedBadge.qml</file>
+    <file>ui/LocationBadge.qml</file>
+    <file>ui/ExpertSection.qml</file>
+    <file>ui/AbrText.js</file>
+    <file>ui/SettingText.js</file>
+    <file>ui/FocusNav.js</file>
+    <file>ui/Icon.qml</file>
+    <file>ui/FocusRing.qml</file>
+    <file>ui/AppSwitch.qml</file>
+    <file>ui/ValueSlider.qml</file>
+    <file>ui/Spinner.qml</file>
+    <file>ui/IconButton.qml</file>
+    <file>ui/AppDialog.qml</file>
+    <file>ui/AppMenu.qml</file>
+    <file>ui/AppMenuItem.qml</file>
+    <file>ui/AppMenuSeparator.qml</file>
+    <file>ui/Chip.qml</file>
+    <file>ui/Elevation.qml</file>
+    <file>settings/StreamPage.qml</file>
+    <file>settings/PicturePage.qml</file>
+    <file>settings/SoundPage.qml</file>
+    <file>settings/ControllerPage.qml</file>
+    <file>settings/KeyboardMousePage.qml</file>
+    <file>settings/ConsolesPage.qml</file>
+    <file>settings/AccountPage.qml</file>
+    <file>settings/AdvancedPage.qml</file>
+    <file>settings/AboutPage.qml</file>
+    <file>settings/SettingsSearchIndex.js</file>
+    <file>stream/StreamPanel.qml</file>
+    <file>stream/StatsOverlay.qml</file>
+    <file>stream/StreamToast.qml</file>
+    <file>stream/TopHoverBar.qml</file>
+    <file>stream/Sparkline.qml</file>
+    <file>stream/Ps5TextInput.qml</file>
   </qresource>
 </RCC>

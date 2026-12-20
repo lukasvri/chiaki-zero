@@ -261,6 +261,13 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
 */
 CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_upnp_discover(ChiakiHolepunchSession session);
 
+/**
+ * Waits for the background UPnP discovery started by chiaki_holepunch_upnp_discover (bounded by its
+ * timeout) and joins its thread if it finished. Call it on the connecting thread before giving up on
+ * a connect, so the session's fini (often on the GUI thread) has nothing left to wait for.
+ */
+CHIAKI_EXPORT void chiaki_holepunch_upnp_finish(ChiakiHolepunchSession session);
+
 /** Creates an OFFER session message to send via PSN.
  *
  * @param session The Session instance.

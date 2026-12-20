@@ -24,9 +24,45 @@
     <file>steam_landscape.png</file>
     <file>steam_logo.png</file>
     <file>steam_portrait.png</file>
+    <file>mic.svg</file>
+    <file>mic-off.svg</file>
+    <file>mouse.svg</file>
+    <file>keyboard.svg</file>
+    <file>stats.svg</file>
+    <file>fullscreen.svg</file>
+    <file>power-rest.svg</file>
+    <file>disconnect.svg</file>
+    <file>search.svg</file>
+    <file>account.svg</file>
+    <file>stream.svg</file>
+    <file>picture.svg</file>
+    <file>sound.svg</file>
+    <file>controller.svg</file>
+    <file>consoles.svg</file>
+    <file>network.svg</file>
+    <file>advanced.svg</file>
+    <file>about.svg</file>
+    <file>warning.svg</file>
+    <file>error.svg</file>
+    <file>success.svg</file>
+    <file>info.svg</file>
+    <file>dualsense-outline.svg</file>
+    <file>chevron-right.svg</file>
+    <file>chevron-down.svg</file>
+    <file>chevron-left.svg</file>
+    <file>close.svg</file>
+    <file>check.svg</file>
+    <file>reset.svg</file>
+    <file>more-horiz.svg</file>
+    <file>play.svg</file>
+    <file>plus.svg</file>
+    <file>refresh.svg</file>
   </qresource>
   <qresource prefix="/shaders">
     <file alias="FSR.glsl">shaders/FSR.glsl</file>
+    <file alias="RCAS.glsl">shaders/RCAS.glsl</file>
+    <file alias="Clarity1440.glsl">shaders/Clarity1440.glsl</file>
+    <file alias="CfL.glsl">shaders/CfL.glsl</file>
     <file alias="FSRCNNX_x2_8-0-4-1.glsl">shaders/FSRCNNX_x2_8-0-4-1.glsl</file>
     <file alias="FSRCNNX_x2_16-0-4-1.glsl">shaders/FSRCNNX_x2_16-0-4-1.glsl</file>
   </qresource>

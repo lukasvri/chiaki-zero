@@ -1,5 +1,7 @@
 #include "qmlsettings.h"
 #include "sessionlog.h"
+#include "intelvpp.h"
+#include "kbmbindings.h"
 
 #include <QSet>
 #include <QKeySequence>
@@ -11,6 +13,8 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QProcess>
+#include <QFile>
+#include <QRegularExpression>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -65,6 +69,10 @@ QmlSettings::QmlSettings(Settings *settings, QObject *parent)
 
     connect(settings, &Settings::RegisteredHostsUpdated, this, &QmlSettings::registeredHostsChanged);
     connect(settings, &Settings::ProfilesUpdated, this, &QmlSettings::profilesChanged);
+    // D2: migrate an old key map (and fix the preset) before the Keyboard & mouse page is shown,
+    // not only at the first stream. Idempotent. No signals needed here: nothing is bound yet.
+    KbmBindings::MigrateLegacy(settings);
+    reloadExperimentOverrides();
 }
 
 bool QmlSettings::remotePlayAsk() const
@@ -109,6 +117,7 @@ void QmlSettings::setShowStreamStats(bool enabled)
 {
     settings->SetShowStreamStats(enabled);
     emit showStreamStatsChanged();
+    emit statsLevelChanged();
 }
 
 bool QmlSettings::streamerMode() const
@@ -586,6 +595,172 @@ void QmlSettings::setUseZeroCopy(bool enabled)
 {
     settings->SetUseZeroCopy(enabled);
     emit useZeroCopyChanged();
+}
+
+int QmlSettings::intelVsrMode() const
+{
+    return settings->GetIntelVsrMode();
+}
+
+void QmlSettings::setIntelVsrMode(int mode)
+{
+    settings->SetIntelVsrMode(qBound(0, mode, 2));
+    emit intelVsrModeChanged();
+}
+
+int QmlSettings::intelDenoise() const
+{
+    return settings->GetIntelDenoise();
+}
+
+void QmlSettings::setIntelDenoise(int percent)
+{
+    settings->SetIntelDenoise(qBound(0, percent, 100));
+    emit intelDenoiseChanged();
+}
+
+bool QmlSettings::smoothFrames() const
+{
+    return settings->GetSmoothFrames();
+}
+
+void QmlSettings::setSmoothFrames(bool enabled)
+{
+    settings->SetSmoothFrames(enabled);
+    emit smoothFramesChanged();
+}
+
+int QmlSettings::locationMode() const
+{
+    return settings->GetLocationMode();
+}
+
+void QmlSettings::setLocationMode(int mode)
+{
+    settings->SetLocationMode(qBound(0, mode, 2));
+    emit locationModeChanged();
+}
+
+QString QmlSettings::lastLocation() const
+{
+    return settings->GetLastLocation();
+}
+
+QString QmlSettings::lastLocationTime() const
+{
+    const QDateTime t = settings->GetLastLocationTime();
+    return t.isValid() ? t.toString(Qt::ISODate) : QString();
+}
+
+bool QmlSettings::autoBitrateLocal() const
+{
+    return settings->GetAutoBitrateLocal();
+}
+
+void QmlSettings::setAutoBitrateLocal(bool enabled)
+{
+    settings->SetAutoBitrateLocal(enabled);
+    emit autoBitrateLocalChanged();
+    emit abrChanged();
+}
+
+bool QmlSettings::autoBitrateRemote() const
+{
+    return settings->GetAutoBitrateRemote();
+}
+
+void QmlSettings::setAutoBitrateRemote(bool enabled)
+{
+    settings->SetAutoBitrateRemote(enabled);
+    emit autoBitrateRemoteChanged();
+    emit abrChanged();
+}
+
+QString QmlSettings::streamProfileLocalPS5() const
+{
+    return settings->GetStreamProfileLocalPS5();
+}
+
+void QmlSettings::setStreamProfileLocalPS5(const QString &name)
+{
+    settings->SetStreamProfileLocalPS5(name);
+    emit streamProfileLocalPS5Changed();
+}
+
+QString QmlSettings::streamProfileRemotePS5() const
+{
+    return settings->GetStreamProfileRemotePS5();
+}
+
+void QmlSettings::setStreamProfileRemotePS5(const QString &name)
+{
+    settings->SetStreamProfileRemotePS5(name);
+    emit streamProfileRemotePS5Changed();
+}
+
+bool QmlSettings::homeAwayNoticeShown() const
+{
+    return settings->GetHomeAwayNoticeShown();
+}
+
+void QmlSettings::setHomeAwayNoticeShown(bool shown)
+{
+    settings->SetHomeAwayNoticeShown(shown);
+    emit homeAwayNoticeShownChanged();
+}
+
+QVariantMap QmlSettings::abrStateMap(bool remote) const
+{
+    const AbrState st = settings->GetAbrState(remote);
+    if (!st.kbps)
+        return {};
+    QVariantMap m;
+    m["kbps"] = st.kbps;
+    m["cap"] = st.cap;
+    m["codec"] = st.codec;
+    m["fps"] = st.fps;
+    m["time"] = st.time.isValid() ? st.time.toString(Qt::ISODate) : QString();
+    m["reason"] = st.reason;
+    return m;
+}
+
+QVariantMap QmlSettings::abrLastLocal() const
+{
+    return settings->GetAbrLast(false);
+}
+
+QVariantMap QmlSettings::abrLastRemote() const
+{
+    return settings->GetAbrLast(true);
+}
+
+void QmlSettings::forgetAdaptiveBitrate(const QString &loc)
+{
+    if (loc != QLatin1String("home") && loc != QLatin1String("away"))
+        return;
+    settings->ClearAbrState(loc == QLatin1String("away"));
+    emit abrChanged();
+}
+
+int QmlSettings::intelSharpen() const
+{
+    return settings->GetIntelSharpen();
+}
+
+void QmlSettings::setIntelSharpen(int percent)
+{
+    settings->SetIntelSharpen(qBound(0, percent, 100));
+    emit intelSharpenChanged();
+}
+
+bool QmlSettings::intelGpu() const
+{
+#ifdef Q_OS_WIN
+    static const bool intel = IntelVpp::IntelAdapterPresent();
+    return intel;
+#else
+    return false;
+#endif
 }
 
 bool QmlSettings::vulkanDeferredSwap() const
@@ -1737,7 +1912,6 @@ QStringList QmlSettings::profiles() const
 {
     QStringList out = settings->GetProfiles();
     out.prepend("default");
-    out.append("create new profile");
     return out;
 }
 
@@ -1872,6 +2046,10 @@ QString QmlSettings::changeControllerKey(int button, int key)
 void QmlSettings::setSettings(Settings *new_settings)
 {
     settings = new_settings;
+    if (KbmBindings::MigrateLegacy(settings)) {
+        emit kbmPresetChanged();
+        emit kbmBindingsJsonChanged();
+    }
     connect(settings, &Settings::RegisteredHostsUpdated, this, &QmlSettings::registeredHostsChanged);
     connect(settings, &Settings::ProfilesUpdated, this, &QmlSettings::profilesChanged);
     refreshAllKeys();
@@ -1964,6 +2142,15 @@ void QmlSettings::refreshAllKeys()
     emit packetLossReportedMaxChanged();
     emit currentProfileChanged();
     emit profilesChanged();
+    emit locationModeChanged();
+    emit lastLocationChanged();
+    emit autoBitrateLocalChanged();
+    emit autoBitrateRemoteChanged();
+    emit streamProfileLocalPS5Changed();
+    emit streamProfileRemotePS5Changed();
+    emit homeAwayNoticeShownChanged();
+    emit abrChanged();
+    emitUiOverhaulKeys();
     refreshAllPlaceboKeys();
 }
 
@@ -2098,4 +2285,548 @@ void QmlSettings::importPlaceboSettings()
         return;
     settings->ImportPlaceboSettings(std::move(fileName));;
     refreshAllPlaceboKeys();
+}
+
+// ---- UI overhaul settings ----------------------------------------------------------------
+
+int QmlSettings::uiMode() const
+{
+    return settings->GetUiMode();
+}
+
+void QmlSettings::setUiMode(int value)
+{
+    settings->SetUiMode(value);
+    emit uiModeChanged();
+}
+
+bool QmlSettings::onboardingDone() const
+{
+    return settings->GetOnboardingDone();
+}
+
+void QmlSettings::setOnboardingDone(bool value)
+{
+    settings->SetOnboardingDone(value);
+    emit onboardingDoneChanged();
+}
+
+bool QmlSettings::showStreamHints() const
+{
+    return settings->GetShowStreamHints();
+}
+
+void QmlSettings::setShowStreamHints(bool value)
+{
+    settings->SetShowStreamHints(value);
+    emit showStreamHintsChanged();
+}
+
+int QmlSettings::statsLevel() const
+{
+    return settings->GetStatsLevel();
+}
+
+void QmlSettings::setStatsLevel(int value)
+{
+    settings->SetStatsLevel(value);
+    emit statsLevelChanged();
+    emit showStreamStatsChanged();
+}
+
+bool QmlSettings::matchRefresh() const
+{
+    return settings->GetMatchRefresh();
+}
+
+void QmlSettings::setMatchRefresh(bool value)
+{
+    settings->SetMatchRefresh(value);
+    emit matchRefreshChanged();
+}
+
+
+bool QmlSettings::framePacing() const
+{
+    return settings->GetFramePacing();
+}
+
+void QmlSettings::setFramePacing(bool value)
+{
+    settings->SetFramePacing(value);
+    emit framePacingChanged();
+}
+
+int QmlSettings::pacerHoldUs() const
+{
+    return settings->GetPacerHoldUs();
+}
+
+void QmlSettings::setPacerHoldUs(int value)
+{
+    settings->SetPacerHoldUs(value);
+    emit pacerHoldUsChanged();
+}
+
+bool QmlSettings::audioLowLatency() const
+{
+    return settings->GetAudioLowLatency();
+}
+
+void QmlSettings::setAudioLowLatency(bool value)
+{
+    settings->SetAudioLowLatency(value);
+    emit audioLowLatencyChanged();
+}
+
+bool QmlSettings::btHaptics() const
+{
+    return settings->GetBtHaptics();
+}
+
+void QmlSettings::setBtHaptics(bool value)
+{
+    settings->SetBtHaptics(value);
+    emit btHapticsChanged();
+}
+
+double QmlSettings::btHapticsGain() const
+{
+    return settings->GetBtHapticsGain();
+}
+
+void QmlSettings::setBtHapticsGain(double value)
+{
+    settings->SetBtHapticsGain(value);
+    emit btHapticsGainChanged();
+}
+
+int QmlSettings::hapticGate() const
+{
+    return settings->GetHapticGate();
+}
+
+void QmlSettings::setHapticGate(int value)
+{
+    settings->SetHapticGate(value);
+    emit hapticGateChanged();
+}
+
+bool QmlSettings::touchpadClicksOnly() const
+{
+    return settings->GetTouchpadClicksOnly();
+}
+
+void QmlSettings::setTouchpadClicksOnly(bool on)
+{
+    settings->SetTouchpadClicksOnly(on);
+    emit touchpadClicksOnlyChanged();
+}
+
+bool QmlSettings::rumbleEvents() const
+{
+    return settings->GetRumbleEvents();
+}
+
+void QmlSettings::setRumbleEvents(bool value)
+{
+    settings->SetRumbleEvents(value);
+    emit rumbleEventsChanged();
+}
+
+int QmlSettings::vulkanDecodeMode() const
+{
+    return settings->GetVulkanDecodeMode();
+}
+
+void QmlSettings::setVulkanDecodeMode(int value)
+{
+    settings->SetVulkanDecodeMode(value);
+    emit vulkanDecodeModeChanged();
+}
+
+bool QmlSettings::intelVkDecodeFailed() const
+{
+    return settings->GetIntelVkDecodeFailed();
+}
+
+void QmlSettings::setIntelVkDecodeFailed(bool value)
+{
+    settings->SetIntelVkDecodeFailed(value);
+    emit intelVkDecodeFailedChanged();
+}
+
+bool QmlSettings::d3d11VkBridge() const
+{
+    return settings->GetD3D11VkBridge();
+}
+
+void QmlSettings::setD3D11VkBridge(bool value)
+{
+    settings->SetD3D11VkBridge(value);
+    emit d3d11VkBridgeChanged();
+}
+
+QString QmlSettings::balancedUpscaler() const
+{
+    return settings->GetBalancedUpscaler();
+}
+
+void QmlSettings::setBalancedUpscaler(const QString &value)
+{
+    settings->SetBalancedUpscaler(value);
+    emit balancedUpscalerChanged();
+    emit placeboChanged();
+}
+
+bool QmlSettings::balancedChromaLanczos() const
+{
+    return settings->GetBalancedChromaLanczos();
+}
+
+void QmlSettings::setBalancedChromaLanczos(bool value)
+{
+    settings->SetBalancedChromaLanczos(value);
+    emit balancedChromaLanczosChanged();
+    emit placeboChanged();
+}
+
+bool QmlSettings::balancedDeband() const
+{
+    return settings->GetBalancedDeband();
+}
+
+void QmlSettings::setBalancedDeband(bool value)
+{
+    settings->SetBalancedDeband(value);
+    emit balancedDebandChanged();
+    emit placeboChanged();
+}
+
+int QmlSettings::upscaleSharpness() const
+{
+    return settings->GetUpscaleSharpness();
+}
+
+void QmlSettings::setUpscaleSharpness(int pct)
+{
+    // No placeboChanged: only the Balanced RCAS hook changes (rebuilt on the render thread, debounced).
+    const int before = settings->GetUpscaleSharpness();
+    settings->SetUpscaleSharpness(pct);
+    if (settings->GetUpscaleSharpness() == before)
+        return;
+    emit upscaleSharpnessChanged();
+}
+
+int QmlSettings::upscaleSharpnessDefault() const
+{
+    return Settings::UpscaleSharpnessDefault();
+}
+
+QString QmlSettings::kbmBindingsJson() const
+{
+    return settings->GetKbmBindingsJson();
+}
+
+void QmlSettings::setKbmBindingsJson(const QString &value)
+{
+    settings->SetKbmBindingsJson(value);
+    emit kbmBindingsJsonChanged();
+}
+
+QString QmlSettings::kbmPreset() const
+{
+    return settings->GetKbmPreset();
+}
+
+void QmlSettings::setKbmPreset(const QString &value)
+{
+    settings->SetKbmPreset(value);
+    emit kbmPresetChanged();
+}
+
+bool QmlSettings::mouseAimEnabled() const
+{
+    return settings->GetMouseAimEnabled();
+}
+
+void QmlSettings::setMouseAimEnabled(bool value)
+{
+    settings->SetMouseAimEnabled(value);
+    emit mouseAimEnabledChanged();
+}
+
+double QmlSettings::mouseSensitivity() const
+{
+    return settings->GetMouseSensitivity();
+}
+
+void QmlSettings::setMouseSensitivity(double value)
+{
+    settings->SetMouseSensitivity(value);
+    emit mouseSensitivityChanged();
+}
+
+double QmlSettings::mouseYRatio() const
+{
+    return settings->GetMouseYRatio();
+}
+
+void QmlSettings::setMouseYRatio(double value)
+{
+    settings->SetMouseYRatio(value);
+    emit mouseYRatioChanged();
+}
+
+bool QmlSettings::mouseInvertY() const
+{
+    return settings->GetMouseInvertY();
+}
+
+void QmlSettings::setMouseInvertY(bool value)
+{
+    settings->SetMouseInvertY(value);
+    emit mouseInvertYChanged();
+}
+
+double QmlSettings::mouseCurve() const
+{
+    return settings->GetMouseCurve();
+}
+
+void QmlSettings::setMouseCurve(double value)
+{
+    settings->SetMouseCurve(value);
+    emit mouseCurveChanged();
+}
+
+double QmlSettings::mouseAntiDeadzone() const
+{
+    return settings->GetMouseAntiDeadzone();
+}
+
+void QmlSettings::setMouseAntiDeadzone(double value)
+{
+    settings->SetMouseAntiDeadzone(value);
+    emit mouseAntiDeadzoneChanged();
+}
+
+double QmlSettings::mouseBoost() const
+{
+    return settings->GetMouseBoost();
+}
+
+void QmlSettings::setMouseBoost(double value)
+{
+    settings->SetMouseBoost(value);
+    emit mouseBoostChanged();
+}
+
+double QmlSettings::mouseSmoothing() const
+{
+    return settings->GetMouseSmoothing();
+}
+
+void QmlSettings::setMouseSmoothing(double value)
+{
+    settings->SetMouseSmoothing(value);
+    emit mouseSmoothingChanged();
+}
+
+QString QmlSettings::kbmVehicleBindingsJson() const
+{
+    return settings->GetKbmVehicleBindingsJson();
+}
+
+void QmlSettings::setKbmVehicleBindingsJson(const QString &value)
+{
+    settings->SetKbmVehicleBindingsJson(value);
+    emit kbmVehicleBindingsJsonChanged();
+}
+
+QString QmlSettings::kbmVehicleToggleInput() const
+{
+    return settings->GetKbmVehicleToggleInput();
+}
+
+void QmlSettings::setKbmVehicleToggleInput(const QString &value)
+{
+    settings->SetKbmVehicleToggleInput(value);
+    emit kbmVehicleToggleInputChanged();
+}
+
+bool QmlSettings::kbmVehicleAutoSwitch() const
+{
+    return settings->GetKbmVehicleAutoSwitch();
+}
+
+void QmlSettings::setKbmVehicleAutoSwitch(bool value)
+{
+    settings->SetKbmVehicleAutoSwitch(value);
+    emit kbmVehicleAutoSwitchChanged();
+}
+
+bool QmlSettings::mouseAutoCapture() const
+{
+    return settings->GetMouseAutoCapture();
+}
+
+void QmlSettings::setMouseAutoCapture(bool value)
+{
+    settings->SetMouseAutoCapture(value);
+    emit mouseAutoCaptureChanged();
+}
+
+double QmlSettings::kbmWalkScale() const
+{
+    return settings->GetKbmWalkScale();
+}
+
+void QmlSettings::setKbmWalkScale(double value)
+{
+    settings->SetKbmWalkScale(value);
+    emit kbmWalkScaleChanged();
+}
+
+bool QmlSettings::ps5KeyboardTyping() const
+{
+    return settings->GetPs5KeyboardTyping();
+}
+
+void QmlSettings::setPs5KeyboardTyping(bool value)
+{
+    settings->SetPs5KeyboardTyping(value);
+    emit ps5KeyboardTypingChanged();
+}
+
+bool QmlSettings::showPs4Settings() const
+{
+    return settings->GetShowPs4Settings();
+}
+
+void QmlSettings::setShowPs4Settings(bool value)
+{
+    settings->SetShowPs4Settings(value);
+    emit showPs4SettingsChanged();
+}
+
+QString QmlSettings::language() const
+{
+    return settings->GetLanguage();
+}
+
+void QmlSettings::setLanguage(const QString &value)
+{
+    settings->SetLanguage(value);
+    emit languageChanged();
+}
+
+void QmlSettings::emitUiOverhaulKeys()
+{
+    emit uiModeChanged();
+    emit onboardingDoneChanged();
+    emit showStreamHintsChanged();
+    emit statsLevelChanged();
+    emit matchRefreshChanged();
+    emit framePacingChanged();
+    emit pacerHoldUsChanged();
+    emit audioLowLatencyChanged();
+    emit btHapticsChanged();
+    emit btHapticsGainChanged();
+    emit hapticGateChanged();
+    emit rumbleEventsChanged();
+    emit touchpadClicksOnlyChanged();
+    emit vulkanDecodeModeChanged();
+    emit intelVkDecodeFailedChanged();
+    emit d3d11VkBridgeChanged();
+    emit balancedUpscalerChanged();
+    emit balancedChromaLanczosChanged();
+    emit balancedDebandChanged();
+    emit upscaleSharpnessChanged();
+    emit kbmBindingsJsonChanged();
+    emit kbmPresetChanged();
+    emit mouseAimEnabledChanged();
+    emit mouseSensitivityChanged();
+    emit mouseYRatioChanged();
+    emit mouseInvertYChanged();
+    emit mouseCurveChanged();
+    emit mouseAntiDeadzoneChanged();
+    emit mouseBoostChanged();
+    emit mouseSmoothingChanged();
+    emit kbmVehicleBindingsJsonChanged();
+    emit kbmVehicleToggleInputChanged();
+    emit kbmVehicleAutoSwitchChanged();
+    emit mouseAutoCaptureChanged();
+    emit kbmWalkScaleChanged();
+    emit ps5KeyboardTypingChanged();
+    emit showPs4SettingsChanged();
+    emit languageChanged();
+}
+
+static QString experimentFilePath()
+{
+    // One resolver for the GUI and the library (main() passes it to chiaki_exp_set_file).
+    return ExperimentFilePath();
+}
+
+void QmlSettings::reloadExperimentOverrides()
+{
+    // Same format and rules as lib/src/launchspec.c exp_load_file(): NAME=VALUE per line, '#' at the
+    // start of a line comments it out, the name is cut at the first blank, the value at the first
+    // blank or line end. Parsed here into a private cache: the library's table is not thread-safe and
+    // never forgets removed lines.
+    QHash<QString, QString> values;
+    const QString path = experimentFilePath();
+    QFile f(path);
+    if (!path.isEmpty() && f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        while (!f.atEnd()) {
+            const QString line = QString::fromUtf8(f.readLine());
+            if (line.startsWith(QLatin1Char('#')))
+                continue;
+            const int eq = line.indexOf(QLatin1Char('='));
+            if (eq < 0)
+                continue;
+            QString name = line.left(eq);
+            while (!name.isEmpty() && (name.front() == QLatin1Char(' ') || name.front() == QLatin1Char('\t')))
+                name.remove(0, 1);
+            const int name_end = name.indexOf(QRegularExpression(QStringLiteral("[ \\t]")));
+            if (name_end >= 0)
+                name.truncate(name_end);
+            QString value = line.mid(eq + 1);
+            const int value_end = value.indexOf(QRegularExpression(QStringLiteral("[\\r\\n \\t]")));
+            if (value_end >= 0)
+                value.truncate(value_end);
+            if (!name.isEmpty() && !value.isEmpty())
+                values.insert(name, value);
+        }
+    }
+    if (values != experiment_overrides || experiment_overrides_revision == 0) {
+        experiment_overrides = values;
+        experiment_overrides_revision++;
+        emit experimentOverridesChanged();
+    }
+}
+
+QString QmlSettings::experimentOverride(const QString &expKey) const
+{
+    // chiaki_exp_get() falls back to the environment, so an environment variable also overrides.
+    const auto it = experiment_overrides.constFind(expKey);
+    if (it != experiment_overrides.constEnd())
+        return it.value();
+    return qEnvironmentVariable(expKey.toUtf8().constData());
+}
+
+QString QmlSettings::kbmInputName(const QString &inputId) const
+{
+    return KbmBindings::DisplayName(inputId);
+}
+
+QString QmlSettings::kbmDefaultBindings(const QString &preset) const
+{
+    return KbmBindings::DefaultJson(preset);
+}
+
+QString QmlSettings::kbmDefaultVehicleBindings(const QString &preset) const
+{
+    return KbmBindings::DefaultVehicleJson(preset);
 }

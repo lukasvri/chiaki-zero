@@ -39,3 +39,13 @@ chiaki.conf
 .cache/
 *.vscode
 site/
+
+# Dependency sources and deploy output created by scripts/build-sdl2-compat.sh,
+# scripts/build-hidapi.sh and scripts/deploy-windows-msys2.sh
+/SDL3-*
+/hidapi/
+/chiaki-ng-Win/
+/*.tar.gz
+
+# Local agent / editor state
+.claude/

@@ -5,6 +5,10 @@
 #include <QCoreApplication>
 #include <QByteArray>
 #include <QTimer>
+#include <QLoggingCategory>
+#include <chiaki/time.h>
+#include <algorithm>
+#include <vector>
 
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 #include <SDL.h>
@@ -128,8 +132,22 @@ static QSet<QPair<uint16_t, uint16_t>> chiaki_steam_virtual_controller_ids({
 
 static ControllerManager *instance = nullptr;
 
+// While streaming a 2 ms precise timer: a button press waits 1 ms on average before it is seen
+// (4 ms coarse: 2 ms). In the menus upstream's 4 ms (SetStreamActive switches).
 #define UPDATE_INTERVAL_MS 4
+#define UPDATE_INTERVAL_STREAM_MS 2
+// Set when a stream starts: RecordInputPoll drops what it collected before.
+static bool input_poll_stats_reset = false;
 #define MOVE_CHECK_MS 1000
+
+#ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+// Newest controller event type this SDL knows (sensor/touchpad events need SDL 2.0.14).
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+#define CHIAKI_LAST_CONTROLLER_EVENT SDL_CONTROLLERSENSORUPDATE
+#else
+#define CHIAKI_LAST_CONTROLLER_EVENT SDL_CONTROLLERDEVICEREMAPPED
+#endif
+#endif
 
 ControllerManager *ControllerManager::GetInstance()
 {
@@ -153,9 +171,9 @@ ControllerManager::ControllerManager(QObject *parent)
 	if(SDL_Init(SDL_INIT_GAMECONTROLLER) < 0)
 		return;
 
-	auto timer = new QTimer(this);
-	connect(timer, &QTimer::timeout, this, &ControllerManager::HandleEvents);
-	timer->start(UPDATE_INTERVAL_MS);
+	poll_timer = new QTimer(this);
+	connect(poll_timer, &QTimer::timeout, this, &ControllerManager::HandleEvents);
+	poll_timer->start(UPDATE_INTERVAL_MS);
 	auto move_timer = new QTimer(this);
 	connect(move_timer, &QTimer::timeout, this, &ControllerManager::CheckMoved);
 	move_timer->start(MOVE_CHECK_MS);
@@ -189,6 +207,20 @@ void ControllerManager::CheckMoved()
 void ControllerManager::SetIsAppActive(bool active)
 {
 	this->is_app_active = active;
+}
+
+void ControllerManager::SetStreamActive(bool active)
+{
+	if(active == stream_active)
+		return;
+	stream_active = active;
+	if(active)
+		input_poll_stats_reset = true;
+	if(!poll_timer)
+		return;
+	poll_timer->stop();
+	poll_timer->setTimerType(active ? Qt::PreciseTimer : Qt::CoarseTimer);
+	poll_timer->start(active ? UPDATE_INTERVAL_STREAM_MS : UPDATE_INTERVAL_MS);
 }
 
 void ControllerManager::SetButtonsByPos()
@@ -240,12 +272,67 @@ void ControllerManager::creatingControllerMapping(bool creating_controller_mappi
 	this->creating_controller_mapping = creating_controller_mapping;
 }
 
+Q_DECLARE_LOGGING_CATEGORY(chiakiGui)
+
+// [input] stats every 5 s while streaming: how regularly the controller is polled (GUI thread timer) and
+// how old controller events are when they are handled (SDL timestamps have 1 ms resolution).
+static void RecordInputPoll(int events, int64_t max_event_age_ms)
+{
+	static int64_t window_us = 0, last_us = 0;
+	static std::vector<int64_t> intervals;
+	static int total_events = 0;
+	static int64_t age_max = 0;
+	if(input_poll_stats_reset)
+	{
+		// a new session: nothing from the previous one (or the menus) counts
+		input_poll_stats_reset = false;
+		window_us = last_us = 0;
+		intervals.clear();
+		total_events = 0;
+		age_max = 0;
+	}
+	const int64_t now = (int64_t)chiaki_time_now_monotonic_us();
+	if(last_us)
+		intervals.push_back(now - last_us);
+	last_us = now;
+	total_events += events;
+	age_max = std::max(age_max, max_event_age_ms);
+	if(!window_us)
+		window_us = now;
+	if(now - window_us < 5000000)
+		return;
+	std::sort(intervals.begin(), intervals.end());
+	if(!intervals.empty())
+		qCInfo(chiakiGui).noquote() << QStringLiteral("[input] poll_interval_ms p50=%1 p95=%2 max=%3 polls=%4 controller_events=%5 event_age_max_ms=%6")
+			.arg(intervals[intervals.size() / 2] / 1000.0, 0, 'f', 1)
+			.arg(intervals[intervals.size() * 95 / 100] / 1000.0, 0, 'f', 1)
+			.arg(intervals.back() / 1000.0, 0, 'f', 1)
+			.arg(intervals.size()).arg(total_events).arg(age_max);
+	intervals.clear();
+	total_events = 0;
+	age_max = 0;
+	window_us = now;
+}
+
 void ControllerManager::HandleEvents()
 {
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	SDL_Event event;
+	int input_events = 0;
+	int64_t input_age_max = 0;
+	struct PollStats {
+		int *events; int64_t *age; bool record;
+		~PollStats() { if(record) RecordInputPoll(*events, *age); }
+	} poll_stats{&input_events, &input_age_max, stream_active};
 	while(SDL_PollEvent(&event))
 	{
+		if(event.type >= SDL_CONTROLLERAXISMOTION && event.type <= CHIAKI_LAST_CONTROLLER_EVENT)
+		{
+			input_events++;
+			const int64_t age = (int64_t)SDL_GetTicks() - (int64_t)event.common.timestamp;
+			if(age > input_age_max)
+				input_age_max = age;
+		}
 		switch(event.type)
 		{
 			case SDL_JOYDEVICEADDED:
@@ -916,6 +1003,48 @@ void Controller::SetHapticRumble(uint16_t left, uint16_t right)
 		SetDualSenseRumble(left >> 8, right >> 8);
 	else
 		SDL_GameControllerRumble(controller, left, right, 5000);
+#endif
+}
+
+QString Controller::GetHidPath()
+{
+#ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+	if(!controller)
+		return QString();
+	const char *p = SDL_GameControllerPath(controller);
+	return p ? QString::fromUtf8(p) : QString();
+#else
+	// SDL_GameControllerPath needs SDL 2.24; without a path Bluetooth haptics stay off.
+	return QString();
+#endif
+#else
+	return QString();
+#endif
+}
+
+bool Controller::IsBluetoothDualSense()
+{
+	if(!IsDualSense() && !IsDualSenseEdge())
+		return false;
+	const QString p = GetHidPath().toLower();
+	return p.contains("{00001124-0000-1000-8000-00805f9b34fb}") || p.contains("vid&0002054c");
+}
+
+void Controller::SetDualSenseAudioHaptics(bool mic_muted)
+{
+#ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	if((!is_dualsense && !is_dualsense_edge) || !controller)
+		return;
+	DS5EffectsState_t state;
+	SDL_zero(state);
+	// No rumble bits in ucEnableBits1: leaving them off keeps the actuators in audio-haptics mode
+	state.ucEnableBits2 = 0x01 /* mic light */ | 0x02 /* power save / mute */ | 0x20 /* haptics low-pass */ | 0x40 /* motor power */;
+	state.ucMicLightMode = mic_muted ? 0x01 : 0x00;
+	state.ucAudioMuteBits = mic_muted ? 0x08 : 0x00;
+	state.rgucUnknown1[4] = manager->GetDualSenseIntensity();
+	state.rgucUnknown2[0] = 0x01; // haptics low-pass filter on
+	SDL_GameControllerSendEffect(controller, &state, sizeof(state));
 #endif
 }
 

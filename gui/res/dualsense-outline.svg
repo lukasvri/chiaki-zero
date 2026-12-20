@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200">
+  <!-- DualSense outline for the key binding diagram. Element ids name the inputs. -->
+  <g fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path id="body" d="M96 30 C120 24 200 24 224 30 L252 32 C280 34 296 54 304 92 C314 142 318 176 296 188 C278 196 262 182 248 162 C238 148 226 140 210 140 L110 140 C94 140 82 148 72 162 C58 182 42 196 24 188 C2 176 6 142 16 92 C24 54 40 34 68 32 Z"/>
+    <rect id="l1" x="58" y="12" width="58" height="12" rx="6"/>
+    <rect id="r1" x="204" y="12" width="58" height="12" rx="6"/>
+    <rect id="touchpad" x="118" y="36" width="84" height="52" rx="8"/>
+    <rect id="create" x="102" y="42" width="8" height="14" rx="3"/>
+    <rect id="options" x="210" y="42" width="8" height="14" rx="3"/>
+    <circle id="l3" cx="114" cy="112" r="16"/>
+    <circle id="r3" cx="206" cy="112" r="16"/>
+    <circle id="ps" cx="160" cy="112" r="6"/>
+    <rect id="mic" x="152" y="126" width="16" height="5" rx="2.5"/>
+    <path id="dpad" d="M62 62 h12 v10 h10 v12 h-10 v10 h-12 v-10 h-10 v-12 h10 z"/>
+    <circle id="triangle" cx="256" cy="62" r="7"/>
+    <circle id="circle" cx="272" cy="78" r="7"/>
+    <circle id="cross" cx="256" cy="94" r="7"/>
+    <circle id="square" cx="240" cy="78" r="7"/>
+  </g>
+</svg>

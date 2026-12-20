@@ -1077,6 +1077,13 @@ static void ctrl_message_received_login(ChiakiCtrl *ctrl, uint8_t *payload, size
 		case CTRL_LOGIN_STATE_SUCCESS:
 			CHIAKI_LOGI(ctrl->session->log, "Ctrl received Login message: success");
 			ctrl->login_pin_requested = false;
+			{
+				ChiakiErrorCode err = chiaki_mutex_lock(&ctrl->session->state_mutex);
+				assert(err == CHIAKI_ERR_SUCCESS);
+				ctrl->session->ctrl_login_succeeded = true;
+				chiaki_mutex_unlock(&ctrl->session->state_mutex);
+				chiaki_cond_signal(&ctrl->session->state_cond);
+			}
 			break;
 		case CTRL_LOGIN_STATE_PIN_INCORRECT:
 			CHIAKI_LOGI(ctrl->session->log, "Ctrl received Login message: PIN incorrect");
@@ -1494,6 +1501,14 @@ static ChiakiErrorCode ctrl_connect(ChiakiCtrl *ctrl)
 	{
 		uint8_t server_type = response.rp_server_type[0]; // 0 = PS4, 1 = PS4 Pro, 2 = PS5
 		CHIAKI_LOGI(session->log, "Ctrl got Server Type: %u", (unsigned int)server_type);
+		{
+			// Diagnostics: only byte 0 is known; log all 16 decrypted bytes so the rest can be compared between consoles/sessions.
+			// Verbose only: unknown console-derived bytes should not end up in default logs that users paste publicly.
+			char hex[sizeof(response.rp_server_type) * 2 + 1];
+			for(size_t i = 0; i < sizeof(response.rp_server_type); i++)
+				snprintf(hex + i * 2, 3, "%02x", (unsigned int)response.rp_server_type[i]);
+			CHIAKI_LOGV(session->log, "[netquality] RP-Server-Type bytes: %s", hex);
+		}
 		if(server_type == 0
 				&& session->connect_info.video_profile_auto_downgrade
 				&& session->connect_info.video_profile.height == 1080)

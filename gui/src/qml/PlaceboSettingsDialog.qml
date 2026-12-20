@@ -8,12 +8,13 @@ import QtQuick.Dialogs
 import org.streetpea.chiaking
 
 import "controls" as C
+import "ui"
 
 DialogView {
     id: dialog
     property string options_url: ""
-    title: qsTr("Placebo Renderer Settings")
-    header: qsTr("* Defaults in () to right of value or marked with (Default)")
+    title: qsTr("Custom renderer settings")
+    header: qsTr("Defaults in () or marked (Default)")
     buttonVisible: false
     Keys.onPressed: (event) => {
         if (event.modifiers)
@@ -33,11 +34,13 @@ DialogView {
     Item {
         TabBar {
             id: bar
+            Material.background: "transparent"
+            Material.accent: Theme.accent
             anchors {
                 top: parent.top
                 left: parent.left
                 right: parent.right
-                topMargin: 5
+                topMargin: Theme.space1
             }
 
             TabButton {
@@ -97,11 +100,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 2
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         text: qsTr("Libplacebo Renderer Options Details")
@@ -122,12 +125,12 @@ DialogView {
                         visible: options_url
                     }
 
-                    TextField {
+                    C.TextField {
                         id: openurl
                         echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
                         text: options_url
                         visible: false
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                     }
 
                     C.Button {
@@ -179,11 +182,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -191,16 +194,27 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
-                        model: [qsTr("Custom"), qsTr("Nearest"), qsTr("Bilinear"), qsTr("Oversample"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Lanczos"), qsTr("EwaLanczos"), qsTr("EwaLanczosSharp"), qsTr("EwaLanczosSharpest"), qsTr("FSR"), qsTr("FSRCNNX x2 8-0-4-1"), qsTr("FSRCNNX x2 16-0-4-1")]
+                        model: [qsTr("Custom"), qsTr("Nearest"), qsTr("Bilinear"), qsTr("Oversample"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Lanczos"), qsTr("EwaLanczos"), qsTr("EwaLanczosSharp"), qsTr("EwaLanczosSharpest"), qsTr("FSR (legacy)"), qsTr("FSRCNNX x2 8-0-4-1 (legacy)"), qsTr("FSRCNNX x2 16-0-4-1 (legacy)")]
+                        // Order is the stored index (PlaceboUpscaler enum): never reorder, only relabel.
                         currentIndex: Chiaki.settings.placeboUpscaler
                         onActivated: index => Chiaki.settings.placeboUpscaler = index
                     }
 
                     Label {
                         Layout.alignment: Qt.AlignRight
-                        text: qsTr("(EwaLanczos)")
+                        text: qsTr("(EwaLanczosSharp)")
+                        color: Theme.textMuted
+                    }
+
+                    Label {
+                        Layout.columnSpan: 3
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.maximumWidth: Math.round(900 * Theme.s)
+                        wrapMode: Text.WordWrap
+                        color: Theme.accent
+                        text: qsTr("These settings are used only with the Custom picture profile. In our measurements the Balanced profile (spline16 + sharpening) gave a clearer picture than FSR / FSRCNNX, which are kept for comparison.")
                     }
 
                     Label {
@@ -209,7 +223,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
                         model: [qsTr("Chosen Upscaler"), qsTr("Nearest"), qsTr("Bilinear"), qsTr("Oversample"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Lanczos"), qsTr("EwaLanczos"), qsTr("EwaLanczosSharp"), qsTr("EwaLanczosSharpest")]
                         currentIndex: Chiaki.settings.placeboPlaneUpscaler
@@ -219,6 +233,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Chosen Upscaler)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -227,7 +242,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
                         model: [qsTr("Custom"), qsTr("Box"), qsTr("Hermite"), qsTr("Bilinear"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Mitchell"), qsTr("Lanczos")]
                         currentIndex: Chiaki.settings.placeboDownscaler
@@ -237,6 +252,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Hermite)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -245,7 +261,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
                         model: [qsTr("Chosen Downscaler"), qsTr("Box"), qsTr("Hermite"), qsTr("Bilinear"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Mitchell"), qsTr("Lanczos")]
                         currentIndex: Chiaki.settings.placeboPlaneDownscaler
@@ -255,6 +271,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Chosen Downscaler)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -263,7 +280,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -274,7 +291,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -283,6 +300,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.00)")
+                        color: Theme.textMuted
                     }
                 }
             }
@@ -293,11 +311,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -312,6 +330,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(no)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -321,7 +340,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Default")]
                         currentIndex: Chiaki.settings.placeboDeinterlacePreset
                         enabled: Chiaki.settings.placeboDeinterlaceEnabled
@@ -332,6 +351,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Default)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDeinterlaceEnabled
                     }
 
@@ -342,7 +362,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Weave"), qsTr("Bob"), qsTr("Yadif"), qsTr("Bwdif")]
                         currentIndex: Chiaki.settings.placeboDeinterlaceAlgorithm
                         enabled: Chiaki.settings.placeboDeinterlaceEnabled
@@ -353,6 +373,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Yadif)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDeinterlaceEnabled
                     }
 
@@ -373,6 +394,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(no)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDeinterlaceEnabled
                     }
                 }
@@ -384,11 +406,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -405,6 +427,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Checked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -414,7 +437,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Custom"), qsTr("Default")]
                         currentIndex: Chiaki.settings.placeboDebandPreset
                         onActivated: index => Chiaki.settings.placeboDebandPreset = index
@@ -424,6 +447,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Custom)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDebandEnabled
                     }
 
@@ -434,7 +458,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0
                         to: 16
                         stepSize: 1
@@ -446,7 +470,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr("%1").arg(parent.value)
                         }
@@ -455,6 +479,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDebandEnabled && (Chiaki.settings.placeboDebandPreset == 0)
                     }
 
@@ -465,7 +490,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 1000.0
                         stepSize: 0.1
@@ -477,7 +502,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -486,6 +511,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(3.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDebandEnabled && (Chiaki.settings.placeboDebandPreset == 0)
                     }
 
@@ -496,7 +522,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 1000.0
                         stepSize: 0.1
@@ -508,7 +534,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -517,6 +543,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(16.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDebandEnabled && (Chiaki.settings.placeboDebandPreset == 0)
                     }
 
@@ -527,7 +554,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 1000.0
                         stepSize: 0.1
@@ -539,7 +566,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -548,6 +575,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(4.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboDebandEnabled && (Chiaki.settings.placeboDebandPreset == 0)
                     }
                 }
@@ -559,11 +587,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -579,6 +607,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Checked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -588,7 +617,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Custom"), qsTr("Default")]
                         currentIndex: Chiaki.settings.placeboSigmoidPreset
                         onActivated: index => Chiaki.settings.placeboSigmoidPreset = index
@@ -598,6 +627,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Custom)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboSigmoidEnabled
                     }
 
@@ -608,7 +638,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -620,7 +650,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -629,6 +659,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.75)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboSigmoidEnabled && (Chiaki.settings.placeboSigmoidPreset == 0)
                     }
 
@@ -639,7 +670,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 1.0
                         to: 20.0
                         stepSize: 0.1
@@ -651,7 +682,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -660,6 +691,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(6.5)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboSigmoidEnabled && (Chiaki.settings.placeboSigmoidPreset == 0)
                     }
                 }
@@ -671,11 +703,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -691,6 +723,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Checked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -700,7 +733,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Custom"), qsTr("Neutral")]
                         currentIndex: Chiaki.settings.placeboColorAdjustmentPreset
                         onActivated: index => Chiaki.settings.placeboColorAdjustmentPreset = index
@@ -710,6 +743,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Custom)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled
                     }
 
@@ -720,7 +754,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: -1.00
                         to: 1.00
                         stepSize: 0.01
@@ -732,7 +766,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -741,6 +775,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.00)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled && (Chiaki.settings.placeboColorAdjustmentPreset == 0)
                     }
 
@@ -751,7 +786,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.1
@@ -763,7 +798,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -772,6 +807,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled && (Chiaki.settings.placeboColorAdjustmentPreset == 0)
                     }
 
@@ -782,7 +818,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.1
@@ -794,7 +830,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -803,6 +839,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled && (Chiaki.settings.placeboColorAdjustmentPreset == 0)
                     }
 
@@ -813,7 +850,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 6.28
                         stepSize: 0.01
@@ -825,7 +862,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -834,6 +871,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.00)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled && (Chiaki.settings.placeboColorAdjustmentPreset == 0)
                     }
 
@@ -844,7 +882,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.1
@@ -856,7 +894,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -865,6 +903,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled && (Chiaki.settings.placeboColorAdjustmentPreset == 0)
                     }
 
@@ -875,7 +914,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: -1.143
                         to: 5.286
                         stepSize: 0.001
@@ -887,7 +926,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(3))
                         }
@@ -896,6 +935,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.000)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorAdjustmentEnabled && (Chiaki.settings.placeboColorAdjustmentPreset == 0)
                     }
                 }
@@ -907,11 +947,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -927,6 +967,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Checked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -936,7 +977,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Custom"), qsTr("Default"), qsTr("High Quality")]
                         currentIndex: Chiaki.settings.placeboPeakDetectionPreset
                         onActivated: index => Chiaki.settings.placeboPeakDetectionPreset = index
@@ -946,6 +987,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(High Quality)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled
                     }
 
@@ -956,7 +998,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 1000.0
                         stepSize: 0.1
@@ -968,7 +1010,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -977,6 +1019,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(20.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled && (Chiaki.settings.placeboPeakDetectionPreset == 0)
                     }
 
@@ -987,7 +1030,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.1
@@ -999,7 +1042,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -1008,6 +1051,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled && (Chiaki.settings.placeboPeakDetectionPreset == 0)
                     }
 
@@ -1018,7 +1062,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.1
@@ -1030,7 +1074,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -1039,6 +1083,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(3.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled && (Chiaki.settings.placeboPeakDetectionPreset == 0)
                     }
 
@@ -1049,7 +1094,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.001
@@ -1061,7 +1106,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(3))
                         }
@@ -1070,6 +1115,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(99.995)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled && (Chiaki.settings.placeboPeakDetectionPreset == 0)
                     }
 
@@ -1080,7 +1126,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 100.0
                         stepSize: 0.1
@@ -1092,7 +1138,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -1101,6 +1147,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled && (Chiaki.settings.placeboPeakDetectionPreset == 0)
                     }
 
@@ -1120,6 +1167,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Unchecked)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboPeakDetectionEnabled && (Chiaki.settings.placeboPeakDetectionPreset == 0)
                     }
                 }
@@ -1131,11 +1179,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -1151,6 +1199,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Checked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -1160,7 +1209,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         model: [qsTr("Custom"), qsTr("Default"), qsTr("High Quality")]
                         currentIndex: Chiaki.settings.placeboColorMappingPreset
                         onActivated: index => Chiaki.settings.placeboColorMappingPreset = index
@@ -1170,6 +1219,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(High Quality)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboColorMappingEnabled
                     }
 

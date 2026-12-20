@@ -26,4 +26,5 @@ private:
     QString what;
     QString mode;
     int fd = -1;
+    bool win_inhibited = false;
 };

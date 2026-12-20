@@ -11,6 +11,9 @@
 #include <QList>
 #include <QMap>
 #include <QRect>
+#include <QDateTime>
+#include <QVariantMap>
+#include <QStringList>
 
 enum class ControllerButtonExt
 {
@@ -193,6 +196,16 @@ enum class PlaceboToneMappingMetadata {
 	CieY
 };
 
+// Adaptive bitrate memory for one place (Home = local, Away = remote): flat keys settings/abr_<local|remote>_*.
+// kbps 0 = nothing stored (the stream asks for the cap).
+struct AbrState
+{
+	unsigned kbps = 0, cap = 0;
+	int codec = -1, fps = 0;
+	QDateTime time;
+	QString reason;
+};
+
 class Settings : public QObject
 {
 	Q_OBJECT
@@ -271,7 +284,8 @@ class Settings : public QObject
 		void SetRumbleHapticsIntensity(RumbleHapticsIntensity intensity);
 
 		bool GetShowStreamStats() const            { return settings.value("settings/show_stream_stats", false).toBool(); }
-		void SetShowStreamStats(bool enabled)      { settings.setValue("settings/show_stream_stats", enabled); }
+		// Keeps settings/stats_level consistent: true -> stats level max(1, level), false -> 0.
+		void SetShowStreamStats(bool enabled);
 
 		bool GetStreamerMode() const		{ return settings.value("settings/streamer_mode", false).toBool(); }
 		void SetStreamerMode(bool enabled)	{ settings.setValue("settings/streamer_mode", enabled); }
@@ -302,8 +316,135 @@ class Settings : public QObject
 		bool GetIDROnFECFailureEnabled() const	   { return settings.value("settings/idr_on_fec_failure", false).toBool(); }
 		void SetIDROnFECFailureEnabled(bool enabled) { settings.setValue("settings/idr_on_fec_failure", enabled); }
 
+		// Stream experiments (registry group "experiment"), passed to the stream library as CHIAKI_EXP_* variables.
+		QString GetExperiment(const QString &key) const { return settings.value("experiment/" + key).toString(); }
 		float GetHapticOverride() const 			{ return settings.value("settings/haptic_override", 1.0).toFloat(); }
 		void SetHapticOverride(float override)	{ settings.setValue("settings/haptic_override", override); }
+
+		// ---- UI overhaul settings ------------------------------------------------------------
+		// Get<X>() returns the value stored in the profile (what the UI shows and edits).
+		// GetEffective<X>() is what the stream runtime must use: a value from chiaki_exp.txt / the
+		// environment (chiaki_exp_get, the caller has already run chiaki_exp_reload) wins over the
+		// stored value. Never call GetEffective from QML-facing code.
+
+		// 0 = desktop, 1 = TV (10-foot) layout
+		int GetUiMode() const					{ return settings.value("settings/ui_mode", 0).toInt(); }
+		void SetUiMode(int mode)				{ settings.setValue("settings/ui_mode", mode); }
+		// Absent key: true when consoles are already registered (existing users skip onboarding)
+		bool GetOnboardingDone() const;
+		void SetOnboardingDone(bool done)		{ settings.setValue("settings/onboarding_done", done); }
+		bool GetShowStreamHints() const			{ return settings.value("settings/show_stream_hints", true).toBool(); }
+		void SetShowStreamHints(bool enabled)	{ settings.setValue("settings/show_stream_hints", enabled); }
+		// 0 = off, 1 = compact, 2 = full. Absent key: show_stream_stats ? 2 : 0
+		int GetStatsLevel() const;
+		void SetStatsLevel(int level);
+
+		bool GetFramePacing() const				{ return settings.value("settings/frame_pacing", true).toBool(); }
+		void SetFramePacing(bool enabled)		{ settings.setValue("settings/frame_pacing", enabled); }
+		bool GetEffectiveFramePacing() const;			// CHIAKI_EXP_PACING (!= 0)
+		// 0 = automatic, else a fixed pacer hold in microseconds (0-20000)
+		int GetPacerHoldUs() const				{ return qBound(0, settings.value("settings/pacer_hold_us", 0).toInt(), 20000); }
+		void SetPacerHoldUs(int us)				{ settings.setValue("settings/pacer_hold_us", qBound(0, us, 20000)); }
+		int GetEffectivePacerHoldUs() const;			// CHIAKI_EXP_PACER_HOLD_US
+		bool GetAudioLowLatency() const			{ return settings.value("settings/audio_low_latency", true).toBool(); }
+		void SetAudioLowLatency(bool enabled)	{ settings.setValue("settings/audio_low_latency", enabled); }
+		bool GetEffectiveAudioLowLatency() const;		// CHIAKI_EXP_AUDIO_LOWLAT ('0' -> false)
+
+		bool GetBtHaptics() const				{ return settings.value("settings/bt_haptics", true).toBool(); }
+		void SetBtHaptics(bool enabled)			{ settings.setValue("settings/bt_haptics", enabled); }
+		bool GetEffectiveBtHaptics() const;				// CHIAKI_EXP_BT_HAPTICS
+		double GetBtHapticsGain() const			{ return qBound(0.1, settings.value("settings/bt_haptics_gain", 1.0).toDouble(), 4.0); }
+		void SetBtHapticsGain(double gain)		{ settings.setValue("settings/bt_haptics_gain", qBound(0.1, gain, 4.0)); }
+		double GetEffectiveBtHapticsGain() const;		// CHIAKI_EXP_BT_HAPTICS_GAIN
+		int GetHapticGate() const				{ return qBound(0, settings.value("settings/haptic_gate", 3000).toInt(), 60000); }
+		void SetHapticGate(int gate)			{ settings.setValue("settings/haptic_gate", qBound(0, gate, 60000)); }
+		int GetEffectiveHapticGate() const;				// CHIAKI_EXP_HAPTIC_GATE
+		bool GetRumbleEvents() const			{ return settings.value("settings/rumble_events", true).toBool(); }
+		// DualSense touchpad: only real clicks reach the PS5, finger touches/swipes are not sent (user 2026-12-06:
+		// resting a thumb on the pad acted like a press in game). Off = touches are sent as before.
+		bool GetTouchpadClicksOnly() const		{ return settings.value("settings/touchpad_clicks_only", true).toBool(); }
+		void SetTouchpadClicksOnly(bool on)		{ settings.setValue("settings/touchpad_clicks_only", on); }
+		void SetRumbleEvents(bool enabled)		{ settings.setValue("settings/rumble_events", enabled); }
+		bool GetEffectiveRumbleEvents() const;			// CHIAKI_EXP_RUMBLE_EVENTS
+
+		// 0 = auto, 1 = always, 2 = never (Intel Vulkan video decode)
+		int GetVulkanDecodeMode() const			{ return qBound(0, settings.value("settings/vulkan_decode_mode", 0).toInt(), 2); }
+		void SetVulkanDecodeMode(int mode)		{ settings.setValue("settings/vulkan_decode_mode", qBound(0, mode, 2)); }
+		int GetEffectiveVulkanDecodeMode() const;		// CHIAKI_VK_DECODE (!= 0 -> 1, 0 -> 2)
+		bool GetD3D11VkBridge() const			{ return settings.value("settings/d3d11_vk_bridge", true).toBool(); }
+		void SetD3D11VkBridge(bool enabled)		{ settings.setValue("settings/d3d11_vk_bridge", enabled); }
+		bool GetEffectiveD3D11VkBridge() const;			// CHIAKI_D3D11_VK_BRIDGE (0/off/false/no -> off)
+
+		// libplacebo filter name used by the Balanced preset (spline16 default)
+		QString GetBalancedUpscaler() const		{ return settings.value("settings/balanced_upscaler", QStringLiteral("spline16")).toString(); }
+		void SetBalancedUpscaler(const QString &name) { settings.setValue("settings/balanced_upscaler", name); }
+		QString GetEffectiveBalancedUpscaler() const;	// CHIAKI_EXP_UPSCALER
+		bool GetBalancedChromaLanczos() const	{ return settings.value("settings/balanced_chroma_lanczos", false).toBool(); }
+		void SetBalancedChromaLanczos(bool enabled) { settings.setValue("settings/balanced_chroma_lanczos", enabled); }
+		bool GetEffectiveBalancedChromaLanczos() const;	// CHIAKI_EXP_CHROMA_LANCZOS ('1' -> true, else false)
+		// Balanced deband (libplacebo default deband: removes the stripes a low stream bitrate leaves in dark skies).
+		bool GetBalancedDeband() const	{ return settings.value("settings/balanced_deband", true).toBool(); }
+		void SetBalancedDeband(bool enabled) { settings.setValue("settings/balanced_deband", enabled); }
+		bool GetEffectiveBalancedDeband() const;	// CHIAKI_EXP_DEBAND ('1' -> on, '0' -> off)
+		// Balanced preset sharpening (RCAS strength) in percent, 0..100 in steps of 5.
+		// RCAS SHARPNESS = 2.0 * (1 - pct/100): 100 -> 0.0 (strongest), 50 -> 1.0, 5 -> 1.9 (soft).
+		// 0 % turns RCAS off (render() passes no output hook).
+		// The default lives in settings.cpp (kUpscaleSharpnessDefault).
+		static int UpscaleSharpnessDefault();
+		int GetUpscaleSharpness() const;
+		void SetUpscaleSharpness(int pct);
+		int GetEffectiveUpscaleSharpness() const;	// CHIAKI_EXP_UPSCALE_SHARPNESS (0..100)
+		static QByteArray UpscaleSharpnessToRcasDefine(int pct);	// "0.00" .. "2.00"
+
+		// Keyboard & mouse play
+		QString GetKbmBindingsJson() const		{ return settings.value("settings/kbm_bindings", QString()).toString(); }
+		void SetKbmBindingsJson(const QString &json) { settings.setValue("settings/kbm_bindings", json); }
+		QString GetKbmPreset() const			{ return settings.value("settings/kbm_preset", QStringLiteral("gaming")).toString(); }
+		void SetKbmPreset(const QString &preset) { settings.setValue("settings/kbm_preset", preset); }
+		bool HasKbmPreset() const				{ return settings.contains("settings/kbm_preset"); }
+		bool GetMouseAimEnabled() const			{ return settings.value("settings/mouse_aim", true).toBool(); }
+		void SetMouseAimEnabled(bool enabled)	{ settings.setValue("settings/mouse_aim", enabled); }
+		// 1.0 = full stick at 2400 mouse counts/s (until Dec 2026 1.0 meant 6000 counts/s; stored values are
+		// kept and simply feel 2.5x faster, which is what the old default needed)
+		double GetMouseSensitivity() const		{ return qBound(0.1, settings.value("settings/mouse_sensitivity", 1.0).toDouble(), 10.0); }
+		void SetMouseSensitivity(double v)		{ settings.setValue("settings/mouse_sensitivity", qBound(0.1, v, 10.0)); }
+		double GetMouseBoost() const			{ return qBound(0.0, settings.value("settings/mouse_boost", 0.0).toDouble(), 2.0); }
+		void SetMouseBoost(double v)			{ settings.setValue("settings/mouse_boost", qBound(0.0, v, 2.0)); }
+		double GetMouseSmoothing() const		{ return qBound(0.0, settings.value("settings/mouse_smoothing", 8.0).toDouble(), 20.0); }
+		void SetMouseSmoothing(double v)		{ settings.setValue("settings/mouse_smoothing", qBound(0.0, v, 20.0)); }
+		double GetMouseYRatio() const			{ return qBound(0.25, settings.value("settings/mouse_y_ratio", 1.0).toDouble(), 4.0); }
+		void SetMouseYRatio(double v)			{ settings.setValue("settings/mouse_y_ratio", qBound(0.25, v, 4.0)); }
+		bool GetMouseInvertY() const			{ return settings.value("settings/mouse_invert_y", false).toBool(); }
+		void SetMouseInvertY(bool enabled)		{ settings.setValue("settings/mouse_invert_y", enabled); }
+		double GetMouseCurve() const			{ return qBound(0.5, settings.value("settings/mouse_curve", 1.0).toDouble(), 2.0); }
+		void SetMouseCurve(double v)			{ settings.setValue("settings/mouse_curve", qBound(0.5, v, 2.0)); }
+		double GetMouseAntiDeadzone() const		{ return qBound(0.0, settings.value("settings/mouse_anti_deadzone", 0.15).toDouble(), 0.5); }
+		void SetMouseAntiDeadzone(double v)		{ settings.setValue("settings/mouse_anti_deadzone", qBound(0.0, v, 0.5)); }
+		bool GetMouseAutoCapture() const		{ return settings.value("settings/mouse_auto_capture", true).toBool(); }
+		void SetMouseAutoCapture(bool enabled)	{ settings.setValue("settings/mouse_auto_capture", enabled); }
+		QString GetKbmVehicleBindingsJson() const	{ return settings.value("settings/kbm_vehicle_bindings", QString()).toString(); }
+		void SetKbmVehicleBindingsJson(const QString &json) { settings.setValue("settings/kbm_vehicle_bindings", json); }
+		QString GetKbmVehicleToggleInput() const	{ return settings.value("settings/kbm_vehicle_toggle", QStringLiteral("key:58")).toString(); }
+		void SetKbmVehicleToggleInput(const QString &input) { settings.setValue("settings/kbm_vehicle_toggle", input); }
+		bool GetKbmVehicleAutoSwitch() const	{ return settings.value("settings/kbm_vehicle_auto", false).toBool(); }
+		void SetKbmVehicleAutoSwitch(bool enabled) { settings.setValue("settings/kbm_vehicle_auto", enabled); }
+		double GetKbmWalkScale() const			{ return qBound(0.1, settings.value("settings/kbm_walk_scale", 0.5).toDouble(), 1.0); }
+		void SetKbmWalkScale(double v)			{ settings.setValue("settings/kbm_walk_scale", qBound(0.1, v, 1.0)); }
+		// Default off (decision A15): with it on the PS5 may hand text entry to the client
+		bool GetPs5KeyboardTyping() const		{ return settings.value("settings/ps5_keyboard_typing", false).toBool(); }
+		void SetPs5KeyboardTyping(bool enabled)	{ settings.setValue("settings/ps5_keyboard_typing", enabled); }
+
+		bool GetShowPs4Settings() const			{ return settings.value("settings/show_ps4_settings", false).toBool(); }
+		void SetShowPs4Settings(bool enabled)	{ settings.setValue("settings/show_ps4_settings", enabled); }
+		// UI language, empty = system language
+		QString GetLanguage() const				{ return settings.value("settings/language", QString()).toString(); }
+		void SetLanguage(const QString &lang)	{ settings.setValue("settings/language", lang); }
+		// PSN online ID (display name) of the signed-in account, '' when unknown
+		QString GetPsnOnlineId() const			{ return settings.value("settings/psn_online_id", QString()).toString(); }
+		void SetPsnOnlineId(const QString &id)	{ settings.setValue("settings/psn_online_id", id); }
+		// GitHub repository ("owner/repo") checked by the in-app updater; empty = compiled CHIAKI_FORK_SOURCE_URL
+		QString GetUpdateRepo() const			{ return settings.value("settings/update_repo", QString()).toString(); }
+		void SetUpdateRepo(const QString &repo)	{ settings.setValue("settings/update_repo", repo); }
 
 		ChiakiVideoResolutionPreset GetResolutionLocalPS4() const;
 		ChiakiVideoResolutionPreset GetResolutionRemotePS4() const;
@@ -361,6 +502,69 @@ class Settings : public QObject
 		void SetHardwareDecoder(const QString &hw_decoder);
 		bool GetUseZeroCopy() const { return settings.value("settings/use_zero_copy", true).toBool(); }
 		void SetUseZeroCopy(bool enabled) { settings.setValue("settings/use_zero_copy", enabled); }
+		// Intel driver post-processing (d3d11va): 0 = off, 1 = auto, 2 = always 2x
+		int GetIntelVsrMode() const { return settings.value("settings/intel_vsr_mode", 0).toInt(); }
+		void SetIntelVsrMode(int mode) { settings.setValue("settings/intel_vsr_mode", mode); }
+		// Driver noise reduction strength in percent (0 = off)
+		bool GetSmoothFrames() const { return settings.value("settings/smooth_frames", false).toBool(); }
+		// Switch the monitor to a refresh rate that is a multiple of the stream fps while streaming (Windows)
+		bool GetMatchRefresh() const { return settings.value("settings/match_refresh", true).toBool(); }
+		void SetMatchRefresh(bool enabled) { settings.setValue("settings/match_refresh", enabled); }
+		// Set when Vulkan video decode lost the GPU device on Intel; "auto" then uses d3d11va (+ bridge)
+		bool GetIntelVkDecodeFailed() const { return settings.value("settings/intel_vk_decode_failed", false).toBool(); }
+		void SetIntelVkDecodeFailed(bool failed) { settings.setValue("settings/intel_vk_decode_failed", failed); }
+		void SetSmoothFrames(bool enabled) { settings.setValue("settings/smooth_frames", enabled); }
+		int GetIntelDenoise() const { return settings.value("settings/intel_denoise", 0).toInt(); }
+		void SetIntelDenoise(int percent) { settings.setValue("settings/intel_denoise", percent); }
+		// Driver edge enhancement (sharpening) in percent (0 = off)
+		int GetIntelSharpen() const { return settings.value("settings/intel_sharpen", 0).toInt(); }
+		void SetIntelSharpen(int percent) { settings.setValue("settings/intel_sharpen", percent); }
+		// ---- Home / Away (settings redesign). "local" = Home, "remote" = Away. ----
+		// settings/location_mode: 0 = automatic, 1 = always Home, 2 = always Away
+		int GetLocationMode() const { return settings.value("settings/location_mode", 0).toInt(); }
+		void SetLocationMode(int mode) { settings.setValue("settings/location_mode", mode); }
+		static QString LocationModeName(int mode);
+		// Place of the last stream ("home" / "away", empty before the first stream) and when it started
+		QString GetLastLocation() const { return settings.value("settings/last_location").toString(); }
+		QDateTime GetLastLocationTime() const;
+		void SetLastLocation(const QString &loc, const QDateTime &time);
+		// Date (yyyy-MM-dd) the "looks like home over PSN" hint was last shown
+		QString GetLocationHintDate() const { return settings.value("settings/location_hint_date").toString(); }
+		void SetLocationHintDate(const QString &date) { settings.setValue("settings/location_hint_date", date); }
+		/**
+		 * Home or Away for a connection: returns true for Away. Location mode 1/2 force it (reason "forced");
+		 * otherwise Home only without a PSN duid and with a private non-Tailscale host address (reason "lan"),
+		 * else Away (reason "psn" with a duid, "tailscale" for 100.64.0.0/10 or fd7a:115c:a1e0::/48,
+		 * "internet" for other addresses).
+		 */
+		bool ResolveLocation(const QString &duid, const QString &host, QString *reason = nullptr) const;
+		static bool ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason = nullptr);
+		static bool IsLocalAddress(const QString &host);
+		static bool IsTailscaleAddress(const QString &host);
+		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,
+		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
+		static bool HomeAwaySelfTest();
+
+		// Adaptive bitrate per place: the configured bitrate is the cap; after a session with repeated
+		// bitrate-related loss the next session asks for less (see adaptivebitrate.h).
+		bool GetAutoBitrateLocal() const { return settings.value("settings/auto_bitrate_local", false).toBool(); }
+		void SetAutoBitrateLocal(bool enabled) { settings.setValue("settings/auto_bitrate_local", enabled); }
+		bool GetAutoBitrateRemote() const { return settings.value("settings/auto_bitrate_remote", true).toBool(); }
+		void SetAutoBitrateRemote(bool enabled) { settings.setValue("settings/auto_bitrate_remote", enabled); }
+		AbrState GetAbrState(bool remote) const;
+		void SetAbrState(bool remote, const AbrState &state);
+		void ClearAbrState(bool remote); // keeps _last
+		QVariantMap GetAbrLast(bool remote) const;
+		void SetAbrLast(bool remote, const QVariantMap &last);
+
+		// Stream profile name per place ("recommended", "fps30", "stable"; see ui/StreamProfiles.js)
+		QString GetStreamProfileLocalPS5() const { return settings.value("settings/stream_profile_local_ps5", QStringLiteral("recommended")).toString(); }
+		void SetStreamProfileLocalPS5(const QString &name) { settings.setValue("settings/stream_profile_local_ps5", name); }
+		QString GetStreamProfileRemotePS5() const { return settings.value("settings/stream_profile_remote_ps5", QStringLiteral("recommended")).toString(); }
+		void SetStreamProfileRemotePS5(const QString &name) { settings.setValue("settings/stream_profile_remote_ps5", name); }
+		// One-time "your earlier settings were kept" card on the Stream page
+		bool GetHomeAwayNoticeShown() const { return settings.value("settings/home_away_notice_shown", true).toBool(); }
+		void SetHomeAwayNoticeShown(bool shown) { settings.setValue("settings/home_away_notice_shown", shown); }
 		bool GetVulkanDeferredSwap() const { return settings.value("settings/vulkan_deferred_swap", false).toBool(); }
 		void SetVulkanDeferredSwap(bool enabled) { settings.setValue("settings/vulkan_deferred_swap", enabled); }
 
@@ -745,5 +949,22 @@ class Settings : public QObject
 		void ProfilesUpdated();
 		void PlaceboSettingsUpdated();
 };
+
+// Product name and source link of this build (gui/CMakeLists.txt cache variables).
+#ifndef CHIAKI_APP_DISPLAY_NAME
+#define CHIAKI_APP_DISPLAY_NAME "RemotePlay"
+#endif
+#ifndef CHIAKI_FORK_SOURCE_URL
+#define CHIAKI_FORK_SOURCE_URL ""
+#endif
+
+// The user-visible application name, without the " · <profile>" suffix the window title may carry.
+QString AppDisplayName();
+
+// chiaki_exp.txt (stream experiment overrides, NAME=VALUE lines). Windows: the app data folder
+// (%APPDATA%/Chiaki/Chiaki, where it always was); elsewhere QStandardPaths::AppConfigLocation (for
+// example ~/.config/Chiaki/Chiaki on Linux). Needs the organisation/application names to be set.
+// Also given to the library (chiaki_exp_set_file) in main().
+QString ExperimentFilePath();
 
 #endif // CHIAKI_SETTINGS_H

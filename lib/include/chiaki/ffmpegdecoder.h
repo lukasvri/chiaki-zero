@@ -26,6 +26,7 @@ struct chiaki_ffmpeg_frame_t
 	double pts;
 	double duration;
 	bool recovered;
+	int64_t decode_latency_us; // packet handed to the decoder -> frame pulled (0 if unknown)
 };
 
 struct chiaki_ffmpeg_decoder_t
@@ -50,6 +51,17 @@ struct chiaki_ffmpeg_decoder_t
 	double synthetic_candidate_duration_us;
 	uint64_t synthetic_last_sample_time_us;
 	uint8_t synthetic_candidate_count;
+	// Content frame rate detection: a 30 fps game in a 60 fps stream sends a tiny "repeat"
+	// frame every other frame. Tracked from encoded sizes and logged every 5 s.
+	double content_size_ema;
+	uint64_t content_win_start_us;
+	uint32_t content_frames;
+	uint32_t content_tiny;
+	// Decoded frames waiting for the GUI thread. A burst of two packets used to make FFmpeg drop
+	// a finished frame (EAGAIN); now it is kept here and delivered in order.
+	AVFrame *held[3];
+	int held_count;
+	uint32_t held_bursts;
 };
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *decoder, ChiakiLog *log,

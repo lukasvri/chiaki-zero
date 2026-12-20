@@ -35,7 +35,10 @@ public:
 
 
 signals:
+    // Tokens were exchanged and saved; the account id is being fetched next.
+    void TokenReceived();
     void AccountIDResponse(QString accountId);
+    // error is plain text for the user (never contains the URL: the account info URL carries the access token)
     void AccountIDError(const QString& url, const QString& error);
     void Finished();
 
@@ -71,7 +74,8 @@ private slots:
 
     void handUserIDResponse(const QString& url, const QJsonDocument& jsonDocument);
 
-    void handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err);
+    void handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err,
+                             int http_status, const QString& sony_error);
 };
 
 #endif //PSNACCOUNTID_H

@@ -4,6 +4,9 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
 #include <math.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdint.h>
 
 static enum AVCodecID chiaki_codec_av_codec_id(ChiakiCodec codec)
 {
@@ -39,6 +42,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->hdr_enabled = codec == CHIAKI_CODEC_H265_HDR;
 	decoder->frames_lost = 0;
 	decoder->frame_recovered = false;
+	decoder->held_count = 0;
+	decoder->held_bursts = 0;
 	decoder->synthetic_packet_pts = 0;
 	decoder->synthetic_framerate = (AVRational){max_fps > 0 ? (int)max_fps : 60, 1};
 	decoder->synthetic_time_base = (AVRational){1, 1000000};
@@ -46,6 +51,10 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->synthetic_candidate_duration_us = decoder->synthetic_frame_duration_us;
 	decoder->synthetic_last_sample_time_us = 0;
 	decoder->synthetic_candidate_count = 0;
+	decoder->content_size_ema = 0.0;
+	decoder->content_win_start_us = 0;
+	decoder->content_frames = 0;
+	decoder->content_tiny = 0;
 
 	decoder->hw_device_ctx = hw_device_ctx ? av_buffer_ref(hw_device_ctx) : NULL;
 	decoder->hw_pix_fmt = AV_PIX_FMT_NONE;
@@ -99,7 +108,24 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 			goto error_codec_context;
 		}
 		decoder->codec_context->hw_device_ctx = av_buffer_ref(decoder->hw_device_ctx);
+		decoder->codec_context->extra_hw_frames = 4; // room for the held[] frames plus the GUI's current ones
 		CHIAKI_LOGI(log, "Using hardware decoder \"%s\" with pix_fmt=%s", hw_decoder_name, av_get_pix_fmt_name(decoder->hw_pix_fmt));
+	}
+
+	// Low latency: frame threading makes FFmpeg hold back one frame per thread before output,
+	// which with a hardware decoder only adds delay (the GPU does the work). Hardware: one thread.
+	// Software: slice threads only, which parallelise inside a frame without queueing frames.
+	decoder->codec_context->flags |= AV_CODEC_FLAG_LOW_DELAY;
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+	decoder->codec_context->flags |= AV_CODEC_FLAG_COPY_OPAQUE; // carries packet submit time to the frame
+#endif
+	// CHIAKI_DEFAULT_THREADS=1 keeps FFmpeg's default threading, for A/B latency comparisons.
+	if(!getenv("CHIAKI_DEFAULT_THREADS"))
+	{
+		if(hw_decoder_name)
+			decoder->codec_context->thread_count = 1;
+		else
+			decoder->codec_context->thread_type = FF_THREAD_SLICE;
 	}
 
 	decoder->codec_context->framerate = decoder->synthetic_framerate;
@@ -126,6 +152,9 @@ error_mutex:
 CHIAKI_EXPORT void chiaki_ffmpeg_decoder_fini(ChiakiFfmpegDecoder *decoder)
 {
 	chiaki_mutex_lock(&decoder->mutex);
+	for(int i = 0; i < decoder->held_count; i++)
+		av_frame_free(&decoder->held[i]);
+	decoder->held_count = 0;
 	avcodec_free_context(&decoder->codec_context);
 	if(decoder->hw_device_ctx)
 		av_buffer_unref(&decoder->hw_device_ctx);
@@ -133,11 +162,61 @@ CHIAKI_EXPORT void chiaki_ffmpeg_decoder_fini(ChiakiFfmpegDecoder *decoder)
 	chiaki_mutex_fini(&decoder->mutex);
 }
 
+// Keeps a decoded frame for the GUI. When full, the oldest is dropped (counted as lost) so the
+// delay stays at most a few frames.
+static void held_push(ChiakiFfmpegDecoder *decoder, AVFrame *frame)
+{
+	const int cap = (int)(sizeof(decoder->held) / sizeof(decoder->held[0]));
+	if(decoder->held_count == cap)
+	{
+		av_frame_free(&decoder->held[0]);
+		memmove(&decoder->held[0], &decoder->held[1], sizeof(decoder->held[0]) * (cap - 1));
+		decoder->held_count--;
+		decoder->frames_lost++;
+	}
+	decoder->held[decoder->held_count++] = frame;
+}
+
+static AVFrame *held_pop(ChiakiFfmpegDecoder *decoder)
+{
+	if(!decoder->held_count)
+		return NULL;
+	AVFrame *frame = decoder->held[0];
+	memmove(&decoder->held[0], &decoder->held[1], sizeof(decoder->held[0]) * (decoder->held_count - 1));
+	decoder->held_count--;
+	return frame;
+}
+
 CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user)
 {
 	ChiakiFfmpegDecoder *decoder = user;
 
 	chiaki_mutex_lock(&decoder->mutex);
+	{
+		const uint64_t now_us = chiaki_time_now_monotonic_us();
+		const double size = (double)buf_size;
+		if(!decoder->content_win_start_us)
+			decoder->content_win_start_us = now_us;
+		if(decoder->content_size_ema <= 0.0)
+			decoder->content_size_ema = size;
+		const bool tiny = size < decoder->content_size_ema * 0.12;
+		if(!tiny)
+			decoder->content_size_ema = decoder->content_size_ema * 0.95 + size * 0.05;
+		decoder->content_frames++;
+		if(tiny)
+			decoder->content_tiny++;
+		const uint64_t win_us = now_us - decoder->content_win_start_us;
+		if(win_us >= 5000000)
+		{
+			const double secs = win_us / 1e6;
+			CHIAKI_LOGI(decoder->log, "[content] stream_fps=%.1f repeat_frames=%u game_fps~%.1f avg_frame_kb=%.1f",
+				decoder->content_frames / secs, decoder->content_tiny,
+				(decoder->content_frames - decoder->content_tiny) / secs, decoder->content_size_ema / 1024.0);
+			decoder->content_win_start_us = now_us;
+			decoder->content_frames = 0;
+			decoder->content_tiny = 0;
+		}
+	}
 	decoder->frames_lost += frames_lost;
 	decoder->frame_recovered = frame_recovered;
 	if(decoder->synthetic_last_sample_time_us)
@@ -193,6 +272,10 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	packet->pts = decoder->synthetic_packet_pts;
 	packet->dts = decoder->synthetic_packet_pts;
 	packet->duration = synthetic_duration_pts;
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+	// Only the low pointer-width bits survive on 32-bit builds; the reader subtracts modulo pointer width.
+	packet->opaque = (void *)(uintptr_t)chiaki_time_now_monotonic_us();
+#endif
 #if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(59, 8, 100)
 	packet->time_base = decoder->synthetic_time_base;
 #endif
@@ -204,7 +287,7 @@ send_packet:
 	{
 		if(r == AVERROR(EAGAIN))
 		{
-			CHIAKI_LOGW(decoder->log, "AVCodec internal buffer is full, dropping a decoded frame to push new packet");
+			// The previous frame is decoded but the GUI thread has not taken it yet: keep it.
 			AVFrame *frame = av_frame_alloc();
 			if(!frame)
 			{
@@ -212,13 +295,15 @@ send_packet:
 				goto hell;
 			}
 			r = avcodec_receive_frame(decoder->codec_context, frame);
-			av_frame_free(&frame);
 			if(r != 0)
 			{
+				av_frame_free(&frame);
 				CHIAKI_LOGE(decoder->log, "Failed to pull frame from full codec buffer");
 				goto hell;
 			}
-			decoder->frames_lost++;
+			held_push(decoder, frame);
+			if((++decoder->held_bursts & 63) == 1)
+				CHIAKI_LOGI(decoder->log, "[decode] burst: kept decoded frame for the GUI (%u so far)", decoder->held_bursts);
 			goto send_packet;
 		}
 		else
@@ -243,35 +328,25 @@ CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDec
 {
 	chiaki_mutex_lock(&decoder->mutex);
 	double synthetic_duration = decoder->synthetic_frame_duration_us / 1000000.0;
-	// always try to pull as much as possible and return only the very last frame
-	AVFrame *frame_last = NULL;
-	AVFrame *frame = NULL;
+	// Take every frame the codec has ready into held[] and return the oldest; if more are
+	// waiting, the frame-available callback fires again after unlock so none is skipped.
 	while(true)
 	{
-		AVFrame *next_frame;
-		if(frame_last)
-		{
-			av_frame_unref(frame_last);
-			next_frame = frame_last;
-		}
-		else
-		{
-			next_frame = av_frame_alloc();
-			if(!next_frame)
-				break;
-		}
-		frame_last = frame;
-		frame = next_frame;
-		int r = avcodec_receive_frame(decoder->codec_context, frame);
+		AVFrame *next_frame = av_frame_alloc();
+		if(!next_frame)
+			break;
+		int r = avcodec_receive_frame(decoder->codec_context, next_frame);
 		if(r)
 		{
 			if(r != AVERROR(EAGAIN))
 				CHIAKI_LOGE(decoder->log, "Decoding with FFMPEG failed");
-			av_frame_free(&frame);
-			frame = frame_last;
+			av_frame_free(&next_frame);
 			break;
 		}
+		held_push(decoder, next_frame);
 	}
+	AVFrame *frame = held_pop(decoder);
+	const bool more_frames = decoder->held_count > 0;
 	*frames_lost = decoder->frames_lost;
 	bool recovered = false;
 	if(frame && decoder->frame_recovered)
@@ -285,12 +360,20 @@ CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDec
 	AVRational ctx_timebase = decoder->codec_context->time_base;
 	AVRational framerate = decoder->codec_context->framerate;
 	chiaki_mutex_unlock(&decoder->mutex);
+	if(more_frames)
+		decoder->frame_available_cb(decoder, decoder->frame_available_cb_user);
 
 	ChiakiFfmpegFrame frame_plus_stats = {};
 	frame_plus_stats.frame = frame;
 	frame_plus_stats.recovered = recovered;
 	if(frame)
 	{
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+		// Modular difference at pointer width: exact on 64-bit, wrap-safe on 32-bit for latencies under ~71 minutes.
+		uintptr_t submitted_us = (uintptr_t)frame->opaque;
+		if(submitted_us)
+			frame_plus_stats.decode_latency_us = (int64_t)(uintptr_t)((uintptr_t)chiaki_time_now_monotonic_us() - submitted_us);
+#endif
 		chiaki_ffmpeg_frame_get_timing(
 			frame,
 			pkt_timebase,

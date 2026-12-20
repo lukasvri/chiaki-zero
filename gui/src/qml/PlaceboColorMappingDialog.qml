@@ -8,6 +8,7 @@ import QtQuick.Dialogs
 import org.streetpea.chiaking
 
 import "controls" as C
+import "ui"
 
 DialogView {
     enum GamutMappingFunction {
@@ -37,8 +38,8 @@ DialogView {
         LinearLight
     }
     id: dialog
-    title: qsTr("Color Mapping Settings")
-    header: qsTr("* Defaults in () to right of value or marked with (Default)")
+    title: qsTr("Colour mapping (custom renderer)")
+    header: qsTr("Defaults in () or marked (Default)")
     buttonVisible: false
     Keys.onPressed: (event) => {
         if (event.modifiers)
@@ -58,11 +59,13 @@ DialogView {
     Item {
         TabBar {
             id: bar
+            Material.background: "transparent"
+            Material.accent: Theme.accent
             anchors {
                 top: parent.top
                 left: parent.left
                 right: parent.right
-                topMargin: 5
+                topMargin: Theme.space1
             }
 
             TabButton {
@@ -107,11 +110,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -119,7 +122,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
                         model: [qsTr("Clip"), qsTr("Perceptual"), qsTr("Soft Clip"), qsTr("Relative"), qsTr("Saturation"), qsTr("Absolute"), qsTr("Desaturate"), qsTr("Darken"), qsTr("Highlight"), qsTr("Linear")]
                         currentIndex: Chiaki.settings.placeboGamutMappingFunction
@@ -129,6 +132,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Perceptual)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -138,7 +142,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -149,7 +153,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -159,6 +163,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.30)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.Perceptual
                     }
 
@@ -169,7 +174,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -180,7 +185,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -191,6 +196,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.80)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.Perceptual
                     }
 
@@ -201,7 +207,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 10.00
                         stepSize: 0.01
@@ -213,7 +219,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -222,6 +228,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.80)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.Relative || Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.Absolute || Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.Darken
                     }
 
@@ -232,7 +239,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -244,7 +251,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -253,6 +260,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.70)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.Perceptual || Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.SoftClip
                     }
 
@@ -263,7 +271,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -275,7 +283,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -284,6 +292,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.35)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboGamutMappingFunction == PlaceboColorMappingDialog.GamutMappingFunction.SoftClip
                     }
                 }
@@ -295,11 +304,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -307,7 +316,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0
                         to: 1024
                         stepSize: 1
@@ -318,7 +327,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr("%1").arg(parent.value)
                         }
@@ -327,6 +336,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(48)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -335,7 +345,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0
                         to: 1024
                         stepSize: 1
@@ -346,7 +356,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr("%1").arg(parent.value)
                         }
@@ -355,6 +365,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(32)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -363,7 +374,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0
                         to: 1024
                         stepSize: 1
@@ -374,7 +385,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr("%1").arg(parent.value)
                         }
@@ -383,6 +394,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(256)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -399,6 +411,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Unchecked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -415,6 +428,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Unchecked)")
+                        color: Theme.textMuted
                     }
                 }
             }
@@ -425,11 +439,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                     Label {
                         Layout.alignment: Qt.AlignRight
@@ -437,7 +451,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
                         model: [qsTr("Clip"), qsTr("Spline"), qsTr("St2094-40"), qsTr("St-2094-10"), qsTr("Bt2390"), qsTr("Bt2446a"), qsTr("Reinhard"), qsTr("Mobius"), qsTr("Hable"), qsTr("Gamma"), qsTr("Linear"), qsTr("Linear Light")]
                         currentIndex: Chiaki.settings.placeboToneMappingFunction
@@ -447,6 +461,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Spline)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -457,7 +472,7 @@ DialogView {
 
                     C.Slider {
                         id: kneeadaptation
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -469,7 +484,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -478,6 +493,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.40)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Spline || Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.St209440 || Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.St209410
                     }
 
@@ -488,7 +504,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 0.50
                         stepSize: 0.01
@@ -500,7 +516,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -509,6 +525,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.10)")
+                        color: Theme.textMuted
                         visible: kneeadaptation.visible
                     }
 
@@ -519,7 +536,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.50
                         to: 1.00
                         stepSize: 0.01
@@ -531,7 +548,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -540,6 +557,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.80)")
+                        color: Theme.textMuted
                         visible: kneeadaptation.visible
                     }
 
@@ -549,7 +567,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -560,7 +578,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -569,6 +587,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.40)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -578,7 +597,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.50
                         to: 2.00
                         stepSize: 0.01
@@ -590,7 +609,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -599,6 +618,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.00)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Bt2390
                     }
                 }
@@ -610,10 +630,10 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
+                    rowSpacing: Theme.space2
                     columnSpacing: 100
 
                     Label {
@@ -623,7 +643,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 10.0
                         stepSize: 0.1
@@ -636,7 +656,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -645,6 +665,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.5)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Spline
                     }
 
@@ -655,7 +676,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -667,7 +688,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -676,6 +697,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.20)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Spline
                     }
 
@@ -686,7 +708,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.50
                         stepSize: 0.01
@@ -698,7 +720,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -707,6 +729,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.50)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Spline
                     }
 
@@ -717,7 +740,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -729,7 +752,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -738,6 +761,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.50)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Reinhard
                     }
 
@@ -748,7 +772,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 1.00
                         stepSize: 0.01
@@ -760,7 +784,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -769,6 +793,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.3)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Mobius || Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Gamma
                     }
 
@@ -779,7 +804,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.0
                         to: 10.0
                         stepSize: 0.1
@@ -791,7 +816,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -800,6 +825,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(1.0)")
+                        color: Theme.textMuted
                         visible: Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.Linear || Chiaki.settings.placeboToneMappingFunction == PlaceboColorMappingDialog.ToneMappingFunction.LinearLight
                     }
                 }
@@ -811,11 +837,11 @@ DialogView {
                     anchors {
                         top: parent.top
                         horizontalCenter: parent.horizontalCenter
-                        topMargin: 20
+                        topMargin: Theme.space5
                     }
                     columns: 3
-                    rowSpacing: 10
-                    columnSpacing: 20
+                    rowSpacing: Theme.space2
+                    columnSpacing: Theme.space5
 
                    Label {
                         Layout.alignment: Qt.AlignRight
@@ -831,6 +857,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Unchecked)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -839,7 +866,7 @@ DialogView {
                     }
 
                     C.ComboBox {
-                        Layout.preferredWidth: 400
+                        Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
                         model: [qsTr("Any"), qsTr("None"), qsTr("HDR10"), qsTr("HDR10 Plus"), qsTr("Cie_y")]
                         currentIndex: Chiaki.settings.placeboToneMappingMetadata
@@ -849,6 +876,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(Any)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -857,7 +885,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0
                         to: 4096
                         stepSize: 1
@@ -868,7 +896,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr("%1").arg(parent.value)
                         }
@@ -877,6 +905,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(256)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -885,7 +914,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 0.00
                         to: 2.00
                         stepSize: 0.01
@@ -896,7 +925,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(2))
                         }
@@ -905,6 +934,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(0.30)")
+                        color: Theme.textMuted
                     }
 
                     Label {
@@ -913,7 +943,7 @@ DialogView {
                     }
 
                     C.Slider {
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: Math.round(250 * Theme.s)
                         from: 1.0
                         to: 32.0
                         stepSize: 0.1
@@ -924,7 +954,7 @@ DialogView {
                             anchors {
                                 left: parent.right
                                 verticalCenter: parent.verticalCenter
-                                leftMargin: 10
+                                leftMargin: Theme.space2
                             }
                             text: qsTr(parent.value.toFixed(1))
                         }
@@ -933,6 +963,7 @@ DialogView {
                     Label {
                         Layout.alignment: Qt.AlignRight
                         text: qsTr("(3.5)")
+                        color: Theme.textMuted
                     }
                 }
             }

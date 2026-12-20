@@ -9,14 +9,27 @@
 #include <chiaki/remote/holepunch.h>
 #include <chiaki/session.h>
 #include <chiaki/time.h>
+#include <chiaki/launchspec.h>
 #include "../../lib/src/utils.h"
 
+#include "kbmbindings.h"
+#include "kbminput.h"
+#include "qmlsettings.h"
+#ifdef Q_OS_WIN
+#include "rawmouse.h"
+#endif
+
 #include <QKeyEvent>
+#include <QWheelEvent>
+#include <QGuiApplication>
+#include <QWindow>
+#include <QCursor>
 #include <QMutexLocker>
 #include <QtMath>
 #include <atomic>
 
 #include <algorithm>
+#include <cmath>
 
 #include <cstring>
 
@@ -235,28 +248,47 @@ class SdeckHapticsWorker : public QObject
 };
 #endif
 
-static bool isLocalAddress(QString host)
+
+// Shortens one interleaved int16 frame by `remove` sample frames with linear interpolation, i.e. it
+// plays slightly faster. Used to work off audio backlog: a few % speed-up for a fraction of a second
+// is not audible, unlike dropping a whole 10 ms frame. Returns the number of frames written to out.
+size_t ChiakiAudioCompressFrame(const int16_t *in, size_t frames, int channels, size_t remove, int16_t *out)
 {
-    if(host.contains("."))
-    {
-        if(host.startsWith("10."))
-            return true;
-        else if(host.startsWith("192.168."))
-            return true;
-        for (int j = 16; j < 32; j++)
-        {
-            if(host.startsWith(QString("172.") + QString::number(j) + QString(".")))
-                return true;
-        }
-    }
-    else if(host.contains(":"))
-    {
-        if(host.startsWith("FC", Qt::CaseInsensitive))
-            return true;
-        if(host.startsWith("FD", Qt::CaseInsensitive))
-            return true;
-    }
-    return false;
+	if(channels <= 0 || frames < 2 || remove == 0 || remove >= frames / 2)
+	{
+		if(channels > 0)
+			memcpy(out, in, frames * (size_t)channels * sizeof(int16_t));
+		return frames;
+	}
+	const size_t out_frames = frames - remove;
+	// first and last input samples are kept, so consecutive frames join without a step
+	const double step = (double)(frames - 1) / (double)(out_frames - 1);
+	for(size_t i = 0; i < out_frames; i++)
+	{
+		const double pos = i * step;
+		size_t i0 = (size_t)pos;
+		if(i0 >= frames - 1)
+			i0 = frames - 2;
+		const double f = pos - (double)i0;
+		for(int c = 0; c < channels; c++)
+		{
+			const double a = in[i0 * channels + c];
+			const double b = in[(i0 + 1) * channels + c];
+			const long v = lround(a + (b - a) * f);
+			out[i * channels + c] = (int16_t)qBound(-32768L, v, 32767L);
+		}
+	}
+	return out_frames;
+}
+
+void StreamSession::GetPacketTotals(quint64 *rx, quint64 *lost)
+{
+	uint64_t r = 0, l = 0;
+	chiaki_congestion_control_get_totals(&session.stream_connection.congestion_control, &r, &l);
+	if(rx)
+		*rx = r;
+	if(lost)
+		*lost = l;
 }
 
 StreamSessionConnectInfo::StreamSessionConnectInfo(
@@ -284,12 +316,20 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	log_sanitize = settings->GetLogSanitize();
 	audio_volume = settings->GetAudioVolume();
 	log_file = CreateLogFilename();
-	// local connection
-	if(duid.isEmpty() && isLocalAddress(host))
+	// Home (local) or Away (remote) profile: Settings::ResolveLocation() (location mode, PSN, LAN address)
+	// (QmlBackend::createSession logs the "[location]" line)
+	location_remote = settings->ResolveLocation(duid, host, &location_reason);
+	if(!location_remote)
 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileLocalPS5(): settings->GetVideoProfileLocalPS4();
-	// remote connection
 	else
 		video_profile = chiaki_target_is_ps5(target) ? settings->GetVideoProfileRemotePS5(): settings->GetVideoProfileRemotePS4();
+	{
+		// Adaptive bitrate cap: the configured bitrate; 0 when it is "Automatic" (resolution preset)
+		const unsigned configured = chiaki_target_is_ps5(target)
+			? (location_remote ? settings->GetBitrateRemotePS5() : settings->GetBitrateLocalPS5())
+			: (location_remote ? settings->GetBitrateRemotePS4() : settings->GetBitrateLocalPS4());
+		abr_cap_kbps = configured ? video_profile.bitrate : 0;
+	}
 	this->target = target;
 	this->nickname = std::move(nickname);
 	this->host = std::move(host);
@@ -303,7 +343,8 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	const bool keyboard_controller_enabled_setting = settings->GetKeyboardEnabled();
 	this->keyboard_controller_enabled = keyboard_controller_enabled_setting;
 	this->mouse_touch_enabled = settings->GetMouseTouchEnabled();
-	this->enable_keyboard = false;
+	// PS5 text entry: the console hands its on-screen keyboard to the client (off by default, A15)
+	this->enable_keyboard = settings->GetPs5KeyboardTyping();
 	this->enable_dualsense = true;
 	this->enable_idr_on_fec_failure = settings->GetIDROnFECFailureEnabled();
 	this->rumble_haptics_intensity = settings->GetRumbleHapticsIntensity();
@@ -328,6 +369,12 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	this->psn_account_id = settings->GetPsnAccountId();
 	this->duid = std::move(duid);
 	this->auto_regist = auto_regist;
+	// Fork switches and live-tunable input settings (A5: GetEffective = chiaki_exp.txt override wins).
+	// Reloaded here on the GUI thread, before the session threads exist.
+	chiaki_exp_reload();
+	this->input = StreamInputSettings::FromSettings(settings);
+	this->bt_haptics_enabled = settings->GetEffectiveBtHaptics();
+	this->audio_low_latency = settings->GetEffectiveAudioLowLatency();
 	this->dpad_touch_increment = settings->GetDpadTouchEnabled() ? settings->GetDpadTouchIncrement(): 0;
 	this->dpad_touch_shortcut1 = settings->GetDpadTouchShortcut1();
 	if(this->dpad_touch_shortcut1 > 0)
@@ -341,6 +388,88 @@ StreamSessionConnectInfo::StreamSessionConnectInfo(
 	this->dpad_touch_shortcut4 = settings->GetDpadTouchShortcut4();
 	if(this->dpad_touch_shortcut4 > 0)
 		this->dpad_touch_shortcut4 = 1 << (this->dpad_touch_shortcut4 - 1);
+}
+
+StreamInputSettings StreamInputSettings::FromSettings(Settings *settings)
+{
+	StreamInputSettings s;
+	if(!settings)
+		return s;
+	s.kbm.keyboard_enabled = settings->GetKeyboardEnabled();
+	s.kbm.bindings_json = KbmBindings::EffectiveJson(settings);	// also migrates an old key map (D2)
+	s.kbm.preset = settings->GetKbmPreset();
+	s.kbm.mouse_aim_enabled = settings->GetMouseAimEnabled();
+	s.kbm.sensitivity = settings->GetMouseSensitivity();
+	s.kbm.y_ratio = settings->GetMouseYRatio();
+	s.kbm.invert_y = settings->GetMouseInvertY();
+	s.kbm.curve = settings->GetMouseCurve();
+	s.kbm.boost = settings->GetMouseBoost();
+	s.kbm.anti_deadzone = settings->GetMouseAntiDeadzone();
+	s.kbm.smoothing_ms = settings->GetMouseSmoothing();
+	s.kbm.auto_capture = settings->GetMouseAutoCapture();
+	s.kbm.walk_scale = settings->GetKbmWalkScale();
+	s.kbm.vehicle_json = KbmBindings::EffectiveVehicleJson(settings);
+	s.kbm.vehicle_toggle_input = settings->GetKbmVehicleToggleInput();
+	s.kbm.vehicle_auto_switch = settings->GetKbmVehicleAutoSwitch();
+	s.mouse_touch_enabled = settings->GetMouseTouchEnabled();
+	s.haptic_override = settings->GetHapticOverride();
+	s.rumble_haptics_intensity = settings->GetRumbleHapticsIntensity();
+	s.bt_haptics_gain = static_cast<float>(settings->GetEffectiveBtHapticsGain());
+	s.haptic_gate = static_cast<uint32_t>(settings->GetEffectiveHapticGate());
+	s.rumble_events = settings->GetEffectiveRumbleEvents();
+	s.touchpad_clicks_only = settings->GetTouchpadClicksOnly();
+	return s;
+}
+
+StreamInputSettings StreamInputSettings::FromQmlSettings(QmlSettings *qs)
+{
+	StreamInputSettings s;
+	if(!qs)
+		return s;
+	s.kbm.keyboard_enabled = qs->keyboardEnabled();
+	s.kbm.preset = qs->kbmPreset();
+	s.kbm.bindings_json = qs->kbmBindingsJson();
+	if(s.kbm.bindings_json.isEmpty())
+		s.kbm.bindings_json = KbmBindings::DefaultJson(s.kbm.preset);
+	s.kbm.mouse_aim_enabled = qs->mouseAimEnabled();
+	s.kbm.sensitivity = qs->mouseSensitivity();
+	s.kbm.y_ratio = qs->mouseYRatio();
+	s.kbm.invert_y = qs->mouseInvertY();
+	s.kbm.curve = qs->mouseCurve();
+	s.kbm.boost = qs->mouseBoost();
+	s.kbm.anti_deadzone = qs->mouseAntiDeadzone();
+	s.kbm.smoothing_ms = qs->mouseSmoothing();
+	s.kbm.auto_capture = qs->mouseAutoCapture();
+	s.kbm.walk_scale = qs->kbmWalkScale();
+	s.kbm.vehicle_json = qs->kbmVehicleBindingsJson();
+	if(s.kbm.vehicle_json.isEmpty())
+		s.kbm.vehicle_json = KbmBindings::DefaultVehicleJson(s.kbm.preset);
+	s.kbm.vehicle_toggle_input = qs->kbmVehicleToggleInput();
+	s.kbm.vehicle_auto_switch = qs->kbmVehicleAutoSwitch();
+	s.mouse_touch_enabled = qs->mouseTouchEnabled();
+	s.haptic_override = qs->hapticOverride();
+	s.rumble_haptics_intensity = static_cast<RumbleHapticsIntensity>(qs->rumbleHapticsIntensity());
+	// Same override rules as Settings::GetEffective*, from the cached chiaki_exp.txt (no chiaki_exp_reload
+	// on the GUI thread while the session threads may read the table, decision A5)
+	s.bt_haptics_gain = static_cast<float>(qs->btHapticsGain());
+	s.haptic_gate = static_cast<uint32_t>(qs->hapticGate());
+	s.rumble_events = qs->rumbleEvents();
+	s.touchpad_clicks_only = qs->touchpadClicksOnly();
+	bool ok = false;
+	const QString gain = qs->experimentOverride(QStringLiteral("CHIAKI_EXP_BT_HAPTICS_GAIN")).trimmed();
+	if(!gain.isEmpty())
+	{
+		const double g = gain.toDouble(&ok);
+		if(ok)
+			s.bt_haptics_gain = static_cast<float>(qBound(0.1, g, 4.0));
+	}
+	const QString gate = qs->experimentOverride(QStringLiteral("CHIAKI_EXP_HAPTIC_GATE")).trimmed();
+	if(!gate.isEmpty())
+		s.haptic_gate = static_cast<uint32_t>(qBound(0L, std::strtol(gate.toLatin1().constData(), nullptr, 10), 60000L));
+	const QString events = qs->experimentOverride(QStringLiteral("CHIAKI_EXP_RUMBLE_EVENTS")).trimmed();
+	if(!events.isEmpty())
+		s.rumble_events = std::strtol(events.toLatin1().constData(), nullptr, 10) != 0;
+	return s;
 }
 
 static void AudioSettingsCb(uint32_t channels, uint32_t rate, void *user);
@@ -471,7 +600,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	chiaki_connect_info.host = host_str.constData();
 	chiaki_connect_info.video_profile = connect_info.video_profile;
 	chiaki_connect_info.video_profile_auto_downgrade = true;
-	chiaki_connect_info.enable_keyboard = false;
+	chiaki_connect_info.enable_keyboard = connect_info.enable_keyboard;
 	chiaki_connect_info.enable_idr_on_fec_failure = connect_info.enable_idr_on_fec_failure;
 	chiaki_connect_info.enable_dualsense = connect_info.enable_dualsense;
 	chiaki_connect_info.packet_loss_max = connect_info.packet_loss_max;
@@ -482,7 +611,14 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	dpad_touch_shortcut2 = connect_info.dpad_touch_shortcut2;
 	dpad_touch_shortcut3 = connect_info.dpad_touch_shortcut3;
 	dpad_touch_shortcut4 = connect_info.dpad_touch_shortcut4;
-	haptic_override = connect_info.haptic_override;
+	haptic_override = connect_info.input.haptic_override;
+	bt_haptics_enabled = connect_info.bt_haptics_enabled;
+	bt_haptics_gain = connect_info.input.bt_haptics_gain;
+	haptic_gate = connect_info.input.haptic_gate;
+	rumble_events_enabled = connect_info.input.rumble_events;
+	touchpad_clicks_only = connect_info.input.touchpad_clicks_only;
+	CHIAKI_LOGI(log.GetChiakiLog(), "[input] DualSense touchpad: %s", touchpad_clicks_only.load() ? "clicks only (touches not sent)" : "touches and clicks");
+	audio_lowlat = connect_info.audio_low_latency;
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	if(connect_info.decoder == Decoder::Pi && chiaki_connect_info.video_profile.codec != CHIAKI_CODEC_H264)
 	{
@@ -665,7 +801,60 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		sdeck_timer->start(STEAMDECK_UPDATE_INTERVAL_MS);
 	}
 #endif
-	key_map = connect_info.key_map;
+	// Keyboard & mouse play
+	kbm = new KbmInput(GetChiakiLog(), this);
+	connect(kbm, &KbmInput::StateChanged, this, &StreamSession::SendFeedbackState);
+	connect(kbm, &KbmInput::MicToggleRequested, this, &StreamSession::ToggleMute);
+	connect(kbm, &KbmInput::CaptureToggleRequested, this, [this] { setMouseCaptured(!mouse_captured); });
+	connect(kbm, &KbmInput::ReleaseComboPressed, this, [this] {
+		CHIAKI_LOGI(GetChiakiLog(), "[kbm] Ctrl+Alt: mouse released");
+		setMouseCaptured(false);
+	});
+	connect(kbm, &KbmInput::ActiveChanged, this, &StreamSession::KbmActiveChanged);
+	connect(kbm, &KbmInput::LayerChanged, this, &StreamSession::KbmLayerChanged);
+	kbm->SetConfig(connect_info.input.kbm);
+#ifdef Q_OS_WIN
+	raw_mouse = new RawMouse(this);
+	connect(raw_mouse, &RawMouse::Motion, kbm, &KbmInput::HandleMouseMotion);
+	connect(raw_mouse, &RawMouse::ButtonChanged, this, [this](int button, bool down) {
+		static const char *names[] = { "mouse:left", "mouse:right", "mouse:middle", "mouse:x1", "mouse:x2" };
+		if(button >= 0 && button < 5 && mouse_captured)
+			kbm->HandleMouseButton(QString::fromLatin1(names[button]), down);
+	});
+	connect(raw_mouse, &RawMouse::WheelMoved, this, [this](int delta, bool horizontal) {
+		if(!mouse_captured)
+			return;
+		static int acc_y = 0, acc_x = 0;
+		int &acc = horizontal ? acc_x : acc_y;
+		acc += delta;
+		const int notches = acc / 120;
+		acc -= notches * 120;
+		if(notches)
+			kbm->HandleWheel(horizontal ? 0 : notches, horizontal ? notches : 0);
+	});
+	connect(raw_mouse, &RawMouse::CaptureLost, this, [this] {
+		CHIAKI_LOGI(GetChiakiLog(), "[kbm] window deactivated: mouse released");
+		HandleFocusLost();
+	});
+#endif
+	// Stuck-input fix: anything that takes the keyboard away releases every held input
+	connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+		if(state != Qt::ApplicationActive)
+			HandleFocusLost();
+	});
+	connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](QWindow *w) {
+		if(!w)
+			HandleFocusLost();
+	});
+	// ClipCursor must never outlive the app
+	connect(qGuiApp, &QCoreApplication::aboutToQuit, this, [this] { setMouseCaptured(false); });
+	ApplyInputSettings(connect_info.input);
+	{
+		QTimer *audio_stats_timer = new QTimer(this);
+		connect(audio_stats_timer, &QTimer::timeout, this, &StreamSession::UpdateAudioStats);
+		audio_stats_timer->start(1000);
+	}
+
 	if (connect_info.enable_dualsense)
 	{
 		InitHaptics();
@@ -713,6 +902,10 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 StreamSession::~StreamSession()
 {
+#ifdef Q_OS_WIN
+	if(raw_mouse)
+		raw_mouse->Detach();	// ClipCursor(nullptr), raw input off, window procedure restored
+#endif
 	mic_active.storeRelaxed(false);
 	StopAudioOutDrainThread();
 	if(audio_out)
@@ -731,6 +924,9 @@ StreamSession::~StreamSession()
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
 	StopSdeckHaptics();
 #endif
+	// Stop the sender now (it logs); it is deleted once the session threads that push into it are joined
+	if(bt_haptics)
+		bt_haptics->Stop();
 
 	// Prepare log for shutdown BEFORE joining session threads
 	// This prevents crashes from log callbacks during shutdown
@@ -744,6 +940,8 @@ StreamSession::~StreamSession()
 		chiaki_session_join(&session);
 	}
 	chiaki_session_fini(&session);
+	delete bt_haptics;
+	bt_haptics = nullptr;
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
 #if CHIAKI_GUI_ENABLE_SPEEX
@@ -898,8 +1096,40 @@ void StreamSession::GoHome()
 	chiaki_session_go_home(&session);
 }
 
+static QString MouseButtonInput(Qt::MouseButton button)
+{
+	switch(button)
+	{
+		case Qt::LeftButton: return QStringLiteral("mouse:left");
+		case Qt::RightButton: return QStringLiteral("mouse:right");
+		case Qt::MiddleButton: return QStringLiteral("mouse:middle");
+		case Qt::BackButton: return QStringLiteral("mouse:x1");
+		case Qt::ForwardButton: return QStringLiteral("mouse:x2");
+		default: return QString();
+	}
+}
+
 void StreamSession::HandleMousePressEvent(QMouseEvent *event)
 {
+	if(mouse_captured)
+	{
+#ifndef Q_OS_WIN
+		// No raw input here: buttons come from Qt while captured
+		kbm->HandleMouseButton(MouseButtonInput(event->button()), true);
+#endif
+		// On Windows buttons come from raw input; the Qt event would count twice
+		return;
+	}
+	// Mouse aim: a left click in the picture captures the mouse; the click itself is not sent
+	if(event->button() == Qt::LeftButton && click_to_capture)
+	{
+		setMouseCaptured(true);
+		if(mouse_captured)
+		{
+			swallow_left_release = true;
+			return;
+		}
+	}
 	if(!mouse_touch_enabled)
 		return;
 	// left button for touchpad gestures, others => touchpad click
@@ -910,6 +1140,18 @@ void StreamSession::HandleMousePressEvent(QMouseEvent *event)
 
 void StreamSession::HandleMouseReleaseEvent(QMouseEvent *event)
 {
+	if(mouse_captured)
+	{
+#ifndef Q_OS_WIN
+		kbm->HandleMouseButton(MouseButtonInput(event->button()), false);
+#endif
+		return;
+	}
+	if(swallow_left_release && event->button() == Qt::LeftButton)
+	{
+		swallow_left_release = false;
+		return;
+	}
 	if(!mouse_touch_enabled)
 		return;
 	// left button => end of touchpad gesture
@@ -927,10 +1169,38 @@ void StreamSession::HandleMouseReleaseEvent(QMouseEvent *event)
 
 void StreamSession::HandleMouseMoveEvent(QMouseEvent *event, qreal width, qreal height)
 {
+	if(mouse_captured)
+	{
+#ifndef Q_OS_WIN
+		// Fallback pointer lock: the motion is the offset from the previous position, and the pointer is
+		// warped back to the window centre. The previous position becomes the centre only when the warp
+		// really moved the pointer, so a platform that ignores the warp cannot make the aim run away.
+		if(QWindow *w = StreamWindow())
+		{
+			const QPointF pos = event->position();
+			const QPointF d = pos - capture_last_pos;
+			if(qAbs(d.x()) >= 1.0 || qAbs(d.y()) >= 1.0)
+			{
+				const int dx = qRound(d.x()), dy = qRound(d.y());
+				capture_last_pos += QPointF(dx, dy);
+				const QPointF centre(w->width() / 2.0, w->height() / 2.0);
+				const QPoint target = w->mapToGlobal(centre.toPoint());
+				QCursor::setPos(target);
+				if((QCursor::pos() - target).manhattanLength() <= 2)
+					capture_last_pos = centre;
+				kbm->HandleMouseMotion(dx, dy);
+			}
+		}
+#else
+		Q_UNUSED(width);
+		Q_UNUSED(height);
+#endif
+		return;
+	}
 	if(!mouse_touch_enabled)
 		return;
 	// left button with move => touchpad gesture, otherwise ignore
-	if (event->buttons() == Qt::LeftButton)
+	if (event->buttons() == Qt::LeftButton && !swallow_left_release)
 	{
 		float x = std::clamp(0.0, event->scenePosition().x(), width);
 		float y = std::clamp(0.0, event->scenePosition().y(), height);
@@ -949,56 +1219,17 @@ void StreamSession::HandleKeyboardEvent(QKeyEvent *event)
 {
 	if(!keyboard_controller_enabled)
 		return;
-	if(key_map.contains(Qt::Key(event->key())) == false)
-		return;
-
-	if(event->isAutoRepeat())
-		return;
-
-	int button = key_map[Qt::Key(event->key())];
-	bool press_event = event->type() == QEvent::Type::KeyPress;
-
-	switch(button)
-	{
-		case CHIAKI_CONTROLLER_ANALOG_BUTTON_L2:
-			keyboard_state.l2_state = press_event ? 0xff : 0;
-			break;
-		case CHIAKI_CONTROLLER_ANALOG_BUTTON_R2:
-			keyboard_state.r2_state = press_event ? 0xff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_RIGHT_Y_UP):
-			keyboard_state.right_y = press_event ? -0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_RIGHT_Y_DOWN):
-			keyboard_state.right_y = press_event ? 0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_RIGHT_X_UP):
-			keyboard_state.right_x = press_event ? 0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_RIGHT_X_DOWN):
-			keyboard_state.right_x = press_event ? -0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_LEFT_Y_UP):
-			keyboard_state.left_y = press_event ? -0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_LEFT_Y_DOWN):
-			keyboard_state.left_y = press_event ? 0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_LEFT_X_UP):
-			keyboard_state.left_x = press_event ? 0x7fff : 0;
-			break;
-		case static_cast<int>(ControllerButtonExt::ANALOG_STICK_LEFT_X_DOWN):
-			keyboard_state.left_x = press_event ? -0x7fff : 0;
-			break;
-		default:
-			if(press_event)
-				keyboard_state.buttons |= button;
-			else
-				keyboard_state.buttons &= ~button;
-			break;
-	}
-
-	SendFeedbackState();
+	// Bindings by physical key (scan code), auto-repeat ignored (KbmInput). The release combo
+	// (left Ctrl + left Alt) and the AltGr fake Ctrl are handled there too.
+	bool fake_left_ctrl = false;
+#ifdef Q_OS_WIN
+	if(raw_mouse && event->type() == QEvent::KeyPress && KbmBindings::PhysicalKey(event) == 0x1d)
+		fake_left_ctrl = raw_mouse->IsFakeLeftCtrl(event->timestamp());
+#endif
+	const bool was_used = kbm->KeyUsedThisSession();
+	kbm->HandleKey(event, fake_left_ctrl);
+	if(!was_used && kbm->KeyUsedThisSession())
+		UpdateClickToCapture();
 }
 
 void StreamSession::HandleTouchEvent(QTouchEvent *event, qreal width, qreal height)
@@ -1167,6 +1398,8 @@ void StreamSession::UpdateGamepads()
 		{
 			CHIAKI_LOGI(log.GetChiakiLog(), "Controller %d disconnected", controller->GetDeviceID());
 			controllers.remove(controller_id);
+			if(controller_id == bt_haptics_controller)
+				StopBtHaptics();
 			if (controller->IsDualSense() || controller->IsDualSenseEdge())
 			{
 				DisconnectHaptics();
@@ -1222,6 +1455,12 @@ void StreamSession::UpdateGamepads()
 				uint8_t trigger_intensity = (ps5_trigger_intensity < 0) ? 0xF0 : ps5_trigger_intensity;
 				uint8_t rumble_intensity = (ps5_rumble_intensity < 0) ? 0x0F : ps5_rumble_intensity;
 				controller->SetDualsenseMic(muted);
+				if(controller->IsBluetoothDualSense())
+				{
+					// Let SDL finish the Bluetooth enhanced-report handshake first
+					QTimer::singleShot(1200, this, [this, controller_id] { StartBtHaptics(controller_id); });
+					continue;
+				}
 				if(this->haptics_output > 0)
 					continue;
 				// Connect haptics audio device with a delay to give the sound system time to set up
@@ -1229,8 +1468,55 @@ void StreamSession::UpdateGamepads()
 			}
 		}
 	}
+	UpdateClickToCapture();
 	SendFeedbackState();
 #endif
+}
+
+void StreamSession::StartBtHaptics(int controller_id)
+{
+	if(bt_haptics && bt_haptics->IsRunning())
+		return;
+	auto controller = controllers.value(controller_id);
+	if(!controller || !controller->IsBluetoothDualSense())
+		return;
+	// settings/bt_haptics (CHIAKI_EXP_BT_HAPTICS in chiaki_exp.txt overrides it), read at session start
+	if(!bt_haptics_enabled)
+	{
+		CHIAKI_LOGI(log.GetChiakiLog(), "[bt-haptics] off (setting or CHIAKI_EXP_BT_HAPTICS=0), using rumble from haptics");
+		return;
+	}
+	const QString path = controller->GetHidPath();
+	if(path.isEmpty())
+	{
+		CHIAKI_LOGW(log.GetChiakiLog(), "[bt-haptics] the DualSense has no HID path, using rumble from haptics");
+		return;
+	}
+	if(!bt_haptics)
+	{
+		ChiakiLog *clog = log.GetChiakiLog();
+		bt_haptics = new DualSenseBtHaptics([clog](int level, const std::string &msg) {
+			if(level >= 2)
+				CHIAKI_LOGE(clog, "%s", msg.c_str());
+			else if(level == 1)
+				CHIAKI_LOGW(clog, "%s", msg.c_str());
+			else
+				CHIAKI_LOGI(clog, "%s", msg.c_str());
+		});
+	}
+	controller->SetDualSenseAudioHaptics(muted);
+	if(bt_haptics->Start(path.toStdString()))
+	{
+		bt_haptics_controller = controller_id;
+		CHIAKI_LOGI(log.GetChiakiLog(), "[bt-haptics] controller %d, gain %.2f x intensity %.2f", controller_id, (double)bt_haptics_gain.load(), (double)haptic_override.load());
+	}
+}
+
+void StreamSession::StopBtHaptics()
+{
+	if(bt_haptics)
+		bt_haptics->Stop();
+	bt_haptics_controller = -1;
 }
 
 void StreamSession::WaitHaptics()
@@ -1266,61 +1552,17 @@ void StreamSession::RetryHaptics(quint64 generation)
 
 void StreamSession::DpadSendFeedbackState()
 {
-	ChiakiControllerState state;
-	chiaki_controller_state_set_idle(&state);
-
-#if CHIAKI_GUI_ENABLE_SETSU
-	// setsu is the one that potentially has gyro/accel/orient so copy that directly first
-	state = setsu_state;
-#endif
-
-	for(auto controller : controllers)
-	{
-		auto controller_state = controller->GetState();
-		chiaki_controller_state_or(&state, &state, &controller_state);
-	}
-
-#if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
-	chiaki_controller_state_or(&state, &state, &sdeck_state);
-#endif
-	chiaki_controller_state_or(&state, &state, &keyboard_state);
-	chiaki_controller_state_or(&state, &state, &touch_state);
-
-	if(input_block)
-	{
-		// Only unblock input after all buttons were released
-		if(input_block == 2 && !state.buttons)
-			input_block = 0;
-		else
-		{
-			chiaki_controller_state_set_idle(&state);
-			chiaki_controller_state_set_idle(&keyboard_state);
-		}
-	}
-	if((dpad_touch_shortcut1 || dpad_touch_shortcut2 || dpad_touch_shortcut3 || dpad_touch_shortcut4) && (!dpad_touch_shortcut1 || (state.buttons & dpad_touch_shortcut1)) && (!dpad_touch_shortcut2 || (state.buttons & dpad_touch_shortcut2)) && (!dpad_touch_shortcut3 || (state.buttons & dpad_touch_shortcut3)) && (!dpad_touch_shortcut4 || (state.buttons & dpad_touch_shortcut4)))
-	{
-		if(!dpad_regular_touch_switched)
-		{
-			dpad_regular_touch_switched = true;
-			dpad_regular = !dpad_regular;
-		}
-	}
-	else
-		dpad_regular_touch_switched = false;
-	if(dpad_touch_increment && !dpad_regular && (state.buttons & (CHIAKI_CONTROLLER_BUTTON_DPAD_DOWN | CHIAKI_CONTROLLER_BUTTON_DPAD_LEFT | CHIAKI_CONTROLLER_BUTTON_DPAD_RIGHT | CHIAKI_CONTROLLER_BUTTON_DPAD_UP)))
-	{
-		HandleDpadTouchEvent(&state, true);
-	}
-	else
-	{
-		if(dpad_touch_id >= 0 && !dpad_touch_stop_timer->isActive())
-			dpad_touch_stop_timer->start(NEW_DPAD_TOUCH_INTERVAL_MS);
-	}
-	chiaki_controller_state_or(&state, &state, &dpad_touch_state);
-	chiaki_session_set_controller_state(&session, &state);
+	BuildAndSendState(true);
 }
 
 void StreamSession::SendFeedbackState()
+{
+	BuildAndSendState(false);
+}
+
+// The one place the state sent to the console is built (decision A13): controllers, keyboard / mouse,
+// touch, d-pad touch. from_dpad_timer: called by the d-pad touch timer (placeholder touch handling).
+void StreamSession::BuildAndSendState(bool from_dpad_timer)
 {
 	ChiakiControllerState state;
 	chiaki_controller_state_set_idle(&state);
@@ -1333,6 +1575,12 @@ void StreamSession::SendFeedbackState()
 	for(auto controller : controllers)
 	{
 		auto controller_state = controller->GetState();
+		if(touchpad_clicks_only)
+		{
+			// Only the physical click (CHIAKI_CONTROLLER_BUTTON_TOUCHPAD) goes on; finger positions are dropped
+			for(size_t i = 0; i < CHIAKI_CONTROLLER_TOUCHES_MAX; i++)
+				controller_state.touches[i].id = -1;
+		}
 		chiaki_controller_state_or(&state, &state, &controller_state);
 	}
 
@@ -1340,6 +1588,12 @@ void StreamSession::SendFeedbackState()
 	chiaki_controller_state_or(&state, &state, &sdeck_state);
 #endif
 	chiaki_controller_state_or(&state, &state, &keyboard_state);
+	if(kbm)
+	{
+		// keys / mouse buttons OR-ed like any controller; the mouse owns the right stick while in use
+		kbm->OrInto(&state);
+		kbm->ApplyMouseAim(&state);
+	}
 	chiaki_controller_state_or(&state, &state, &touch_state);
 
 	if(input_block)
@@ -1351,6 +1605,9 @@ void StreamSession::SendFeedbackState()
 		{
 			chiaki_controller_state_set_idle(&state);
 			chiaki_controller_state_set_idle(&keyboard_state);
+			mouse_touch_id = -1;
+			if(kbm)
+				kbm->ReleaseAll(false);	// held keys, toggles, mouse stick; stops the aim timer
 		}
 	}
 	if((dpad_touch_shortcut1 || dpad_touch_shortcut2 || dpad_touch_shortcut3 || dpad_touch_shortcut4) && (!dpad_touch_shortcut1 || (state.buttons & dpad_touch_shortcut1)) && (!dpad_touch_shortcut2 || (state.buttons & dpad_touch_shortcut2)) && (!dpad_touch_shortcut3 || (state.buttons & dpad_touch_shortcut3)) && (!dpad_touch_shortcut4 || (state.buttons & dpad_touch_shortcut4)))
@@ -1365,7 +1622,7 @@ void StreamSession::SendFeedbackState()
 		dpad_regular_touch_switched = false;
 	if(dpad_touch_increment && !dpad_regular && (state.buttons & (CHIAKI_CONTROLLER_BUTTON_DPAD_DOWN | CHIAKI_CONTROLLER_BUTTON_DPAD_LEFT | CHIAKI_CONTROLLER_BUTTON_DPAD_RIGHT | CHIAKI_CONTROLLER_BUTTON_DPAD_UP)))
 	{
-		HandleDpadTouchEvent(&state);
+		HandleDpadTouchEvent(&state, from_dpad_timer);
 	}
 	else
 	{
@@ -1398,20 +1655,50 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 
 	SDL_AudioSpec spec = {0};
 	spec.freq = rate;
+	audio_out_rate = rate;
 	spec.channels = channels;
 	spec.format = AUDIO_S16SYS;
 	audio_out_sample_size = sizeof(int16_t) * channels;
-	spec.samples = audio_buffer_size / audio_out_sample_size;
+	// audio_lowlat: settings/audio_low_latency (CHIAKI_EXP_AUDIO_LOWLAT=0 overrides), set at session start
+	int allowed_changes = 0;
+	if(audio_lowlat)
+	{
+#ifdef Q_OS_WIN
+		// 10 ms device period; the jitter cushion lives in the queue (see AudioOutTargetBytes).
+		spec.samples = (Uint16)qMax(128u, rate / 100);
+#else
+		// Only tuned on WASAPI. Elsewhere ask for a power-of-two period (512 frames, about 10.7 ms at 48 kHz)
+		// and let the backend (PipeWire/PulseAudio, CoreAudio) pick its own; the device size below
+		// then comes from what was obtained.
+		spec.samples = 512;
+		allowed_changes = SDL_AUDIO_ALLOW_SAMPLES_CHANGE;
+#endif
+		audio_target_ms = 40.0;
+		audio_frames_total = 0;
+		audio_safety_ms = 10.0;
+		audio_window_min_ms = audio_prev_min_ms = 1e9;
+		audio_last_bump_us = audio_last_trim_us = 0;
+		audio_big_gaps.clear();
+		audio_gap_floor_ms = 0.0;
+		audio_last_big_gap_us = 0;
+		audio_splice_pending = false;
+		audio_gap_hist_us.clear();
+		audio_gap_hist_pos = 0;
+	}
+	else
+		spec.samples = audio_buffer_size / audio_out_sample_size;
+	audio_out_device_bytes = (size_t)spec.samples * audio_out_sample_size;
+	audio_out_target_bytes = (size_t)(audio_target_ms * rate / 1000.0) * audio_out_sample_size;
 
 	SDL_AudioSpec obtained;
-	audio_out = SDL_OpenAudioDevice(audio_out_device_name.isEmpty() ? nullptr : qUtf8Printable(audio_out_device_name), false, &spec, &obtained, false);
+	audio_out = SDL_OpenAudioDevice(audio_out_device_name.isEmpty() ? nullptr : qUtf8Printable(audio_out_device_name), false, &spec, &obtained, allowed_changes);
 	if(!audio_out)
 	{
 		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open Audio Output Device '%s': %s", qPrintable(audio_out_device_name), SDL_GetError());
 		if(audio_out_device_name.isEmpty())
 			return;
 		audio_out_device_name.clear();
-		audio_out = SDL_OpenAudioDevice(nullptr, false, &spec, &obtained, false);
+		audio_out = SDL_OpenAudioDevice(nullptr, false, &spec, &obtained, allowed_changes);
 		if(!audio_out)
 		{
 			CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open default Audio Output Device: %s", SDL_GetError());
@@ -1420,6 +1707,12 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	}
 	if(audio_out_device_name.isEmpty())
 		audio_out_device_name = "Auto";
+	if(allowed_changes & SDL_AUDIO_ALLOW_SAMPLES_CHANGE)
+	{
+		if(obtained.samples)
+			audio_out_device_bytes = (size_t)obtained.samples * audio_out_sample_size;
+		CHIAKI_LOGI(log.GetChiakiLog(), "[audio] device period %u frames (requested %u)", (unsigned)obtained.samples, (unsigned)spec.samples);
+	}
 
 	if(obtained.format != spec.format || obtained.channels != spec.channels || obtained.freq != spec.freq)
 		CHIAKI_LOGW(log.GetChiakiLog(),
@@ -1438,8 +1731,9 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	SDL_PauseAudioDevice(audio_out, 0);
 	StartAudioOutDrainThread();
 
-	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u",
-				qPrintable(audio_out_device_name), obtained.channels, obtained.freq, obtained.size);
+	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u (%s)",
+				qPrintable(audio_out_device_name), obtained.channels, obtained.freq, obtained.size,
+				audio_lowlat ? "low latency: 10 ms device buffer, adaptive queue" : "fixed queue");
 }
 
 void StreamSession::InitMic(unsigned int channels, unsigned int rate)
@@ -1815,17 +2109,43 @@ void StreamSession::ConnectRumbleHaptics()
 	rumble_haptics = {};
 	rumble_haptics.reserve(20);
 	connect(this, &StreamSession::RumbleHapticPushed, this, &StreamSession::QueueRumbleHaptics);
-	auto rumble_haptics_interval = RUMBLE_HAPTICS_PACKETS_PER_RUMBLE * 10;
+	// DualSense haptics (an audio waveform) turned into plain rumble, for controllers that cannot
+	// play the waveform (DualSense over Bluetooth, other pads). Every 10 ms all waiting packets are
+	// taken (the old code took 3 per 30 ms, so a burst built a queue and the rumble ran late and
+	// kept going after the effect ended), the loudest one sets the level, it rises at once and fades
+	// over ~40 ms instead of chopping on and off, and the controller is only updated on a real change.
+	rumble_haptics_level = 0.0f;
+	rumble_haptics_sent = 0;
+	// haptic_gate / rumble_events_enabled: settings (chiaki_exp.txt overrides), live via reloadInputSettings
+	CHIAKI_LOGI(log.GetChiakiLog(), "[haptics] rumble from haptics: gate %u, game rumble events %s", haptic_gate.load(), rumble_events_enabled.load() ? "on" : "off");
+	auto haptic_stats_timer = new QTimer(this);
+	connect(haptic_stats_timer, &QTimer::timeout, this, [this]{
+		const int pkts = stat_haptic_pkts.exchange(0), passed = stat_haptic_passed.exchange(0);
+		const int hmax = stat_haptic_max.exchange(0), revents = stat_rumble_events.exchange(0), rmax = stat_rumble_max.exchange(0);
+		if(pkts || revents)
+			CHIAKI_LOGI(log.GetChiakiLog(), "[haptics] 5s: haptic packets %d, above gate %d, max level %d (gate %u); game rumble events %d, max %d",
+				pkts, passed, hmax, haptic_gate.load(), revents, rmax);
+	});
+	haptic_stats_timer->start(5000);
+	auto rumble_haptics_interval = 10;
 	auto rumble_haptics_timer = new QTimer(this);
+	rumble_haptics_timer->setTimerType(Qt::PreciseTimer);
 	connect(rumble_haptics_timer, &QTimer::timeout, this, [this]{
-		bool changed = false;
-		uint32_t strength = 0;
-		for(size_t i = 0; i < RUMBLE_HAPTICS_PACKETS_PER_RUMBLE; i++)
-		{
-			if(!rumble_haptics.isEmpty())
-				strength += rumble_haptics.dequeue();
-		}
-		strength /= RUMBLE_HAPTICS_PACKETS_PER_RUMBLE;
+		uint32_t peak = 0;
+		while(!rumble_haptics.isEmpty())
+			peak = qMax<uint32_t>(peak, rumble_haptics.dequeue());
+		if(peak >= rumble_haptics_level)
+			rumble_haptics_level = static_cast<float>(peak);
+		else
+			rumble_haptics_level = rumble_haptics_level * 0.75f + static_cast<float>(peak) * 0.25f;
+		if(rumble_haptics_level < 300.0f)
+			rumble_haptics_level = 0.0f;
+		const uint16_t level = static_cast<uint16_t>(qMin(65535.0f, rumble_haptics_level));
+		const int diff = qAbs(static_cast<int>(level) - static_cast<int>(rumble_haptics_sent));
+		if(diff < 1024 && !(level == 0 && rumble_haptics_sent != 0))
+			return;
+		rumble_haptics_sent = level;
+		const uint32_t strength = level;
 		QMetaObject::invokeMethod(this, [this, strength]() {
 			for(auto controller : controllers)
 			{
@@ -1958,17 +2278,193 @@ void StreamSession::StopSdeckHaptics()
 
 void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
-	if(!audio_out || !audio_volume)
+	if(!audio_out)
 		return;
+	if(!audio_volume)
+	{
+		// Muted: the first frame after unmuting must not count the mute as a network gap (it would set
+		// the gap floor to 45 ms and pause catch-up), so restart the gap measurement like a new session.
+		audio_stat_last_push_us = 0;
+		return;
+	}
 
 	QByteArray buf((int)(samples_count * audio_out_sample_size), 0);
+	bool drop_frame = false;
+	bool pad_frame = false;
+	size_t compress_frames = 0; // backlog: play this frame slightly faster (see below)
+
+	{
+		// [audio] stats: how much audio waits before it is heard, how evenly packets arrive, gaps.
+		const int64_t now = (int64_t)chiaki_time_now_monotonic_us();
+		const double rate = audio_out_rate ? (double)audio_out_rate : 48000.0;
+		const double bytes_per_ms = audio_out_sample_size * rate / 1000.0;
+		size_t ring_fill;
+		{
+			QMutexLocker locker(&audio_out_ring_mutex);
+			ring_fill = audio_out_ring_fill;
+		}
+		const Uint32 sdl_queued = SDL_GetQueuedAudioSize(audio_out);
+		const double queued_ms = (sdl_queued + ring_fill) / bytes_per_ms;
+		if(audio_stat_last_push_us && sdl_queued == 0 && ring_fill == 0)
+		{
+			audio_stat_starved++;
+			audio_pub_starves.fetch_add(1, std::memory_order_relaxed);
+		}
+		audio_stat_frame_ms = samples_count * 1000.0 / rate;
+		if(audio_stat_last_push_us)
+		{
+			const int64_t gap = now - audio_stat_last_push_us;
+			audio_stat_gaps_us.push_back(gap);
+			audio_stat_gap_max_ms = qMax(audio_stat_gap_max_ms, gap / 1000.0);
+			if(audio_lowlat)
+			{
+				// Queue target = p95 packet gap (last ~2 s) + one frame, 20..80 ms. Grows at once,
+				// shrinks by 2 ms per second; a starved device adds 10 ms right away.
+				if(audio_gap_hist_us.size() < 200)
+					audio_gap_hist_us.push_back(gap);
+				else
+					audio_gap_hist_us[audio_gap_hist_pos] = gap;
+				audio_gap_hist_pos = (audio_gap_hist_pos + 1) % 200;
+				audio_frames_total++;
+				const bool starved_now = audio_frames_total > 100 && sdl_queued == 0 && ring_fill == 0;
+				double target = audio_target_ms;
+				// Gap-aware floor. The PSN stream stalls for 50-95 ms every ~20 s in bursts; the starvation
+				// bump below reacted only after each dropout and then decayed back before the next stall
+				// (2026-12-06 logs: ~3.5 dropouts/min). Remember the large gaps of the last 45 s and keep
+				// the queue minimum at min(45, 1.2 * largest gap - 10) ms. Simulated against those logs
+				// (scratchpad audiotest/sim7_final): -60..-70 % silence, -50..-67 % dropouts, +15..17 ms
+				// average audio delay (together with the catch-up pause below).
+				const double gap_ms = gap / 1000.0;
+				if(gap_ms >= 25.0)
+					audio_big_gaps.emplace_back(now, gap_ms);
+				if(gap_ms >= 40.0)
+					audio_last_big_gap_us = now;
+				while(!audio_big_gaps.empty() && audio_big_gaps.front().first < now - 45000000)
+					audio_big_gaps.pop_front();
+				double gap_peak_ms = 0.0;
+				for(const auto &g : audio_big_gaps)
+					gap_peak_ms = qMax(gap_peak_ms, g.second);
+				audio_gap_floor_ms = gap_peak_ms > 0.0 ? qMin(45.0, 1.2 * gap_peak_ms - 10.0) : 0.0;
+				// Backlog control. A network gap makes the device play silence, and the late packets
+				// then sit in the queue for good (input and output run at the same rate), so latency
+				// only ever grows. Track the lowest queue level per second: whatever stays above the
+				// safety margin is pure delay, and a 10 ms frame is dropped (preferably a quiet one).
+				// The margin grows by 10 ms when the device ran dry (at most every 500 ms, max 40 ms)
+				// and shrinks by 0.5 ms per second (min 5 ms).
+				if(starved_now && now - audio_last_bump_us > 500000)
+				{
+					audio_safety_ms = qMin(40.0, audio_safety_ms + 10.0);
+					audio_last_bump_us = now;
+					// The device just played silence anyway: 10 ms more of it right here is not heard,
+					// and gives the queue the cushion the new margin asks for.
+					if(audio_safety_ms < 40.0 || audio_prev_min_ms < qMax(audio_safety_ms, audio_gap_floor_ms))
+						pad_frame = true;
+				}
+				if(queued_ms < audio_window_min_ms - audio_removed_since_min_ms)
+				{
+					audio_window_min_ms = queued_ms;
+					audio_removed_since_min_ms = 0.0; // removals before this reading are already in it
+				}
+				if(audio_frames_total % 100 == 0)
+				{
+					// removals made after the window's low point are not in it yet: do not count them twice
+					audio_prev_min_ms = qMax(0.0, audio_window_min_ms - audio_removed_since_min_ms);
+					audio_window_min_ms = 1e9;
+					audio_removed_since_min_ms = 0.0;
+					audio_safety_ms = qMax(5.0, audio_safety_ms - 0.5);
+				}
+				const double frame_ms = samples_count * 1000.0 / rate;
+				// Lowest queue level known: last second's minimum, or a lower reading in this second
+				// (e.g. right after an underrun), minus what was removed since.
+				const double eff_min = qMin(audio_prev_min_ms, audio_window_min_ms - audio_removed_since_min_ms);
+				const double slack = eff_min - qMax(audio_safety_ms, audio_gap_floor_ms);
+				if(eff_min < 1e8 && !pad_frame && slack >= frame_ms && now - audio_last_trim_us > 100000)
+				{
+					int peak = 0;
+					for(size_t i = 0; i < samples_count * (audio_out_sample_size / sizeof(int16_t)); i++)
+						peak = qMax(peak, qAbs((int)og_buf[i]));
+					if(peak < 800 || slack >= 3 * frame_ms)
+					{
+						audio_prev_min_ms -= frame_ms;
+						audio_removed_since_min_ms += frame_ms;
+						audio_last_trim_us = now;
+						audio_stat_trimmed++;
+						drop_frame = true;
+					}
+				}
+				// Smaller backlogs, and loud frames, are worked off by playing slightly faster: 1 % below
+				// 5 ms of slack, 2 % above (pitch +17/+34 cents for a fraction of a second). The 10 ms frame
+				// drop above could never remove the last 0..10 ms. Only on a calm network (no underrun for
+				// 10 s): with frequent stalls it only traded latency for more dropouts (simulated).
+				// Also paused for 30 s after any arrival gap >= 40 ms: it drained the queue to the margin
+				// right before the next stall (seen in the 2026-12-06 logs).
+				// Accounting is done at queue_audio.
+				if(!drop_frame && !pad_frame && eff_min < 1e8 && slack >= 1.0 && now - audio_last_bump_us > 10000000
+				   && (!audio_last_big_gap_us || now - audio_last_big_gap_us >= 30000000))
+				{
+					const double rm_ms = qMin(slack, frame_ms * (slack >= 5.0 ? 0.02 : 0.01));
+					compress_frames = (size_t)(rm_ms * rate / 1000.0);
+				}
+				if(audio_frames_total % 100 == 0 && audio_gap_hist_us.size() >= 100)
+				{
+					std::vector<int64_t> g = audio_gap_hist_us;
+					std::sort(g.begin(), g.end());
+					const double want = qBound(20.0, g[g.size() * 95 / 100] / 1000.0 + samples_count * 1000.0 / rate, 80.0);
+					target = want > target ? want : qMax(want, target - 2.0);
+				}
+				if(target != audio_target_ms)
+				{
+					audio_target_ms = target;
+					audio_out_target_bytes = (size_t)(target * rate / 1000.0) * audio_out_sample_size;
+				}
+			}
+		}
+		audio_stat_last_push_us = now;
+		// audioStats (QML stats overlay), read once a second on the GUI thread
+		audio_pub_queue_x10.store(static_cast<int>(queued_ms * 10.0), std::memory_order_relaxed);
+		audio_pub_target_x10.store(static_cast<int>(AudioOutTargetBytes() / bytes_per_ms * 10.0), std::memory_order_relaxed);
+		audio_pub_safety_x10.store(static_cast<int>(audio_safety_ms * 10.0), std::memory_order_relaxed);
+		audio_stat_frames++;
+		audio_stat_queued_sum_ms += queued_ms;
+		audio_stat_queued_max_ms = qMax(audio_stat_queued_max_ms, queued_ms);
+		audio_stat_queued_min_ms = qMin(audio_stat_queued_min_ms, queued_ms);
+		if(!audio_stat_window_us)
+			audio_stat_window_us = now;
+		if(now - audio_stat_window_us >= 5000000)
+		{
+			std::vector<int64_t> g = audio_stat_gaps_us;
+			std::sort(g.begin(), g.end());
+			const double p50 = g.empty() ? 0 : g[g.size() / 2] / 1000.0;
+			const double p95 = g.empty() ? 0 : g[g.size() * 95 / 100] / 1000.0;
+			CHIAKI_LOGI(log.GetChiakiLog(),
+				"[audio] frames=%d frame_ms=%.1f queued_ms avg=%.1f min=%.1f max=%.1f arrival_gap_ms p50=%.1f p95=%.1f max=%.1f starved=%d cleared=%d trimmed=%d caught_up_ms=%.1f safety_ms=%.1f device_buffer_ms=%.1f queue_target_ms=%.1f gap_floor_ms=%.1f",
+				audio_stat_frames, audio_stat_frame_ms, audio_stat_queued_sum_ms / audio_stat_frames,
+				audio_stat_queued_min_ms, audio_stat_queued_max_ms, p50, p95, audio_stat_gap_max_ms,
+				audio_stat_starved, audio_stat_clears, audio_stat_trimmed, audio_stat_caughtup_ms, audio_safety_ms,
+				audio_out_device_bytes / bytes_per_ms, AudioOutTargetBytes() / bytes_per_ms, audio_gap_floor_ms);
+			audio_stat_window_us = now;
+			audio_stat_frames = audio_stat_starved = audio_stat_clears = audio_stat_trimmed = 0;
+			audio_stat_queued_sum_ms = audio_stat_queued_max_ms = audio_stat_gap_max_ms = 0;
+			audio_stat_caughtup_ms = 0;
+			audio_stat_queued_min_ms = 1e9;
+			audio_stat_gaps_us.clear();
+		}
+	}
+	if(drop_frame)
+	{
+		// backlog trim (see above). Cutting 10 ms out joins two unrelated waveform points, a click on loud
+		// audio: the next queued frame is ramped onto the last queued sample (see below).
+		audio_splice_pending = true;
+		return;
+	}
 
 	// qDebug() << "Audio queue" << (SDL_GetQueuedAudioSize(audio_out) / audio_out_sample_size / samples_count) * 10 << "ms";
 	// If the SDL queue runs away, drop the stale backlog and resume from the latest frame.
-	if(SDL_GetQueuedAudioSize(audio_out) > 3 * audio_buffer_size)
+	if(SDL_GetQueuedAudioSize(audio_out) > AudioOutClearBytes())
 	{
 		CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
 		SDL_ClearQueuedAudio(audio_out);
+		audio_stat_clears++;
 		QMutexLocker locker(&audio_out_ring_mutex);
 		audio_out_ring_read_pos = 0;
 		audio_out_ring_write_pos = 0;
@@ -1979,6 +2475,30 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 		SDL_MixAudioFormat((uint8_t *)buf.data(), (uint8_t *)og_buf, AUDIO_S16SYS, buf.size(), audio_volume);
 	else
 		memcpy(buf.data(), og_buf, (size_t)buf.size());
+	if(audio_splice_pending)
+	{
+		// After a dropped frame: add the step between the last queued sample and this frame's first sample,
+		// fading it out over 2 ms, so the join is continuous instead of a hard splice. Same length, so the
+		// backlog accounting (audio_removed_since_min_ms etc.) is unchanged. With pad_frame a silent frame is
+		// queued in front of this one, so the queued audio then ends at 0, not at audio_last_sample.
+		audio_splice_pending = false;
+		const int channels = (int)(audio_out_sample_size / sizeof(int16_t));
+		const size_t frames = (size_t)buf.size() / audio_out_sample_size;
+		const size_t ramp = qMin(frames, (size_t)((audio_out_rate ? audio_out_rate : 48000) / 500)); // 2 ms
+		int16_t *s = reinterpret_cast<int16_t *>(buf.data());
+		if(channels > 0 && channels <= 8 && frames > 0)
+		{
+			for(int c = 0; c < channels; c++)
+			{
+				const double step = (pad_frame ? 0.0 : (double)audio_last_sample[c]) - (double)s[c];
+				for(size_t i = 0; i < ramp; i++)
+				{
+					const double v = s[i * channels + c] + step * (1.0 - (double)i / (double)ramp);
+					s[i * channels + c] = (int16_t)qBound(-32768.0, v, 32767.0);
+				}
+			}
+		}
+	}
 #if CHIAKI_GUI_ENABLE_SPEEX
 	// change samples to mono for processing with SPEEX
 	if(echo_resampler_buf && speech_processing_enabled && !muted)
@@ -2007,6 +2527,32 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 	}
 #endif
 queue_audio:
+	if(pad_frame)
+		QueueAudioOutData(QByteArray(buf.size(), 0)); // cushion after an underrun (see PushAudioFrame stats)
+	if(compress_frames)
+	{
+		const int channels = (int)(audio_out_sample_size / sizeof(int16_t));
+		const size_t frames = (size_t)buf.size() / audio_out_sample_size;
+		QByteArray shorter(buf.size(), 0);
+		const size_t n = ChiakiAudioCompressFrame(reinterpret_cast<const int16_t *>(buf.constData()), frames, channels,
+		                                          compress_frames, reinterpret_cast<int16_t *>(shorter.data()));
+		shorter.resize((int)(n * audio_out_sample_size));
+		buf = shorter;
+		if(n < frames)
+		{
+			const double done_ms = (frames - n) * 1000.0 / (audio_out_rate ? (double)audio_out_rate : 48000.0);
+			audio_prev_min_ms -= done_ms;
+			audio_removed_since_min_ms += done_ms;
+			audio_stat_caughtup_ms += done_ms;
+		}
+	}
+	{
+		// remember where the queued audio ends, for the splice ramp after a later frame drop
+		const int channels = (int)(audio_out_sample_size / sizeof(int16_t));
+		const size_t frames = (size_t)buf.size() / audio_out_sample_size;
+		if(channels > 0 && channels <= 8 && frames > 0)
+			memcpy(audio_last_sample, buf.constData() + (frames - 1) * audio_out_sample_size, audio_out_sample_size);
+	}
 	QueueAudioOutData(buf);
 }
 
@@ -2055,16 +2601,31 @@ void StreamSession::QueueAudioOutData(const QByteArray &audio_data)
 	audio_out_drain_wait.wakeOne();
 }
 
+size_t StreamSession::AudioOutTargetBytes() const
+{
+	return audio_lowlat ? (size_t)audio_out_target_bytes : (size_t)audio_buffer_size * 2;
+}
+
+size_t StreamSession::AudioOutClearBytes() const
+{
+	// Low latency: drop the backlog once it is 60 ms above the target.
+	if(!audio_lowlat)
+		return (size_t)audio_buffer_size * 3;
+	const size_t bytes_60ms = (size_t)(audio_out_rate ? audio_out_rate : 48000) * 60 / 1000 * audio_out_sample_size;
+	return (size_t)audio_out_target_bytes + bytes_60ms;
+}
+
 void StreamSession::DrainAudioOutRingBuffer()
 {
-	const size_t target_queue_size = audio_buffer_size * 2;
+	const size_t target_queue_size = AudioOutTargetBytes();
 
 	while(audio_out)
 	{
-		if(SDL_GetQueuedAudioSize(audio_out) > 3 * audio_buffer_size)
+		if(SDL_GetQueuedAudioSize(audio_out) > AudioOutClearBytes())
 		{
 			CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
 			SDL_ClearQueuedAudio(audio_out);
+			audio_stat_clears++;
 			QMutexLocker locker(&audio_out_ring_mutex);
 			audio_out_ring_read_pos = 0;
 			audio_out_ring_write_pos = 0;
@@ -2109,7 +2670,8 @@ void StreamSession::StartAudioOutDrainThread()
 	audio_out_drain_thread_running = true;
 	audio_out_drain_requested = false;
 	audio_out_drain_thread = QThread::create([this]() { AudioOutDrainThreadMain(); });
-	audio_out_drain_thread->start();
+	// Above the GUI thread: a late drain is an audible gap, and the work per wake-up is tiny.
+	audio_out_drain_thread->start(QThread::HighPriority);
 }
 
 void StreamSession::StopAudioOutDrainThread()
@@ -2204,6 +2766,9 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		CHIAKI_LOGW(log.GetChiakiLog(), "Received empty haptics frame");
 		return;
 	}
+	// Live-tunable values (reloadInputSettings on the GUI thread): read once per frame
+	const float haptic_override = this->haptic_override.load(std::memory_order_relaxed);
+	const RumbleHapticsIntensity rumble_haptics_intensity = this->rumble_haptics_intensity.load(std::memory_order_relaxed);
 
 	if((buf_size % (2 * sizeof(int16_t))) != 0)
 	{
@@ -2247,6 +2812,26 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		return;
 	}
 #endif
+	if(bt_haptics && bt_haptics->IsRunning())
+	{
+		if(ps5_rumble_intensity < 0)
+			return;
+		if(bt_haptics_need_config.exchange(false))
+		{
+			// Rumble took the actuators out of audio mode; put them back before the effect plays
+			QMetaObject::invokeMethod(this, [this]() {
+				if(auto c = controllers.value(bt_haptics_controller))
+					c->SetDualSenseAudioHaptics(muted);
+			});
+		}
+		stat_haptic_pkts++;
+		if(bt_haptics->Push(reinterpret_cast<const int16_t *>(buf), buf_size / (2 * sizeof(int16_t)), bt_haptics_gain.load(std::memory_order_relaxed) * haptic_override))
+		{
+			stat_haptic_passed++;
+			bt_haptics_last_signal_ms = static_cast<qint64>(chiaki_time_now_monotonic_ms());
+		}
+		return;
+	}
 	if((rumble_haptics_intensity != RumbleHapticsIntensity::Off) && haptics_output == 0)
 	{
 		int16_t amplitudel = 0, amplituder = 0;
@@ -2267,10 +2852,24 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		uint16_t original_strength = (temp_left > temp_right) ? temp_left : temp_right;
 		uint16_t left = 0;
 		uint16_t right = 0;
-		temp_left = (temp_left > HAPTIC_RUMBLE_MIN_STRENGTH) ? temp_left : 0;
-		temp_right = (temp_right > HAPTIC_RUMBLE_MIN_STRENGTH) ? temp_right : 0;
+		stat_haptic_pkts++;
+		{
+			const int lvl = static_cast<int>(qMax(temp_left, temp_right));
+			int prev = stat_haptic_max.load();
+			while(lvl > prev && !stat_haptic_max.compare_exchange_weak(prev, lvl)) {}
+		}
+		// Gate, then stretch the rest back to the full range so real effects keep their strength.
+		const uint32_t gate = qMax<uint32_t>(HAPTIC_RUMBLE_MIN_STRENGTH, haptic_gate.load(std::memory_order_relaxed));
+		auto gated = [gate](uint32_t v) -> uint32_t {
+			if(v <= gate)
+				return 0;
+			return static_cast<uint32_t>((static_cast<uint64_t>(v - gate) * 65535u) / (65535u - qMin<uint32_t>(gate, 65000u)));
+		};
+		temp_left = gated(temp_left);
+		temp_right = gated(temp_right);
 		if(temp_left == 0 && temp_right == 0)
 			return;
+		stat_haptic_passed++;
 		switch(rumble_haptics_intensity)
 		{
 			case RumbleHapticsIntensity::VeryWeak:
@@ -2411,8 +3010,40 @@ void StreamSession::Event(ChiakiEvent *event)
 		case CHIAKI_EVENT_NICKNAME_RECEIVED:
 			emit NicknameReceived(event->server_nickname);
 			break;
+		case CHIAKI_EVENT_KEYBOARD_OPEN: {
+			// The text is only valid during this call
+			const QString text = event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString();
+			QMetaObject::invokeMethod(this, [this, text]() {
+				CHIAKI_LOGI(GetChiakiLog(), "[kbm] PS5 asks for text input");
+				setMouseCaptured(false);
+				ps5_keyboard_open = true;
+				emit ps5KeyboardOpenChanged();
+				emit ps5KeyboardRequested(text);
+			});
+			break;
+		}
+		case CHIAKI_EVENT_KEYBOARD_TEXT_CHANGE: {
+			const QString text = event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString();
+			QMetaObject::invokeMethod(this, [this, text]() { emit ps5KeyboardTextChanged(text); });
+			break;
+		}
+		case CHIAKI_EVENT_KEYBOARD_REMOTE_CLOSE:
+			QMetaObject::invokeMethod(this, [this]() {
+				if(!ps5_keyboard_open)
+					return;
+				ps5_keyboard_open = false;
+				emit ps5KeyboardOpenChanged();
+				emit ps5KeyboardClosed();
+			});
+			break;
 		case CHIAKI_EVENT_RUMBLE: {
-			if(ps5_rumble_intensity < 0)
+			stat_rumble_events++;
+			{
+				const int lvl = qMax(event->rumble.left, event->rumble.right);
+				int prev = stat_rumble_max.load();
+				while(lvl > prev && !stat_rumble_max.compare_exchange_weak(prev, lvl)) {}
+			}
+			if(ps5_rumble_intensity < 0 || !rumble_events_enabled)
 				return;
 			uint8_t left = event->rumble.left;
 			uint8_t right = event->rumble.right;
@@ -2427,6 +3058,15 @@ void StreamSession::Event(ChiakiEvent *event)
 					if(haptics_handheld < 1 && controller->IsHandheld())
 #endif
 						continue;
+					if(bt_haptics && bt_haptics->IsRunning() && controller == controllers.value(bt_haptics_controller))
+					{
+						// While the waveform plays the actuators belong to it: a rumble report would
+						// switch them out of audio mode. Without haptics (PS4 games) rumble is used and
+						// audio mode is restored before the next haptic effect.
+						if(chiaki_time_now_monotonic_ms() - bt_haptics_last_signal_ms.load() < 500)
+							continue;
+						bt_haptics_need_config = true;
+					}
 					if(controller->IsDualSense() || controller->IsDualSenseEdge())
 						controller->SetRumble(left, right);
 					else
@@ -2454,6 +3094,12 @@ void StreamSession::Event(ChiakiEvent *event)
 			break;
 		}
 		case CHIAKI_EVENT_VIDEO_FEC_FAILURE: {
+			{
+				// Adaptive bitrate: count each failed frame once (the library can report a frame again).
+				const int32_t frame_index = event->video_fec_failure.frame_index;
+				if(last_fec_frame.exchange(frame_index) != frame_index)
+					fec_failures_unique.fetch_add(1);
+			}
 			if(event->video_fec_failure.idr_request_sent)
 			{
 				CHIAKI_LOGW(log.GetChiakiLog(), "Video FEC failure, waiting for requested IDR");
@@ -2768,6 +3414,12 @@ ChiakiErrorCode StreamSession::ConnectPsnConnection(QString duid, bool ps5)
 		CHIAKI_LOGE(log, "!! Failed to run upnp discover");
 		return err;
 	}
+	// Discovery runs in the background now. Settle it on this worker thread on every return below:
+	// otherwise an early failure or cancel left the join to ~StreamSession on the GUI thread (~2 s freeze).
+	struct UpnpFinish {
+		ChiakiHolepunchSession s;
+		~UpnpFinish() { chiaki_holepunch_upnp_finish(s); }
+	} upnp_finish { holepunch_session };
 	err = chiaki_holepunch_session_create(holepunch_session);
 	if (err != CHIAKI_ERR_SUCCESS)
 	{
@@ -2915,4 +3567,257 @@ static void FfmpegFrameCb(ChiakiFfmpegDecoder *decoder, void *user)
 {
 	auto session = reinterpret_cast<StreamSession *>(user);
 	StreamSessionPrivate::TriggerFfmpegFrameAvailable(session);
+}
+
+// ---- Keyboard & mouse play -------------------------------------------------------------------
+
+QWindow *StreamSession::StreamWindow() const
+{
+	// The QmlMainWindow (Chiaki.window): raw input and the pointer lock target it (decision D1)
+	const auto windows = QGuiApplication::topLevelWindows();
+	for(QWindow *w : windows)
+	{
+		if(w->inherits("QmlMainWindow"))
+			return w;
+	}
+	return nullptr;
+}
+
+bool StreamSession::MouseCaptured() const
+{
+	return mouse_captured;
+}
+
+bool StreamSession::KeyboardPlayBindsCtrl() const
+{
+	return keyboard_controller_enabled && kbm && kbm->CtrlBound();
+}
+
+bool StreamSession::KbmActive() const
+{
+	return kbm && kbm->IsActive();
+}
+
+bool StreamSession::MouseAimAvailable() const
+{
+	return kbm && kbm->MouseAimAvailable();
+}
+
+int StreamSession::KbmLayer() const
+{
+	return kbm ? kbm->CurrentLayer() : 0;
+}
+
+void StreamSession::UpdateClickToCapture()
+{
+	// Decision D2: a click captures only once the player used a game key in this session (or when no
+	// game controller is connected), so controller players clicking the window keep today's behaviour.
+	const bool value = kbm && kbm->MouseAimAvailable() && kbm->Config().auto_capture && !mouse_captured
+		&& (kbm->KeyUsedThisSession() || controllers.isEmpty());
+	if(value == click_to_capture)
+		return;
+	click_to_capture = value;
+	emit ClickToCaptureChanged();
+}
+
+void StreamSession::setMouseCaptured(bool captured)
+{
+	if(captured == mouse_captured)
+		return;
+	if(captured)
+	{
+		if(!kbm || !kbm->MouseAimAvailable() || input_block == 1 || ps5_keyboard_open)
+			return;
+		QWindow *w = StreamWindow();
+		if(!w || !w->isActive())
+			return;
+#ifdef Q_OS_WIN
+		if(!raw_mouse->IsAttached() && !raw_mouse->Attach(w))
+		{
+			CHIAKI_LOGW(GetChiakiLog(), "[kbm] could not attach raw mouse input to the stream window");
+			return;
+		}
+		if(!raw_mouse->SetCaptured(true))
+		{
+			CHIAKI_LOGW(GetChiakiLog(), "[kbm] could not capture the mouse (raw input registration failed)");
+			return;
+		}
+#else
+		capture_centre = QPointF(w->width() / 2.0, w->height() / 2.0);
+		w->setCursor(Qt::BlankCursor);
+		QCursor::setPos(w->mapToGlobal(capture_centre.toPoint()));
+		capture_last_pos = w->mapFromGlobal(QCursor::pos().toPointF());
+#endif
+		// a touchpad gesture from the legacy mouse touch must not stay down
+		if(mouse_touch_id >= 0)
+		{
+			chiaki_controller_state_stop_touch(&keyboard_state, (uint8_t)mouse_touch_id);
+			mouse_touch_id = -1;
+		}
+		keyboard_state.buttons &= ~CHIAKI_CONTROLLER_BUTTON_TOUCHPAD;
+		mouse_captured = true;
+		kbm->SetCaptured(true);
+		CHIAKI_LOGI(GetChiakiLog(), "[kbm] mouse captured (sensitivity %.2f, curve %.2f, boost %.2f, anti-deadzone %.2f, smoothing %.0f ms)",
+			kbm->Config().sensitivity, kbm->Config().curve, kbm->Config().boost, kbm->Config().anti_deadzone, kbm->Config().smoothing_ms);
+	}
+	else
+	{
+#ifdef Q_OS_WIN
+		if(raw_mouse)
+			raw_mouse->SetCaptured(false);
+#else
+		if(QWindow *w = StreamWindow())
+			w->unsetCursor();
+#endif
+		mouse_captured = false;
+		swallow_left_release = false;
+		kbm->SetCaptured(false);	// releases mouse buttons / wheel / aim
+		CHIAKI_LOGI(GetChiakiLog(), "[kbm] mouse released");
+	}
+	emit MouseCapturedChanged();
+	UpdateClickToCapture();
+	SendFeedbackState();
+}
+
+void StreamSession::BlockInput(bool block)
+{
+	if(block)
+	{
+		// A menu or dialog opens (QmlMainWindow::grabInput): give the pointer back and drop held input
+		setMouseCaptured(false);
+		if(kbm)
+			kbm->ReleaseAll(false);
+	}
+	input_block = block ? 1 : 2;
+	SendFeedbackState();
+}
+
+bool StreamSession::HandleWheelEvent(QWheelEvent *event)
+{
+	if(!mouse_captured)
+		return false;	// not captured: the window handles the wheel as before
+#ifndef Q_OS_WIN
+	static int acc_y = 0, acc_x = 0;
+	acc_y += event->angleDelta().y();
+	acc_x += event->angleDelta().x();
+	const int ny = acc_y / 120, nx = acc_x / 120;
+	acc_y -= ny * 120;
+	acc_x -= nx * 120;
+	if(ny || nx)
+		kbm->HandleWheel(ny, nx);
+#else
+	Q_UNUSED(event);	// raw input delivers the wheel while captured
+#endif
+	return true;
+}
+
+void StreamSession::HandleFocusLost()
+{
+	// Alt+Tab, another window, the app deactivated: nothing may stay pressed
+	// (always ReleaseAll: a toggle switched on long ago is no longer "active" but still held down)
+	bool cleared = mouse_captured;
+	setMouseCaptured(false);
+	if(kbm && kbm->ReleaseAll(false))
+		cleared = true;
+	if(mouse_touch_id >= 0 || keyboard_state.buttons)
+		cleared = true;
+	chiaki_controller_state_set_idle(&keyboard_state);
+	mouse_touch_id = -1;
+	swallow_left_release = false;
+	if(cleared)
+		CHIAKI_LOGI(GetChiakiLog(), "[kbm] focus lost: keyboard / mouse state cleared");
+	SendFeedbackState();
+}
+
+void StreamSession::ApplyInputSettings(const StreamInputSettings &input)
+{
+	const bool aim_before = MouseAimAvailable();
+	keyboard_controller_enabled = input.kbm.keyboard_enabled;
+	mouse_touch_enabled = input.mouse_touch_enabled;
+	haptic_override = input.haptic_override;
+	rumble_haptics_intensity = input.rumble_haptics_intensity;
+	bt_haptics_gain = input.bt_haptics_gain;
+	haptic_gate = input.haptic_gate;
+	rumble_events_enabled = input.rumble_events;
+	if(touchpad_clicks_only.exchange(input.touchpad_clicks_only) != input.touchpad_clicks_only)
+		CHIAKI_LOGI(log.GetChiakiLog(), "[input] DualSense touchpad: %s", input.touchpad_clicks_only ? "clicks only (touches not sent)" : "touches and clicks");
+	kbm->SetConfig(input.kbm);
+	if(!kbm->MouseAimAvailable() && mouse_captured)
+		setMouseCaptured(false);
+#ifdef Q_OS_WIN
+	// Alt is a game key with keyboard play: keep its system menu from stealing the next key press
+	if(keyboard_controller_enabled && !raw_mouse->IsAttached())
+		raw_mouse->Attach(StreamWindow());
+	raw_mouse->SetBlockAltMenu(keyboard_controller_enabled);
+#endif
+	if(aim_before != MouseAimAvailable())
+		emit MouseAimAvailableChanged();
+	UpdateClickToCapture();
+}
+
+void StreamSession::reloadInputSettings()
+{
+	// The current profile's values through Chiaki.settings (the parent QmlBackend's QmlSettings);
+	// no Settings pointer is kept across a profile switch (decision D9)
+	QmlSettings *qs = parent() ? parent()->property("settings").value<QmlSettings *>() : nullptr;
+	if(!qs)
+	{
+		CHIAKI_LOGW(GetChiakiLog(), "[kbm] reloadInputSettings: no settings object");
+		return;
+	}
+	ApplyInputSettings(StreamInputSettings::FromQmlSettings(qs));
+	CHIAKI_LOGI(GetChiakiLog(), "[kbm] input settings reloaded: sensitivity %.2f, y ratio %.2f, curve %.2f, boost %.2f, anti-deadzone %.2f, smoothing %.0f ms, vehicle toggle %s%s, haptics x%.2f, bt gain %.2f, gate %u",
+		kbm->Config().sensitivity, kbm->Config().y_ratio, kbm->Config().curve, kbm->Config().boost, kbm->Config().anti_deadzone,
+		kbm->Config().smoothing_ms, kbm->Config().vehicle_toggle_input.isEmpty() ? "none" : qPrintable(kbm->Config().vehicle_toggle_input),
+		kbm->Config().vehicle_auto_switch ? " + Triangle" : "",
+		(double)haptic_override.load(), (double)bt_haptics_gain.load(), haptic_gate.load());
+}
+
+void StreamSession::ReloadInputSettings(Settings *settings)
+{
+	if(!settings)
+		return;
+	ApplyInputSettings(StreamInputSettings::FromSettings(settings));
+}
+
+void StreamSession::UpdateAudioStats()
+{
+	QVariantMap m;
+	m.insert(QStringLiteral("queueMs"), audio_pub_queue_x10.load(std::memory_order_relaxed) / 10.0);
+	m.insert(QStringLiteral("targetMs"), audio_pub_target_x10.load(std::memory_order_relaxed) / 10.0);
+	m.insert(QStringLiteral("safetyMs"), audio_pub_safety_x10.load(std::memory_order_relaxed) / 10.0);
+	m.insert(QStringLiteral("starves"), audio_pub_starves.load(std::memory_order_relaxed));
+	m.insert(QStringLiteral("lowLatency"), audio_lowlat);
+	if(m == audio_stats)
+		return;
+	audio_stats = m;
+	emit AudioStatsChanged();
+}
+
+void StreamSession::sendPs5KeyboardText(const QString &text)
+{
+	if(!ps5_keyboard_open)
+		return;
+	const QByteArray utf8 = text.toUtf8();
+	chiaki_session_keyboard_set_text(&session, utf8.constData());
+}
+
+void StreamSession::acceptPs5Keyboard()
+{
+	if(!ps5_keyboard_open)
+		return;
+	chiaki_session_keyboard_accept(&session);
+	ps5_keyboard_open = false;
+	emit ps5KeyboardOpenChanged();
+	emit ps5KeyboardClosed();
+}
+
+void StreamSession::rejectPs5Keyboard()
+{
+	if(!ps5_keyboard_open)
+		return;
+	chiaki_session_keyboard_reject(&session);
+	ps5_keyboard_open = false;
+	emit ps5KeyboardOpenChanged();
+	emit ps5KeyboardClosed();
 }

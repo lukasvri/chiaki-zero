@@ -11,8 +11,11 @@ extern MunitTest tests_http[];
 extern MunitTest tests_rpcrypt[];
 extern MunitTest tests_gkcrypt[];
 extern MunitTest tests_takion[];
+extern MunitTest tests_takion_video_queue[];
 extern MunitTest tests_fec[];
 extern MunitTest tests_regist[];
+extern MunitTest tests_packet_stats[];
+extern MunitTest tests_launchspec[];
 #ifndef CHIAKI_LIB_ENABLE_MBEDTLS
 extern MunitTest tests_aia[];
 #endif
@@ -79,6 +82,13 @@ static MunitSuite suites[] = {
 		MUNIT_SUITE_OPTION_NONE
 	},
 	{
+		"/takion_video_queue",
+		tests_takion_video_queue,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
 		"/fec",
 		tests_fec,
 		NULL,
@@ -88,6 +98,20 @@ static MunitSuite suites[] = {
 	{
 		"/regist",
 		tests_regist,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/packet_stats",
+		tests_packet_stats,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/launchspec",
+		tests_launchspec,
 		NULL,
 		1,
 		MUNIT_SUITE_OPTION_NONE

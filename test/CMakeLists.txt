@@ -14,6 +14,7 @@ set(CHIAKI_UNIT_SOURCES
 				rpcrypt.c
 				gkcrypt.c
 				takion.c
+				takionvideoqueue.c
 				seqnum.c
 				keystate.c
 				feedback.c
@@ -22,7 +23,9 @@ set(CHIAKI_UNIT_SOURCES
 				test_log.c
 				test_log.h
 				bitstream.c
-				regist.c)
+				regist.c
+				packetstats.c
+				launchspec.c)
 
 if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 	list(APPEND CHIAKI_UNIT_SOURCES aia.c)

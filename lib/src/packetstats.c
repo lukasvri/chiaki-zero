@@ -50,9 +50,13 @@ CHIAKI_EXPORT void chiaki_packet_stats_push_generation(ChiakiPacketStats *stats,
 
 CHIAKI_EXPORT void chiaki_packet_stats_push_seq(ChiakiPacketStats *stats, ChiakiSeqNum16 seq_num)
 {
+	// Locked like push_generation: without it a concurrent chiaki_packet_stats_get(reset) could race the
+	// increment. Uncontended, about 100 calls/s on the Takion thread; never called with the mutex held.
+	chiaki_mutex_lock(&stats->mutex);
 	stats->seq_received++;
 	if(chiaki_seq_num_16_gt(seq_num, stats->seq_max))
 		stats->seq_max = seq_num;
+	chiaki_mutex_unlock(&stats->mutex);
 }
 
 CHIAKI_EXPORT void chiaki_packet_stats_get(ChiakiPacketStats *stats, bool reset, uint64_t *received, uint64_t *lost)
@@ -68,8 +72,13 @@ CHIAKI_EXPORT void chiaki_packet_stats_get(ChiakiPacketStats *stats, bool reset,
 	//		(unsigned long long)stats->gen_lost);
 
 	// seq
-	uint64_t seq_diff = stats->seq_max - stats->seq_min; // overflow on purpose if max < min
-	uint64_t seq_lost = stats->seq_received > seq_diff ? seq_diff : seq_diff - stats->seq_received;
+	// Wrap-aware distance: seq_max advances past 65535 via chiaki_seq_num_16_gt, so the difference must be
+	// taken modulo 2^16. Without the cast the uint16 operands are promoted to int and a wrap (max < min)
+	// gave ~2^64 lost packets, which the congestion packet then reported to the console as ~74 % loss.
+	uint64_t seq_diff = (ChiakiSeqNum16)(stats->seq_max - stats->seq_min);
+	// More packets than the span (duplicates, late packets from the previous interval) means nothing was lost,
+	// not the whole span.
+	uint64_t seq_lost = stats->seq_received >= seq_diff ? 0 : seq_diff - stats->seq_received;
 	*received += stats->seq_received;
 	*lost += seq_lost;
 

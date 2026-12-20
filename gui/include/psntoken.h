@@ -19,7 +19,9 @@ public:
 
 signals:
     void PSNTokenSuccess();
+    // Plain-text reason (no URL, no token)
     void PSNTokenError(const QString error);
+    // Sony rejected the refresh token (expired / revoked): the user has to sign in again.
     void UnauthorizedError();
     void Finished();
 
@@ -29,7 +31,8 @@ private:
 
 private slots:
     void handleAccessTokenResponse(const QString& url, const QJsonDocument& jsonDocument);
-    void handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err);
+    void handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err,
+                             int http_status, const QString& sony_error);
 };
 
 #endif //PSNTOKEN_H

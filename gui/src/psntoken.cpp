@@ -34,6 +34,11 @@ void PSNToken::handleAccessTokenResponse(const QString& url, const QJsonDocument
     QJsonObject object = jsonDocument.object();
     QString access_token = object.value("access_token").toString();
     QString refresh_token = object.value("refresh_token").toString();
+    if (access_token.isEmpty() || refresh_token.isEmpty()) {
+        emit PSNTokenError(tr("PlayStation Network sent an incomplete answer - try again"));
+        emit Finished();
+        return;
+    }
     QDateTime currentTime = QDateTime::currentDateTime();
     auto secondsLeft = object.value("expires_in").toInt();
     QDateTime expiry = currentTime.addSecs(secondsLeft);
@@ -45,9 +50,15 @@ void PSNToken::handleAccessTokenResponse(const QString& url, const QJsonDocument
     emit Finished();
 }
 
-void PSNToken::handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err) {
-    emit PSNTokenError(QString("[E] : Url (%1) returned error (%2) with error code (%3)").arg(url).arg(error).arg(err));
-    if(err == QNetworkReply::ProtocolInvalidOperationError)
+void PSNToken::handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err,
+                                   int http_status, const QString& sony_error) {
+    Q_UNUSED(url);
+    emit PSNTokenError(error);
+    // 400 invalid_grant (expired / revoked refresh token) or 401: signing in again is the only fix.
+    const QString code = sony_error.toLower();
+    if(code == QLatin1String("invalid_grant") || code == QLatin1String("invalid_token")
+       || err == QNetworkReply::ProtocolInvalidOperationError || err == QNetworkReply::AuthenticationRequiredError
+       || http_status == 401)
         emit UnauthorizedError();
     emit Finished();
 }

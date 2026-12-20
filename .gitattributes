@@ -1,2 +1,19 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
 /test/*.inl linguist-generated=true
 /lib/*.h linguist-language=C
+# stored with CRLF upstream: keep byte-identical
+/.github/workflows/build-switch.yml -text
+/.github/workflows/github-prereleases-discord.yml -text
+/android/app/src/main/res/drawable/avd_add_to_close.xml -text
+/android/app/src/main/res/drawable/avd_close_to_add.xml -text
+/android/app/src/main/res/drawable/ic_add_close.xml -text
+/android/app/src/main/res/drawable/selector_add_fab.xml -text
+/android/gradlew.bat -text
+/gui/chiaking.rc.in -text
+/scripts/chiaki-ng.iss -text
+/scripts/switch/run-docker-build-chiaki.bat -text

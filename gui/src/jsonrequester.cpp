@@ -2,6 +2,8 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QTimer>
+#include <QJsonObject>
+#include <QJsonValue>
 
 namespace {
 constexpr int kRequestTimeoutMs = 10000;
@@ -69,9 +71,61 @@ void JsonRequester::onRequestFinished(QNetworkReply* reply) {
         emit requestFinished(url, jsonDocument);
     } else {
         const bool timedOut = reply->property("timed_out").toBool();
-        const QString errorString = timedOut ? QStringLiteral("Request timed out") : reply->errorString();
-        emit requestError(url, errorString, reply->error());
+        const int http_status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        // Sony answers OAuth errors with a JSON body: {"error": "invalid_grant", "error_description": "...", ...}
+        QString sony_error, sony_description;
+        const QJsonDocument body = QJsonDocument::fromJson(reply->readAll());
+        if (body.isObject()) {
+            const QJsonObject o = body.object();
+            sony_error = o.value(QStringLiteral("error")).toString();
+            sony_description = o.value(QStringLiteral("error_description")).toString();
+            if (sony_error.isEmpty() && o.value(QStringLiteral("error")).isObject()) {
+                const QJsonObject e = o.value(QStringLiteral("error")).toObject();
+                sony_error = e.value(QStringLiteral("code")).toVariant().toString();
+                sony_description = e.value(QStringLiteral("message")).toString();
+            }
+        }
+        const QString message = friendlyError(reply->error(), http_status, sony_error, sony_description, timedOut);
+        emit requestError(url, message, reply->error(), http_status, sony_error);
     }
 
     reply->deleteLater();
+}
+
+QString JsonRequester::friendlyError(QNetworkReply::NetworkError err, int http_status, const QString &sony_error,
+                                     const QString &sony_description, bool timed_out)
+{
+    const QString code = sony_error.toLower();
+    const QString desc = sony_description.toLower();
+    if (code == QLatin1String("invalid_grant") || desc.contains(QLatin1String("expired"))
+        || desc.contains(QLatin1String("authorization code")))
+        return tr("The login took too long or was already used - try again");
+    if (code == QLatin1String("invalid_client") || code == QLatin1String("unauthorized_client"))
+        return tr("PlayStation Network rejected this app's sign-in request (%1)").arg(sony_error);
+    if (timed_out)
+        return tr("PlayStation Network did not answer in time - check the internet connection and try again");
+    switch (err) {
+    case QNetworkReply::ConnectionRefusedError:
+    case QNetworkReply::RemoteHostClosedError:
+    case QNetworkReply::HostNotFoundError:
+    case QNetworkReply::TimeoutError:
+    case QNetworkReply::TemporaryNetworkFailureError:
+    case QNetworkReply::NetworkSessionFailedError:
+    case QNetworkReply::UnknownNetworkError:
+    case QNetworkReply::ProxyConnectionRefusedError:
+    case QNetworkReply::ProxyNotFoundError:
+    case QNetworkReply::ProxyTimeoutError:
+        return tr("No contact with PlayStation Network - check the internet connection");
+    case QNetworkReply::SslHandshakeFailedError:
+        return tr("Secure connection to PlayStation Network failed (check the PC's date and time)");
+    default:
+        break;
+    }
+    if (!sony_description.isEmpty())
+        return tr("PlayStation Network: %1").arg(sony_description);
+    if (!sony_error.isEmpty())
+        return tr("PlayStation Network error: %1").arg(sony_error);
+    if (http_status > 0)
+        return tr("PlayStation Network answered with HTTP %1").arg(http_status);
+    return tr("PlayStation Network request failed (network error %1)").arg(static_cast<int>(err));
 }

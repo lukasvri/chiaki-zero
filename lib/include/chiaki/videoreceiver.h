@@ -38,6 +38,9 @@ typedef struct chiaki_video_receiver_t
 	ChiakiMutex waiting_for_idr_mutex;
 	bool waiting_for_idr;
 	uint64_t idr_request_last_ms; // when the IDR being waited for was last requested
+	// last CORRUPTFRAME range sent (-1 = none since the last complete frame), so an identical range is not sent twice
+	int32_t corrupt_last_start;
+	int32_t corrupt_last_end;
 	ChiakiMutex frames_lost_mutex;
 } ChiakiVideoReceiver;
 

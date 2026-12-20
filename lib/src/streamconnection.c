@@ -8,8 +8,10 @@
 #include <chiaki/base64.h>
 #include <chiaki/audio.h>
 #include <chiaki/video.h>
+#include <chiaki/time.h>
 
 #include <string.h>
+#include <stdlib.h>
 #include <inttypes.h>
 #include <assert.h>
 #ifndef _WIN32
@@ -61,8 +63,32 @@ static ChiakiErrorCode stream_connection_send_streaminfo_ack(ChiakiStreamConnect
 static void stream_connection_takion_av(ChiakiStreamConnection *stream_connection, ChiakiTakionAVPacket *packet);
 static ChiakiErrorCode stream_connection_send_heartbeat(ChiakiStreamConnection *stream_connection);
 
+// CONNECTIONQUALITY samples of the current 5 s log window (one session at a time)
+#define NETQ_WINDOW_MAX 512
+static struct {
+	double rate[NETQ_WINDOW_MAX]; int n_rate;
+	double rtt[NETQ_WINDOW_MAX]; int n_rtt;
+	int samples;
+} netq_window;
+
+static int netq_cmp_double(const void *a, const void *b)
+{
+	double x = *(const double *)a, y = *(const double *)b;
+	return x < y ? -1 : x > y;
+}
+
+// nearest-rank percentile of a sorted array
+static double netq_pct(const double *v, int n, double p)
+{
+	if(n <= 0)
+		return 0.0;
+	int i = (int)(p * n);
+	return v[i < n ? i : n - 1];
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnection *stream_connection, ChiakiSession *session, double packet_loss_max)
 {
+	memset(&netq_window, 0, sizeof(netq_window));
 	stream_connection->session = session;
 	stream_connection->log = session->log;
 	stream_connection->packet_loss_max = packet_loss_max;
@@ -73,6 +99,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
 	stream_connection->streaminfo_early_buf = NULL;
 	stream_connection->streaminfo_early_buf_size = 0;
 	stream_connection->player_index = 0;
+	stream_connection->measured_bitrate = 0.0;
+	stream_connection->received_bitrate = 0.0;
+	stream_connection->ps_target_bitrate = 0;
+	stream_connection->quality_last_us = 0;
+	stream_connection->quality_log_us = 0;
 	memset(stream_connection->led_state, 0, sizeof(stream_connection->led_state));
 
 	stream_connection->haptic_intensity = Strong;
@@ -219,6 +250,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnectio
 		goto err_video_receiver;
 	}
 
+	chiaki_exp_reload();
 	err = chiaki_congestion_control_start(&stream_connection->congestion_control, &stream_connection->takion, &stream_connection->packet_stats, stream_connection->packet_loss_max);
 	if(err != CHIAKI_ERR_SUCCESS)
 	{
@@ -701,8 +733,36 @@ static void stream_connection_takion_data_idle(ChiakiStreamConnection *stream_co
 			 q.target_bitrate, q.upstream_bitrate,
 			 q.upstream_loss,
 			 q.disable_upstream_audio, q.rtt, q.loss);
-		stream_connection->measured_bitrate = chiaki_stream_stats_bitrate(&stream_connection->video_receiver->frame_processor.stream_stats, stream_connection->session->connect_info.video_profile.max_fps) / 1000000.0;
+		ChiakiStreamStats *vstats = &stream_connection->video_receiver->frame_processor.stream_stats;
+		stream_connection->measured_bitrate = chiaki_stream_stats_bitrate(vstats, stream_connection->session->connect_info.video_profile.max_fps) / 1000000.0;
 		CHIAKI_LOGV(stream_connection->log, "StreamConnection measured bitrate: %.4f MBit/s", stream_connection->measured_bitrate);
+		const uint64_t now_us = chiaki_time_now_monotonic_us();
+		if(stream_connection->quality_last_us && now_us > stream_connection->quality_last_us)
+			stream_connection->received_bitrate = (double)vstats->bytes * 8.0 / (double)(now_us - stream_connection->quality_last_us);
+		bool rate_valid = stream_connection->quality_last_us && now_us > stream_connection->quality_last_us;
+		stream_connection->quality_last_us = now_us;
+		stream_connection->ps_target_bitrate = q.target_bitrate;
+		// aggregate every sample of the 5 s window, not only the one that gets logged
+		if(rate_valid && netq_window.n_rate < NETQ_WINDOW_MAX)
+			netq_window.rate[netq_window.n_rate++] = stream_connection->received_bitrate;
+		if(netq_window.n_rtt < NETQ_WINDOW_MAX)
+			netq_window.rtt[netq_window.n_rtt++] = q.rtt;
+		netq_window.samples++;
+		if(now_us - stream_connection->quality_log_us >= 5000000)
+		{
+			stream_connection->quality_log_us = now_us;
+			int nr = netq_window.n_rate, nt = netq_window.n_rtt;
+			qsort(netq_window.rate, nr, sizeof(double), netq_cmp_double);
+			qsort(netq_window.rtt, nt, sizeof(double), netq_cmp_double);
+			// target_bitrate from the console is in bit/s, so divide for the kbps label
+			CHIAKI_LOGI(stream_connection->log, "[netquality] ps_target_kbps=%d received_mbps=%.2f per_frame_mbps=%.2f upstream_kbps=%d upstream_loss=%.4f rtt=%.4f loss=%lld frames=%llu"
+				" | window n=%d received_mbps_p50=%.2f p95=%.2f max=%.2f rtt_p10=%.4f p50=%.4f p90=%.4f",
+				(int)(q.target_bitrate / 1000), stream_connection->received_bitrate, stream_connection->measured_bitrate,
+				(int)q.upstream_bitrate, q.upstream_loss, q.rtt, (long long)q.loss, (unsigned long long)vstats->frames,
+				netq_window.samples, netq_pct(netq_window.rate, nr, 0.50), netq_pct(netq_window.rate, nr, 0.95), nr ? netq_window.rate[nr - 1] : 0.0,
+				netq_pct(netq_window.rtt, nt, 0.10), netq_pct(netq_window.rtt, nt, 0.50), netq_pct(netq_window.rtt, nt, 0.90));
+			netq_window.n_rate = netq_window.n_rtt = netq_window.samples = 0;
+		}
 		chiaki_stream_stats_reset(&stream_connection->video_receiver->frame_processor.stream_stats);
 		break;
 	}
@@ -990,7 +1050,7 @@ static bool chiaki_pb_encode_zero_encrypted_key(pb_ostream_t *stream, const pb_f
 	return pb_encode_string(stream, data, sizeof(data));
 }
 
-#define LAUNCH_SPEC_JSON_BUF_SIZE 1024
+#define LAUNCH_SPEC_JSON_BUF_SIZE 2048
 
 static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream_connection)
 {
@@ -1007,6 +1067,21 @@ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream
 	launch_spec.max_fps = session->connect_info.video_profile.max_fps;
 	launch_spec.codec = session->connect_info.video_profile.codec;
 	launch_spec.bw_kbps_sent = session->connect_info.video_profile.bitrate;
+	chiaki_exp_reload();
+	{
+		const char *names[] = {"CHIAKI_EXP_MIN_BW", "CHIAKI_EXP_RTT", "CHIAKI_EXP_BW_LOSS", "CHIAKI_EXP_ENC_PROFILE",
+			"CHIAKI_EXP_ADAPTIVE", "CHIAKI_EXP_CC_MS", "CHIAKI_EXP_MIN_FPS", "CHIAKI_EXP_RES_LIST", "CHIAKI_EXP_DUMP_ES",
+			"CHIAKI_EXP_REORDER_LEGACY"};
+		for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		{
+			const char *v = chiaki_exp_get(names[i]);
+			if(v)
+				CHIAKI_LOGI(stream_connection->log, "[netquality] experiment %s=%s", names[i], v);
+		}
+	}
+	CHIAKI_LOGI(stream_connection->log, "[netquality] launch %ux%u@%u codec=%d requested_kbps=%u mtu=%u rtt_ms=%u",
+		(unsigned)launch_spec.width, (unsigned)launch_spec.height, (unsigned)launch_spec.max_fps, (int)launch_spec.codec,
+		(unsigned)launch_spec.bw_kbps_sent, (unsigned)launch_spec.mtu, (unsigned)launch_spec.rtt);
 
 	union
 	{
@@ -1022,6 +1097,18 @@ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream
 	launch_spec_json_size += 1; // we also want the trailing 0
 
 	CHIAKI_LOGV(stream_connection->log, "LaunchSpec: %s", launch_spec_buf.json);
+	{
+		// Log the network/encoder part (no keys) so stream experiments can be checked.
+		const char *n = strstr(launch_spec_buf.json, "\"network\"");
+		const char *a = strstr(launch_spec_buf.json, "\"appSpecification\"");
+		const char *v = strstr(launch_spec_buf.json, "\"videoEncoderProfile\"");
+		const char *u = strstr(launch_spec_buf.json, "\"userProfile\"");
+		if(n && a && v && u && a > n && u > v)
+			CHIAKI_LOGI(stream_connection->log, "[netquality] launchspec %.*s ... %.*s", (int)(a - n + 60), n, (int)(u - v), v);
+		const char *r = strstr(launch_spec_buf.json, "\"streamResolutions\"");
+		if(r && n && n > r)
+			CHIAKI_LOGI(stream_connection->log, "[netquality] launchspec %.*s", (int)(n - r - 1), r);
+	}
 
 	uint8_t launch_spec_json_enc[LAUNCH_SPEC_JSON_BUF_SIZE];
 	memset(launch_spec_json_enc, 0, (size_t)launch_spec_json_size);

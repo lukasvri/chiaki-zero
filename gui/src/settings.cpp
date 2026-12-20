@@ -4,11 +4,37 @@
 #include <SDL.h>
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QUrl>
 #include <QKeySequence>
 #include <QCoreApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <chiaki/config.h>
+#include <chiaki/launchspec.h>
+
+#include <cstdlib>
+#include <cstring>
+#include <QStandardPaths>
+
+QString AppDisplayName()
+{
+	return QString::fromUtf8(CHIAKI_APP_DISPLAY_NAME);
+}
+
+QString ExperimentFilePath()
+{
+#ifdef Q_OS_WIN
+	// %APPDATA%/<organisation>/<application>, the folder the file has always lived in on Windows.
+	const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+#else
+	const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+#endif
+	if(dir.isEmpty())
+		return QString();
+	return dir + QStringLiteral("/chiaki_exp.txt");
+}
 
 #define SETTINGS_VERSION 2
 static const int PORT_GUESS_COUNT_DEFAULT = 75;
@@ -262,6 +288,161 @@ static void MigrateControllerMappings(QSettings *settings)
 	settings->endArray();
 }
 
+// Stream profiles per place. Mirrors `profiles` in gui/src/qml/ui/StreamProfiles.js: keep both in sync.
+// Values as stored in the registry (resolution and codec are strings there).
+namespace
+{
+struct StreamProfileValues
+{
+	const char *resolution;
+	int fps;
+	unsigned kbps;
+	const char *codec;
+	bool abr;
+};
+struct StreamProfileDef
+{
+	const char *name;
+	StreamProfileValues home, away;
+};
+const StreamProfileDef stream_profile_table[] = {
+	{ "recommended", { "1080p", 60, 120000, "h265", false }, { "1080p", 60, 120000, "h265", true } },
+	{ "fps30",       { "1080p", 30, 120000, "h265", false }, { "1080p", 30, 120000, "h265", true } },
+	{ "stable",      { "1080p", 60, 30000,  "h265", true  }, { "1080p", 60, 30000,  "h265", true  } },
+};
+const unsigned bitrate_default_local_ps5 = 120000;
+const unsigned bitrate_default_remote_ps5 = 120000;
+}
+
+// Base profile of this place: the one whose 5 values differ least (ties: the earlier one); *custom when any differs.
+static QString MatchStreamProfile(QSettings *s, bool remote, bool *custom)
+{
+	const QString w = remote ? QStringLiteral("remote") : QStringLiteral("local");
+	const QString res = s->value(QStringLiteral("settings/resolution_%1_ps5").arg(w), QStringLiteral("1080p")).toString();
+	const int fps = s->value(QStringLiteral("settings/fps_%1_ps5").arg(w), 60).toInt();
+	const unsigned kbps = s->value(QStringLiteral("settings/bitrate_%1_ps5").arg(w),
+		remote ? bitrate_default_remote_ps5 : bitrate_default_local_ps5).toUInt();
+	const QString codec = s->value(QStringLiteral("settings/codec_%1_ps5").arg(w), QStringLiteral("h265")).toString();
+	const bool abr = s->value(remote ? QStringLiteral("settings/auto_bitrate_remote") : QStringLiteral("settings/auto_bitrate_local"),
+		remote).toBool();
+	// The profile with the fewest differing values is the base (ties: the earlier one, so Recommended), e.g.
+	// Away 1080p30 / 100000 / H.265 / ABR on is "30 fps games" with only the bitrate changed.
+	const char *best = "recommended";
+	int best_diffs = 6;
+	for(const auto &p : stream_profile_table)
+	{
+		const StreamProfileValues &v = remote ? p.away : p.home;
+		const int diffs = (res != QLatin1String(v.resolution)) + (fps != v.fps) + (kbps != v.kbps)
+			+ (codec != QLatin1String(v.codec)) + (abr != v.abr);
+		if(diffs < best_diffs)
+		{
+			best_diffs = diffs;
+			best = p.name;
+		}
+	}
+	*custom = best_diffs > 0;
+	return QString::fromLatin1(best);
+}
+
+/**
+ * Home/Away settings redesign. Unversioned and idempotent (SETTINGS_VERSION stays 2 because the older installed
+ * build shares this store and writes version 2 back): every step writes only a missing key (or converts the
+ * Automatic bitrate 0), never removes a key the old build reads, and logs each write.
+ */
+static int MigrateHomeAway(QSettings *s)
+{
+	int writes = 0;
+	const bool m = !s->contains("settings/home_away_migrated");
+	if(!s->contains("settings/auto_bitrate_remote"))
+	{
+		const bool v = s->value("settings/auto_bitrate", true).toBool();
+		++writes;
+		s->setValue("settings/auto_bitrate_remote", v);
+		CHIAKI_LOGI(NULL, "Settings migration: adaptive bitrate Away = %s (from auto_bitrate)", v ? "on" : "off");
+	}
+	if(!s->contains("settings/auto_bitrate_local"))
+	{
+		++writes;
+		s->setValue("settings/auto_bitrate_local", false);
+		CHIAKI_LOGI(NULL, "Settings migration: adaptive bitrate Home = off");
+	}
+	if(s->contains("settings/bitrate_local_ps5") ? s->value("settings/bitrate_local_ps5").toUInt() == 0 : m)
+	{
+		const bool was_auto = s->contains("settings/bitrate_local_ps5");
+		++writes;
+		s->setValue("settings/bitrate_local_ps5", bitrate_default_local_ps5);
+		CHIAKI_LOGI(NULL, "Settings migration: Home bitrate %s -> %u", was_auto ? "Automatic (15 Mbps)" : "not set",
+			bitrate_default_local_ps5);
+	}
+	if(s->contains("settings/bitrate_remote_ps5") && s->value("settings/bitrate_remote_ps5").toUInt() == 0)
+	{
+		++writes;
+		s->setValue("settings/bitrate_remote_ps5", bitrate_default_remote_ps5);
+		CHIAKI_LOGI(NULL, "Settings migration: Away bitrate Automatic -> %u", bitrate_default_remote_ps5);
+	}
+	if(m)
+	{
+		const unsigned learned = s->value("settings/auto_bitrate_learned", 0).toUInt();
+		if(learned > 0)
+			CHIAKI_LOGI(NULL, "Settings migration: dropped old learned bitrate %u kbps (learned with old rules)", learned);
+	}
+	bool profile_written = false, any_custom = false;
+	for(bool remote : { false, true })
+	{
+		const QString key = remote ? QStringLiteral("settings/stream_profile_remote_ps5") : QStringLiteral("settings/stream_profile_local_ps5");
+		if(s->contains(key))
+			continue;
+		bool custom = false;
+		const QString name = MatchStreamProfile(s, remote, &custom);
+		++writes;
+		s->setValue(key, name);
+		profile_written = true;
+		any_custom = any_custom || custom;
+		CHIAKI_LOGI(NULL, "Settings migration: %s stream profile = %s%s", remote ? "Away" : "Home",
+			qPrintable(name), custom ? " (custom values kept)" : "");
+	}
+	if(profile_written && !s->contains("settings/home_away_notice_shown"))
+	{
+		++writes;
+		s->setValue("settings/home_away_notice_shown", !any_custom);
+		CHIAKI_LOGI(NULL, "Settings migration: earlier-settings notice %s", any_custom ? "pending" : "not needed");
+	}
+	if(!s->contains("settings/location_mode"))
+	{
+		++writes;
+		s->setValue("settings/location_mode", 0);
+		CHIAKI_LOGI(NULL, "Settings migration: Home/Away detection = automatic");
+	}
+	if(m)
+	{
+		++writes;
+		s->setValue("settings/home_away_migrated", 1);
+		CHIAKI_LOGI(NULL, "Settings migration: Home/Away settings done");
+	}
+	return writes;
+}
+
+/**
+ * Keyboard & mouse became off by default (this client is played with a DualSense). A store that already holds
+ * keyboard_enabled / mouse_touch_enabled = true (Restore defaults or an earlier toggle wrote them) is switched off
+ * once; the flag makes it permanent, so turning them back on afterwards sticks. Runs on the active settings set
+ * (Settings constructor, so also after switching settings sets).
+ */
+static int MigrateKbmOffDefault(QSettings *s)
+{
+	if(s->value("settings/kbm_off_default_migrated", false).toBool())
+		return 0;
+	// previous effective values (both defaulted to on before)
+	const bool kb = s->value("settings/keyboard_enabled", true).toBool();
+	const bool touch = s->value("settings/mouse_touch_enabled", true).toBool();
+	s->setValue("settings/keyboard_enabled", false);
+	s->setValue("settings/mouse_touch_enabled", false);
+	s->setValue("settings/kbm_off_default_migrated", true);
+	CHIAKI_LOGI(NULL, "Settings migration: keyboard & mouse off by default (keyboard was %s, mouse as touchpad was %s)",
+		kb ? "on" : "off", touch ? "on" : "off");
+	return 3;
+}
+
 Settings::Settings(const QString &conf, QObject *parent) : QObject(parent),
 	time_format("yyyy-MM-dd HH:mm:ss t"),
 	settings(QCoreApplication::organizationName(), conf.isEmpty() ? QCoreApplication::applicationName() : QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), conf)),
@@ -272,6 +453,8 @@ Settings::Settings(const QString &conf, QObject *parent) : QObject(parent),
 	MigrateSettings(&settings);
 	MigrateVideoProfile(&settings);
 	MigrateControllerMappings(&settings);
+	MigrateHomeAway(&settings);
+	MigrateKbmOffDefault(&settings);
 	manual_hosts_id_next = 0;
 	settings.setValue("version", SETTINGS_VERSION);
 	LoadRegisteredHosts();
@@ -281,10 +464,329 @@ Settings::Settings(const QString &conf, QObject *parent) : QObject(parent),
 	default_settings.setFallbacksEnabled(false);
 	MigrateSettings(&default_settings);
 	MigrateVideoProfile(&default_settings);
+	MigrateHomeAway(&default_settings);
 	default_settings.setValue("version", SETTINGS_VERSION);
 	LoadProfiles();
 	InitializePlaceboSettings(&placebo_settings);
 	MigrateLegacyFrameMixerSetting(&settings, &placebo_settings, &profiles);
+}
+
+QString Settings::LocationModeName(int mode)
+{
+	switch(mode)
+	{
+		case 1: return QStringLiteral("always-home");
+		case 2: return QStringLiteral("always-away");
+		default: return QStringLiteral("auto");
+	}
+}
+
+QDateTime Settings::GetLastLocationTime() const
+{
+	return QDateTime::fromString(settings.value("settings/last_location_time").toString(), Qt::ISODate);
+}
+
+void Settings::SetLastLocation(const QString &loc, const QDateTime &time)
+{
+	settings.setValue("settings/last_location", loc);
+	settings.setValue("settings/last_location_time", time.toString(Qt::ISODate));
+}
+
+bool Settings::IsTailscaleAddress(const QString &host)
+{
+	const QString h = host.trimmed();
+	// Tailscale CGNAT IPv4 range: 100.64.0.0/10 (100.64.x.x - 100.127.x.x)
+	if(h.startsWith(QLatin1String("100.")))
+	{
+		const int dot2 = h.indexOf(QLatin1Char('.'), 4);
+		if(dot2 > 4)
+		{
+			bool ok = false;
+			const int octet2 = h.mid(4, dot2 - 4).toInt(&ok);
+			if(ok && octet2 >= 64 && octet2 <= 127)
+				return true;
+		}
+	}
+	// Tailscale IPv6 ULA prefix: fd7a:115c:a1e0::/48
+	if(h.startsWith(QLatin1String("fd7a:115c:a1e0:"), Qt::CaseInsensitive)
+		|| h.startsWith(QLatin1String("[fd7a:115c:a1e0:"), Qt::CaseInsensitive))
+	{
+		return true;
+	}
+	return false;
+}
+
+bool Settings::IsLocalAddress(const QString &host)
+{
+	if(IsTailscaleAddress(host))
+		return false;
+	// private IPv4 ranges and IPv6 unique local addresses (same rules as before the Home/Away redesign)
+	if(host.contains(QLatin1Char('.')))
+	{
+		if(host.startsWith(QLatin1String("10.")) || host.startsWith(QLatin1String("192.168.")))
+			return true;
+		for(int j = 16; j < 32; j++)
+			if(host.startsWith(QStringLiteral("172.%1.").arg(j)))
+				return true;
+	}
+	else if(host.contains(QLatin1Char(':')))
+	{
+		if(host.startsWith(QLatin1String("FC"), Qt::CaseInsensitive) || host.startsWith(QLatin1String("FD"), Qt::CaseInsensitive))
+			return true;
+	}
+	return false;
+}
+
+bool Settings::ResolveLocation(const QString &duid, const QString &host, QString *reason) const
+{
+	return ResolveLocationFor(GetLocationMode(), duid, host, reason);
+}
+
+bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason)
+{
+	bool remote;
+	QString why;
+	if(mode == 1)
+	{
+		remote = false;
+		why = QStringLiteral("forced");
+	}
+	else if(mode == 2)
+	{
+		remote = true;
+		why = QStringLiteral("forced");
+	}
+	else if(!duid.isEmpty())
+	{
+		remote = true;
+		why = QStringLiteral("psn");
+	}
+	else if(IsTailscaleAddress(host))
+	{
+		remote = true;
+		why = QStringLiteral("tailscale");
+	}
+	else if(IsLocalAddress(host))
+	{
+		remote = false;
+		why = QStringLiteral("lan");
+	}
+	else
+	{
+		remote = true;
+		why = QStringLiteral("internet");
+	}
+	if(reason)
+		*reason = why;
+	return remote;
+}
+
+bool Settings::HomeAwaySelfTest()
+{
+	bool all = true;
+	auto report = [&all](const char *name, bool ok, const QString &details) {
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Settings migration selftest %s: %s (%s)", name, ok ? "PASS" : "FAIL", qPrintable(details));
+	};
+	auto snapshot = [](QSettings &s) {
+		QMap<QString, QString> m;
+		for(const QString &k : s.allKeys())
+			m.insert(k, s.value(k).toString());
+		return m;
+	};
+	const QString path = QDir::temp().filePath(QStringLiteral("chiaki_home_away_selftest.ini"));
+	QFile::remove(path);
+	{
+		QSettings s(path, QSettings::IniFormat);
+		// 4: old store with Automatic Home bitrate, 100000 Away (the old Away default, now custom) and an old learned value
+		s.setValue("version", 2);
+		s.setValue("settings/auto_bitrate", true);
+		s.setValue("settings/auto_bitrate_learned", 84640);
+		s.setValue("settings/bitrate_local_ps5", 0);
+		s.setValue("settings/bitrate_remote_ps5", 100000);
+		for(const char *w : { "local", "remote" })
+		{
+			s.setValue(QStringLiteral("settings/fps_%1_ps5").arg(QLatin1String(w)), 60);
+			s.setValue(QStringLiteral("settings/resolution_%1_ps5").arg(QLatin1String(w)), "1080p");
+			s.setValue(QStringLiteral("settings/codec_%1_ps5").arg(QLatin1String(w)), "h265");
+		}
+		const int w1 = MigrateHomeAway(&s);
+		bool abr_keys = false;
+		for(const QString &k : s.allKeys())
+			abr_keys = abr_keys || k.startsWith(QLatin1String("settings/abr_"));
+		bool custom_away = false, custom_home = false;
+		MatchStreamProfile(&s, true, &custom_away);
+		MatchStreamProfile(&s, false, &custom_home);
+		const bool ok4 = s.value("settings/bitrate_local_ps5").toUInt() == 120000
+			&& s.value("settings/auto_bitrate_local").toBool() == false
+			&& s.value("settings/auto_bitrate_remote").toBool() == true
+			&& s.value("settings/bitrate_remote_ps5").toUInt() == 100000
+			&& s.value("settings/stream_profile_local_ps5").toString() == QLatin1String("recommended")
+			&& s.value("settings/stream_profile_remote_ps5").toString() == QLatin1String("recommended")
+			&& custom_away && !custom_home
+			&& s.value("settings/home_away_notice_shown").toBool() == false
+			&& !abr_keys && s.contains("settings/auto_bitrate") && s.contains("settings/auto_bitrate_learned")
+			&& s.value("version").toInt() == 2 && s.value("settings/location_mode").toInt() == 0;
+		report("4 old store", ok4, QStringLiteral("%1 writes, home %2, away %3 (custom %4), notice shown %5")
+			.arg(w1).arg(s.value("settings/bitrate_local_ps5").toUInt()).arg(s.value("settings/bitrate_remote_ps5").toUInt())
+			.arg(custom_away ? "yes" : "no").arg(s.value("settings/home_away_notice_shown").toString()));
+
+		// 5: a second run changes nothing
+		const auto before = snapshot(s);
+		const int w2 = MigrateHomeAway(&s);
+		report("5 second run", w2 == 0 && snapshot(s) == before, QStringLiteral("%1 writes").arg(w2));
+
+		// 6: the old build wrote Automatic (0) again: only that key converts; version alone changes nothing
+		s.setValue("version", 2);
+		auto before6 = snapshot(s);
+		const int w6a = MigrateHomeAway(&s);
+		s.setValue("settings/bitrate_local_ps5", 0);
+		before6 = snapshot(s);
+		const int w6b = MigrateHomeAway(&s);
+		auto after6 = snapshot(s);
+		const bool only_bitrate = after6.value("settings/bitrate_local_ps5") == QLatin1String("120000")
+			&& [&]() { after6.remove("settings/bitrate_local_ps5"); before6.remove("settings/bitrate_local_ps5"); return after6 == before6; }();
+		report("6 old build rewrote 0", w6a == 0 && w6b == 1 && only_bitrate, QStringLiteral("%1 / %2 writes").arg(w6a).arg(w6b));
+
+		// 7: user changes after migration survive
+		s.setValue("settings/auto_bitrate_remote", false);
+		s.setValue("settings/stream_profile_remote_ps5", "stable");
+		const int w7 = MigrateHomeAway(&s);
+		report("7 user change kept", w7 == 0 && s.value("settings/auto_bitrate_remote").toBool() == false
+			&& s.value("settings/stream_profile_remote_ps5").toString() == QLatin1String("stable"), QStringLiteral("%1 writes").arg(w7));
+	}
+	QFile::remove(path);
+	{
+		// 4b: a 30 fps Away setup at 100000 is based on "30 fps games" (only the bitrate differs), not Recommended
+		QSettings s(path, QSettings::IniFormat);
+		s.setValue("version", 2);
+		s.setValue("settings/auto_bitrate", true);
+		s.setValue("settings/bitrate_remote_ps5", 100000);
+		s.setValue("settings/fps_remote_ps5", 30);
+		s.setValue("settings/resolution_remote_ps5", "1080p");
+		s.setValue("settings/codec_remote_ps5", "h265");
+		MigrateHomeAway(&s);
+		bool custom_away = false;
+		const QString base = MatchStreamProfile(&s, true, &custom_away);
+		report("4b 30 fps base", base == QLatin1String("fps30") && custom_away
+			&& s.value("settings/stream_profile_remote_ps5").toString() == QLatin1String("fps30")
+			&& s.value("settings/home_away_notice_shown").toBool() == false,
+			QStringLiteral("away base %1 (custom %2)").arg(base, custom_away ? "yes" : "no"));
+	}
+	QFile::remove(path);
+	{
+		// 4c: a stored Away 1080p60 / 120000 / H.265 / ABR on is Recommended exactly (no longer custom); the value stays
+		QSettings s(path, QSettings::IniFormat);
+		s.setValue("version", 2);
+		s.setValue("settings/auto_bitrate", true);
+		s.setValue("settings/bitrate_remote_ps5", 120000);
+		s.setValue("settings/fps_remote_ps5", 60);
+		s.setValue("settings/resolution_remote_ps5", "1080p");
+		s.setValue("settings/codec_remote_ps5", "h265");
+		MigrateHomeAway(&s);
+		bool custom_away = true;
+		const QString base = MatchStreamProfile(&s, true, &custom_away);
+		report("4c away 120 Mbps", base == QLatin1String("recommended") && !custom_away
+			&& s.value("settings/bitrate_remote_ps5").toUInt() == 120000,
+			QStringLiteral("away base %1 (custom %2)").arg(base, custom_away ? "yes" : "no"));
+	}
+	QFile::remove(path);
+	{
+		// 21: keyboard & mouse off once (stored true -> false), then a user's re-enable survives later runs
+		QSettings s(path, QSettings::IniFormat);
+		s.setValue("settings/keyboard_enabled", true);
+		s.setValue("settings/mouse_touch_enabled", true);
+		const int w1 = MigrateKbmOffDefault(&s);
+		const bool off = !s.value("settings/keyboard_enabled").toBool() && !s.value("settings/mouse_touch_enabled").toBool();
+		s.setValue("settings/keyboard_enabled", true);
+		const int w2 = MigrateKbmOffDefault(&s);
+		report("21 kbm off once", w1 > 0 && off && w2 == 0 && s.value("settings/keyboard_enabled").toBool(),
+			QStringLiteral("%1 / %2 writes").arg(w1).arg(w2));
+	}
+	QFile::remove(path);
+	{
+		// 14: a fresh store gives Home 120000 / ABR off, Away (default 120000) / ABR on, both Recommended
+		QSettings s(path, QSettings::IniFormat);
+		const int w = MigrateHomeAway(&s);
+		bool ch = true, ca = true;
+		MatchStreamProfile(&s, false, &ch);
+		MatchStreamProfile(&s, true, &ca);
+		report("14 fresh store", s.value("settings/bitrate_local_ps5").toUInt() == 120000 && !s.contains("settings/bitrate_remote_ps5")
+			&& !s.value("settings/auto_bitrate_local").toBool() && s.value("settings/auto_bitrate_remote").toBool()
+			&& !ch && !ca && s.value("settings/home_away_notice_shown").toBool(), QStringLiteral("%1 writes").arg(w));
+	}
+	QFile::remove(path);
+	{
+		// 20: ResolveLocation (incl. Tailscale IPv4/IPv6 ranges)
+		QString r1, r2, r3, r4, r5, r6, r7, r8, r9;
+		const bool a = ResolveLocationFor(1, QStringLiteral("abcd"), QString(), &r1);
+		const bool b = ResolveLocationFor(2, QString(), QStringLiteral("192.168.1.20"), &r2);
+		const bool c = ResolveLocationFor(0, QString(), QStringLiteral("192.168.1.20"), &r3);
+		const bool d = ResolveLocationFor(0, QStringLiteral("abcd"), QStringLiteral("192.168.1.20"), &r4);
+		const bool e = ResolveLocationFor(0, QString(), QStringLiteral("203.0.113.10"), &r5);
+		const bool f = ResolveLocationFor(0, QString(), QStringLiteral("100.64.1.2"), &r6);
+		const bool g = ResolveLocationFor(0, QString(), QStringLiteral("100.127.255.1"), &r7);
+		const bool h = ResolveLocationFor(0, QString(), QStringLiteral("100.128.0.1"), &r8);
+		const bool i = ResolveLocationFor(0, QString(), QStringLiteral("fd7a:115c:a1e0::1"), &r9);
+		report("20 location", !a && r1 == QLatin1String("forced") && b && r2 == QLatin1String("forced") && !c && r3 == QLatin1String("lan")
+			&& d && r4 == QLatin1String("psn") && e && r5 == QLatin1String("internet")
+			&& f && r6 == QLatin1String("tailscale") && g && r7 == QLatin1String("tailscale")
+			&& h && r8 == QLatin1String("internet") && i && r9 == QLatin1String("tailscale")
+			&& !IsLocalAddress(QStringLiteral("fd7a:115c:a1e0::1")),
+			QStringLiteral("forced-home %1/%2, forced-away %3/%4, lan %5/%6, psn %7/%8, public %9/%10, ts4 %11/%12, ts6 %13/%14")
+				.arg(a ? "away" : "home", r1, b ? "away" : "home", r2, c ? "away" : "home", r3, d ? "away" : "home", r4)
+				.arg(e ? "away" : "home", r5, f ? "away" : "home", r6, i ? "away" : "home", r9));
+	}
+	CHIAKI_LOGI(NULL, "Settings migration selftest: %s", all ? "all PASS" : "FAILURES");
+	fflush(stdout); // CHIAKI_LOGI(NULL) prints to stdout
+	return all;
+}
+
+static QString AbrKey(bool remote, const char *field)
+{
+	return QStringLiteral("settings/abr_%1_%2").arg(remote ? QStringLiteral("remote") : QStringLiteral("local"), QLatin1String(field));
+}
+
+AbrState Settings::GetAbrState(bool remote) const
+{
+	AbrState st;
+	st.kbps = settings.value(AbrKey(remote, "kbps"), 0).toUInt();
+	st.cap = settings.value(AbrKey(remote, "cap"), 0).toUInt();
+	st.codec = settings.value(AbrKey(remote, "codec"), -1).toInt();
+	st.fps = settings.value(AbrKey(remote, "fps"), 0).toInt();
+	st.time = QDateTime::fromString(settings.value(AbrKey(remote, "time")).toString(), Qt::ISODate);
+	st.reason = settings.value(AbrKey(remote, "reason")).toString();
+	return st;
+}
+
+void Settings::SetAbrState(bool remote, const AbrState &state)
+{
+	settings.setValue(AbrKey(remote, "kbps"), state.kbps);
+	settings.setValue(AbrKey(remote, "cap"), state.cap);
+	settings.setValue(AbrKey(remote, "codec"), state.codec);
+	settings.setValue(AbrKey(remote, "fps"), state.fps);
+	settings.setValue(AbrKey(remote, "time"), state.time.toString(Qt::ISODate));
+	settings.setValue(AbrKey(remote, "reason"), state.reason);
+}
+
+void Settings::ClearAbrState(bool remote)
+{
+	for(const char *field : { "kbps", "cap", "codec", "fps", "time", "reason" })
+		settings.remove(AbrKey(remote, field));
+}
+
+QVariantMap Settings::GetAbrLast(bool remote) const
+{
+	const QByteArray json = settings.value(AbrKey(remote, "last")).toString().toUtf8();
+	if(json.isEmpty())
+		return {};
+	return QJsonDocument::fromJson(json).object().toVariantMap();
+}
+
+void Settings::SetAbrLast(bool remote, const QVariantMap &last)
+{
+	settings.setValue(AbrKey(remote, "last"),
+		QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(last)).toJson(QJsonDocument::Compact)));
 }
 
 void Settings::ExportSettings(QString filepath)
@@ -456,7 +958,8 @@ static const QMap<ChiakiVideoResolutionPreset, QString> resolutions = {
 
 static const ChiakiVideoResolutionPreset resolution_default_ps4 = CHIAKI_VIDEO_RESOLUTION_PRESET_720p;
 static const ChiakiVideoResolutionPreset resolution_default_ps5_local = CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
-static const ChiakiVideoResolutionPreset resolution_default_ps5_remote = CHIAKI_VIDEO_RESOLUTION_PRESET_720p;
+// 1080p over the internet: measured 1080p streams at 40-100 Mbit/s over a fibre connection with almost no lost frames
+static const ChiakiVideoResolutionPreset resolution_default_ps5_remote = CHIAKI_VIDEO_RESOLUTION_PRESET_1080p;
 
 ChiakiVideoResolutionPreset Settings::GetResolutionLocalPS4() const
 {
@@ -565,12 +1068,12 @@ unsigned int Settings::GetBitrateRemotePS4() const
 
 unsigned int Settings::GetBitrateLocalPS5() const
 {
-	return settings.value("settings/bitrate_local_ps5", 0).toUInt();
+	return settings.value("settings/bitrate_local_ps5", bitrate_default_local_ps5).toUInt();
 }
 
 unsigned int Settings::GetBitrateRemotePS5() const
 {
-	return settings.value("settings/bitrate_remote_ps5", 0).toUInt();
+	return settings.value("settings/bitrate_remote_ps5", bitrate_default_remote_ps5).toUInt();
 }
 
 void Settings::SetBitrateLocalPS4(unsigned int bitrate)
@@ -647,7 +1150,7 @@ void Settings::SetCodecRemotePS5(ChiakiCodec codec)
 
 unsigned int Settings::GetAudioBufferSizeDefault() const
 {
-	return 9600;
+	return 5760; // 30 ms (was 50 ms); queued audio target is 2x this
 }
 
 unsigned int Settings::GetAudioBufferSizeRaw() const
@@ -686,7 +1189,7 @@ static const QMap<PlaceboPreset, QString> placebo_preset_values = {
 	{ PlaceboPreset::Custom, "custom" }
 };
 
-static const PlaceboPreset placebo_preset_default = PlaceboPreset::HighQuality;
+static const PlaceboPreset placebo_preset_default = PlaceboPreset::HighQualitySpatial;
 
 PlaceboPreset Settings::GetPlaceboPreset() const
 {
@@ -980,7 +1483,7 @@ void Settings::SetCurrentProfile(QString profile)
 
 bool Settings::GetKeyboardEnabled() const
 {
-	return settings.value("settings/keyboard_enabled", true).toBool();
+	return settings.value("settings/keyboard_enabled", false).toBool();
 }
 void Settings::SetKeyboardEnabled(bool enabled)
 {
@@ -989,7 +1492,7 @@ void Settings::SetKeyboardEnabled(bool enabled)
 
 bool Settings::GetMouseTouchEnabled() const
 {
-	return settings.value("settings/mouse_touch_enabled", true).toBool();
+	return settings.value("settings/mouse_touch_enabled", false).toBool();
 }
 void Settings::SetMouseTouchEnabled(bool enabled)
 {
@@ -2193,6 +2696,8 @@ void Settings::SaveRegisteredHosts(QSettings *qsettings)
 
 void Settings::AddRegisteredHost(const RegisteredHost &host)
 {
+	if(!registered_hosts.contains(host.GetServerMAC()) && !chiaki_target_is_ps5(host.GetTarget()))
+		ps4s_registered++;
 	registered_hosts[host.GetServerMAC()] = host;
 	nickname_registered_hosts[host.GetServerNickname()] = host;
 	SaveRegisteredHosts();
@@ -2203,7 +2708,14 @@ void Settings::RemoveRegisteredHost(const HostMAC &mac)
 {
 	if(!registered_hosts.contains(mac))
 		return;
-	registered_hosts.remove(mac);
+	const RegisteredHost removed = registered_hosts.take(mac);
+	// Also drop the nickname entry (PSN hosts are resolved by nickname) and the PS4 count,
+	// otherwise a deleted console still counts as registered until restart.
+	const QString nick = removed.GetServerNickname();
+	if(nickname_registered_hosts.contains(nick) && nickname_registered_hosts[nick].GetServerMAC() == mac)
+		nickname_registered_hosts.remove(nick);
+	if(!chiaki_target_is_ps5(removed.GetTarget()) && ps4s_registered > 0)
+		ps4s_registered--;
 	SaveRegisteredHosts();
 	emit RegisteredHostsUpdated();
 }
@@ -2501,3 +3013,175 @@ QMap<Qt::Key, int> Settings::GetControllerMappingForDecoding()
 	}
 	return result;
 }
+
+// ---- UI overhaul settings (see settings.h) --------------------------------------------------
+
+void Settings::SetShowStreamStats(bool enabled)
+{
+	const int level = GetStatsLevel();
+	settings.setValue("settings/show_stream_stats", enabled);
+	settings.setValue("settings/stats_level", enabled ? qMax(1, level) : 0);
+}
+
+int Settings::GetStatsLevel() const
+{
+	if(!settings.contains("settings/stats_level"))
+		return GetShowStreamStats() ? 2 : 0;
+	return qBound(0, settings.value("settings/stats_level").toInt(), 2);
+}
+
+void Settings::SetStatsLevel(int level)
+{
+	level = qBound(0, level, 2);
+	settings.setValue("settings/stats_level", level);
+	settings.setValue("settings/show_stream_stats", level > 0);
+}
+
+bool Settings::GetOnboardingDone() const
+{
+	if(!settings.contains("settings/onboarding_done"))
+		return !registered_hosts.isEmpty();
+	return settings.value("settings/onboarding_done").toBool();
+}
+
+static const char *ExpValue(const char *name)
+{
+	const char *v = chiaki_exp_get(name);
+	return (v && *v) ? v : nullptr;
+}
+
+bool Settings::GetEffectiveFramePacing() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_PACING"))
+		return std::strtol(e, nullptr, 10) != 0;
+	return GetFramePacing();
+}
+
+int Settings::GetEffectivePacerHoldUs() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_PACER_HOLD_US"))
+		return static_cast<int>(qBound(0LL, std::strtoll(e, nullptr, 10), 20000LL));
+	return GetPacerHoldUs();
+}
+
+bool Settings::GetEffectiveAudioLowLatency() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_AUDIO_LOWLAT"))
+		return *e != '0';
+	return GetAudioLowLatency();
+}
+
+bool Settings::GetEffectiveBtHaptics() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_BT_HAPTICS"))
+		return std::strtol(e, nullptr, 10) != 0;
+	return GetBtHaptics();
+}
+
+double Settings::GetEffectiveBtHapticsGain() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_BT_HAPTICS_GAIN"))
+		return qBound(0.1, std::strtod(e, nullptr), 4.0);
+	return GetBtHapticsGain();
+}
+
+int Settings::GetEffectiveHapticGate() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_HAPTIC_GATE"))
+		return static_cast<int>(qBound(0L, std::strtol(e, nullptr, 10), 60000L));
+	return GetHapticGate();
+}
+
+bool Settings::GetEffectiveRumbleEvents() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_RUMBLE_EVENTS"))
+		return std::strtol(e, nullptr, 10) != 0;
+	return GetRumbleEvents();
+}
+
+int Settings::GetEffectiveVulkanDecodeMode() const
+{
+	if(const char *e = ExpValue("CHIAKI_VK_DECODE"))
+		return std::strtol(e, nullptr, 10) != 0 ? 1 : 2;
+	return GetVulkanDecodeMode();
+}
+
+bool Settings::GetEffectiveD3D11VkBridge() const
+{
+	// Same rules as D3D11VkBridge::EnabledBySwitch: "0", "off", "false", "no" (any case) turn it off,
+	// anything else set turns it on.
+	if(const char *e = ExpValue("CHIAKI_D3D11_VK_BRIDGE"))
+	{
+		const QString v = QString::fromLatin1(e).trimmed().toLower();
+		if(v.isEmpty())
+			return GetD3D11VkBridge();
+		return !(v == QLatin1String("0") || v == QLatin1String("off") || v == QLatin1String("false") || v == QLatin1String("no"));
+	}
+	return GetD3D11VkBridge();
+}
+
+QString Settings::GetEffectiveBalancedUpscaler() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_UPSCALER"))
+		return QString::fromLatin1(e);
+	// The Scaling filter row is gone (Balanced is always spline16, Best is lanczos): ignore any old stored value.
+	return QStringLiteral("spline16");
+}
+
+bool Settings::GetEffectiveBalancedChromaLanczos() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_CHROMA_LANCZOS"))
+		return *e == '1';
+	// The separate chroma scaling row is gone: ignore any old stored value.
+	return false;
+}
+
+bool Settings::GetEffectiveBalancedDeband() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_DEBAND"))
+		return *e == '1';
+	return GetBalancedDeband();
+}
+
+// DEFAULT Balanced sharpening in percent (0..100, step 5). THIS IS THE ONE PLACE TO CHANGE IT.
+//   100 = RCAS SHARPNESS 0.0: the behaviour before this setting existed (strongest).
+//    50 = RCAS SHARPNESS 1.0: matched a true 1440p picture's edge sharpness in the offline test.
+// QML reads it via Chiaki.settings.upscaleSharpnessDefault, so the Settings page, the F1 panel
+// and "Restore defaults" all follow this constant.
+static constexpr int kUpscaleSharpnessDefault = 50;
+
+int Settings::UpscaleSharpnessDefault()
+{
+	return kUpscaleSharpnessDefault;
+}
+
+static int SnapSharpnessPct(int pct)
+{
+	pct = qBound(0, pct, 100);
+	return ((pct + 2) / 5) * 5; // step 5 caps the distinct compiled shader passes at 21
+}
+
+int Settings::GetUpscaleSharpness() const
+{
+	bool ok = false;
+	const int v = settings.value("settings/upscale_sharpness", kUpscaleSharpnessDefault).toInt(&ok);
+	return SnapSharpnessPct(ok ? v : kUpscaleSharpnessDefault);
+}
+
+void Settings::SetUpscaleSharpness(int pct)
+{
+	settings.setValue("settings/upscale_sharpness", SnapSharpnessPct(pct));
+}
+
+int Settings::GetEffectiveUpscaleSharpness() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_UPSCALE_SHARPNESS"))
+		return SnapSharpnessPct(std::atoi(e));
+	return GetUpscaleSharpness();
+}
+
+QByteArray Settings::UpscaleSharpnessToRcasDefine(int pct)
+{
+	return QByteArray::number(2.0 * (1.0 - SnapSharpnessPct(pct) / 100.0), 'f', 2);
+}
+

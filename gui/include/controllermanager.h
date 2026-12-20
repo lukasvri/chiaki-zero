@@ -37,6 +37,8 @@ class ControllerManager : public QObject
 		bool is_app_active;
 		bool moved;
 		uint8_t dualsense_intensity;
+		QTimer *poll_timer = nullptr;
+		bool stream_active = false;
 
 		void ControllerClosed(Controller *controller);
 		void CheckMoved();
@@ -56,6 +58,9 @@ class ControllerManager : public QObject
 		void SetButtonsByPos();
 		void SetAllowJoystickBackgroundEvents(bool enabled);
 		void SetIsAppActive(bool active);
+		// While a stream session runs: 2 ms precise controller poll and the [input] poll statistics.
+		// Otherwise upstream's 4 ms poll (fewer wake-ups in the menus).
+		void SetStreamActive(bool active);
 		void SetDualSenseIntensity(uint8_t intensity) { dualsense_intensity = intensity; };
 		uint8_t GetDualSenseIntensity() { return dualsense_intensity; };
 		void creatingControllerMapping(bool creating_controller_mapping);
@@ -144,6 +149,13 @@ class Controller : public QObject
 		bool IsSteamVirtualUnmasked();
 		bool IsDualSenseEdge();
 		bool IsWireless();
+		// HID path of the controller (empty if SDL does not drive it through HIDAPI)
+		QString GetHidPath();
+		// True for a DualSense connected over Bluetooth (HID path on the BT HID service)
+		bool IsBluetoothDualSense();
+		// Puts the actuators in audio-haptics mode: no rumble emulation, no power reduction
+		// beyond the user's intensity, haptics low-pass on, mic state kept
+		void SetDualSenseAudioHaptics(bool mic_muted);
 		void resetMotionControls();
 
 	signals:

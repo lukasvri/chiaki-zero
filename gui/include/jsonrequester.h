@@ -20,10 +20,18 @@ public:
 
     static QString generateBasicAuthHeader(QString username, QString password);
 
+    // Plain-text description of a failed PSN request for the user. Never contains the URL (the account
+    // info URL carries the access token).
+    static QString friendlyError(QNetworkReply::NetworkError err, int http_status, const QString &sony_error,
+                                 const QString &sony_description, bool timed_out);
+
 
 signals:
     void requestFinished(const QString& url, const QJsonDocument& jsonDocument);
-    void requestError(const QString& url, const QString& error, const QNetworkReply::NetworkError& err);
+    // error: plain text (friendlyError). sony_error: the "error" field of Sony's JSON body ("" if none),
+    // http_status: 0 when no HTTP answer arrived.
+    void requestError(const QString& url, const QString& error, const QNetworkReply::NetworkError& err,
+                      int http_status, const QString& sony_error);
 
 private slots:
     void onRequestFinished(QNetworkReply* reply);

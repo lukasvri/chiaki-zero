@@ -36,6 +36,18 @@ struct ManualService
 	ChiakiDiscoveryService service;
 };
 
+// One-shot unicast discovery of a single address (the "enter an IP" probe). Same discovery service as the
+// manual hosts use, so no extra socket type competes for the discovery ports.
+struct ProbeService
+{
+	~ProbeService() { chiaki_discovery_service_fini(&service); }
+
+	class DiscoveryManager *manager;
+	int probe_id;
+	QString address;
+	ChiakiDiscoveryService service;
+};
+
 class Settings;
 
 class DiscoveryManager : public QObject
@@ -54,10 +66,15 @@ class DiscoveryManager : public QObject
 		QList<DiscoveryHost> hosts;
 		Settings *settings = {};
 		QHash<QString, ManualService*> manual_services;
+		QHash<int, ProbeService*> probes;
+		int next_probe_id = 1;
+
+		void FinishProbe(int probe_id, bool found, const DiscoveryHost &host);
 
 	private slots:
 		void DiscoveryServiceHosts(QList<DiscoveryHost> hosts);
 		void UpdateManualServices();
+		void ProbeHostReceived(int probe_id, DiscoveryHost host);
 
 	public:
 		explicit DiscoveryManager(QObject *parent = nullptr);
@@ -71,8 +88,13 @@ class DiscoveryManager : public QObject
 		bool GetActive() const { return service_active; }
 		const QList<DiscoveryHost> GetHosts() const;
 
+		// Sends discovery requests (PS4 port 987 and PS5 port 9302) to one address (IPv4/IPv6 literal or a
+		// hostname) for up to timeout_ms. Emits ProbeFinished exactly once. Works with discovery off.
+		void Probe(const QString &address, int timeout_ms = 2500);
+
 	signals:
 		void HostsUpdated();
+		void ProbeFinished(const QString &address, bool found, const DiscoveryHost &host);
 };
 
 #endif //CHIAKI_DISCOVERYMANAGER_H

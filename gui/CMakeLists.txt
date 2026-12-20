@@ -7,7 +7,7 @@ if(APPLE)
 	enable_language(OBJCXX)
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Concurrent Svg Qml Quick Widgets)
+find_package(Qt6 6.6 REQUIRED COMPONENTS Core Gui Network Concurrent Svg Qml Quick Widgets)
 if(Qt6_VERSION VERSION_GREATER_EQUAL "6.10.0")
 	find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
 endif()
@@ -16,8 +16,16 @@ find_package(Qt6 COMPONENTS WebEngineQuick)
 find_package(Qt6 COMPONENTS DBus)
 
 if(WIN32)
-	add_definitions(-DWIN32_LEAN_AND_MEAN)
+	# NOMINMAX: the fork calls std::min/std::max in units that include <windows.h>; the MSVC SDK
+	# (clang-cl builds) would otherwise define min/max macros. MinGW already behaves this way.
+	add_definitions(-DWIN32_LEAN_AND_MEAN -DNOMINMAX)
 endif()
+
+# Product identity shown to the user (window title, dialogs). The settings store keeps the upstream
+# organisation/application name; changing that is a separate decision.
+set(CHIAKI_APP_DISPLAY_NAME "RemotePlay" CACHE STRING "User-visible application name")
+# Public source repository of this build (shown in About). Empty until the repository exists.
+set(CHIAKI_FORK_SOURCE_URL "" CACHE STRING "URL of the public source repository of this build")
 
 set(SOURCE_FILES
 	include/exception.h
@@ -26,6 +34,10 @@ set(SOURCE_FILES
 	src/discoverymanager.cpp
 	include/streamsession.h
 	src/streamsession.cpp
+	include/kbmbindings.h
+	src/kbmbindings.cpp
+	include/kbminput.h
+	src/kbminput.cpp
 	include/sessionlog.h
 	src/sessionlog.cpp
 	include/settings.h
@@ -46,6 +58,10 @@ set(SOURCE_FILES
 	src/qmlmainwindow.cpp
 	include/qmlbackend.h
 	src/qmlbackend.cpp
+	include/adaptivebitrate.h
+	src/adaptivebitrate.cpp
+	include/appupdater.h
+	src/appupdater.cpp
 	include/qmlcontroller.h
 	src/qmlcontroller.cpp
 	include/qmlsettings.h
@@ -54,6 +70,14 @@ set(SOURCE_FILES
 	src/qmlsvgprovider.cpp
 	include/systemdinhibit.h
 	src/systemdinhibit.cpp
+	include/d3d11vkbridge.h
+	src/d3d11vkbridge.cpp # D3D11->Vulkan zero-copy (Windows; no-op stubs elsewhere)
+	include/framepacer.h
+	src/framepacer.cpp # portable (std::thread + monotonic clock)
+	include/displayrefresh.h
+	src/displayrefresh.cpp # Windows implementation; no-op stubs elsewhere
+	include/dualsensebthaptics.h
+	src/dualsensebthaptics.cpp # SDL_hidapi; stub on SDL < 2.0.18
 	)
 set(RESOURCE_FILES "")
 
@@ -85,6 +109,14 @@ elseif(WIN32)
 	list(APPEND SOURCE_FILES
 		include/windowsWakeSleep.h
 		src/windowsWakeSleep.cpp
+		include/intelvpp.h
+		src/intelvpp.cpp
+		include/frameinterp.h
+		src/frameinterp.cpp
+		include/rawmouse.h
+		src/rawmouse_win.cpp
+		include/psnwebview2.h
+		src/psnwebview2_win.cpp
 	)
 endif()
 
@@ -93,18 +125,25 @@ add_executable(chiaki WIN32
 		${SOURCE_FILES}
 )
 target_include_directories(chiaki PRIVATE include)
+target_compile_definitions(chiaki PRIVATE
+	"CHIAKI_APP_DISPLAY_NAME=\"${CHIAKI_APP_DISPLAY_NAME}\""
+	"CHIAKI_FORK_SOURCE_URL=\"${CHIAKI_FORK_SOURCE_URL}\"")
 
 add_library(placebo-libav-impl src/libav_impl.c)
 target_link_libraries(placebo-libav-impl PkgConfig::LIBPLACEBO FFMPEG::avcodec FFMPEG::avutil FFMPEG::avformat)
 target_link_libraries(chiaki PkgConfig::LIBPLACEBO placebo-libav-impl)
 
 target_link_libraries(chiaki chiaki-lib)
+if(WIN32)
+	target_link_libraries(chiaki d3d11 dxgi winmm avrt user32 ole32)
+	target_compile_definitions(chiaki PRIVATE FRAMEINTERP_WITH_FFMPEG)
+endif()
 if(CHIAKI_ENABLE_CLI)
 	add_definitions(-DCHIAKI_ENABLE_CLI)
 	target_link_libraries(chiaki chiaki-cli-lib)
 endif()
 
-target_link_libraries(chiaki Qt::Core Qt::Gui Qt::GuiPrivate Qt::Concurrent Qt::Svg Qt::Qml Qt::Quick Qt::Widgets)
+target_link_libraries(chiaki Qt::Core Qt::Gui Qt::GuiPrivate Qt::Network Qt::Concurrent Qt::Svg Qt::Qml Qt::Quick Qt::Widgets)
 if (${Qt6DBus_FOUND} AND NOT WIN32)
 	target_link_libraries(chiaki Qt::DBus)
 if (NOT APPLE)

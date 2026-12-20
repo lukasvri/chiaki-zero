@@ -2,6 +2,8 @@
 
 #include "settings.h"
 
+#include <QHash>
+
 class QmlSettings : public QObject
 {
     Q_OBJECT
@@ -54,6 +56,24 @@ class QmlSettings : public QObject
     Q_PROPERTY(QString audioOutDevice READ audioOutDevice WRITE setAudioOutDevice NOTIFY audioOutDeviceChanged)
     Q_PROPERTY(QString decoder READ decoder WRITE setDecoder NOTIFY decoderChanged)
     Q_PROPERTY(bool useZeroCopy READ useZeroCopy WRITE setUseZeroCopy NOTIFY useZeroCopyChanged)
+    Q_PROPERTY(int intelVsrMode READ intelVsrMode WRITE setIntelVsrMode NOTIFY intelVsrModeChanged)
+    Q_PROPERTY(int intelDenoise READ intelDenoise WRITE setIntelDenoise NOTIFY intelDenoiseChanged)
+    Q_PROPERTY(int intelSharpen READ intelSharpen WRITE setIntelSharpen NOTIFY intelSharpenChanged)
+    Q_PROPERTY(bool smoothFrames READ smoothFrames WRITE setSmoothFrames NOTIFY smoothFramesChanged)
+    // ---- Home / Away and adaptive bitrate (settings redesign). "Local" = Home, "Remote" = Away. ----
+    Q_PROPERTY(int locationMode READ locationMode WRITE setLocationMode NOTIFY locationModeChanged)
+    Q_PROPERTY(QString lastLocation READ lastLocation NOTIFY lastLocationChanged)
+    Q_PROPERTY(QString lastLocationTime READ lastLocationTime NOTIFY lastLocationChanged)
+    Q_PROPERTY(bool autoBitrateLocal READ autoBitrateLocal WRITE setAutoBitrateLocal NOTIFY autoBitrateLocalChanged)
+    Q_PROPERTY(bool autoBitrateRemote READ autoBitrateRemote WRITE setAutoBitrateRemote NOTIFY autoBitrateRemoteChanged)
+    Q_PROPERTY(QString streamProfileLocalPS5 READ streamProfileLocalPS5 WRITE setStreamProfileLocalPS5 NOTIFY streamProfileLocalPS5Changed)
+    Q_PROPERTY(QString streamProfileRemotePS5 READ streamProfileRemotePS5 WRITE setStreamProfileRemotePS5 NOTIFY streamProfileRemotePS5Changed)
+    Q_PROPERTY(bool homeAwayNoticeShown READ homeAwayNoticeShown WRITE setHomeAwayNoticeShown NOTIFY homeAwayNoticeShownChanged)
+    Q_PROPERTY(QVariantMap abrStateLocal READ abrStateLocal NOTIFY abrChanged)
+    Q_PROPERTY(QVariantMap abrStateRemote READ abrStateRemote NOTIFY abrChanged)
+    Q_PROPERTY(QVariantMap abrLastLocal READ abrLastLocal NOTIFY abrChanged)
+    Q_PROPERTY(QVariantMap abrLastRemote READ abrLastRemote NOTIFY abrChanged)
+    Q_PROPERTY(bool intelGpu READ intelGpu CONSTANT)
     Q_PROPERTY(bool vulkanDeferredSwap READ vulkanDeferredSwap WRITE setVulkanDeferredSwap NOTIFY vulkanDeferredSwapChanged)
     Q_PROPERTY(int windowType READ windowType WRITE setWindowType NOTIFY windowTypeChanged)
     Q_PROPERTY(uint customResolutionWidth READ customResolutionWidth WRITE setCustomResolutionWidth NOTIFY customResolutionWidthChanged)
@@ -161,6 +181,48 @@ class QmlSettings : public QObject
     Q_PROPERTY(int placeboToneMappingToneLutSize READ placeboToneMappingToneLutSize WRITE setPlaceboToneMappingToneLutSize NOTIFY placeboToneMappingToneLutSizeChanged)
     Q_PROPERTY(float placeboToneMappingContrastRecovery READ placeboToneMappingContrastRecovery WRITE setPlaceboToneMappingContrastRecovery NOTIFY placeboToneMappingContrastRecoveryChanged)
     Q_PROPERTY(float placeboToneMappingContrastSmoothness READ placeboToneMappingContrastSmoothness WRITE setPlaceboToneMappingContrastSmoothness NOTIFY placeboToneMappingContrastSmoothnessChanged)
+    // ---- UI overhaul (stored values; the runtime uses Settings::GetEffective*) ----
+    Q_PROPERTY(int uiMode READ uiMode WRITE setUiMode NOTIFY uiModeChanged)
+    Q_PROPERTY(bool onboardingDone READ onboardingDone WRITE setOnboardingDone NOTIFY onboardingDoneChanged)
+    Q_PROPERTY(bool showStreamHints READ showStreamHints WRITE setShowStreamHints NOTIFY showStreamHintsChanged)
+    Q_PROPERTY(int statsLevel READ statsLevel WRITE setStatsLevel NOTIFY statsLevelChanged)
+    Q_PROPERTY(bool matchRefresh READ matchRefresh WRITE setMatchRefresh NOTIFY matchRefreshChanged)
+    Q_PROPERTY(bool framePacing READ framePacing WRITE setFramePacing NOTIFY framePacingChanged)
+    Q_PROPERTY(int pacerHoldUs READ pacerHoldUs WRITE setPacerHoldUs NOTIFY pacerHoldUsChanged)
+    Q_PROPERTY(bool audioLowLatency READ audioLowLatency WRITE setAudioLowLatency NOTIFY audioLowLatencyChanged)
+    Q_PROPERTY(bool btHaptics READ btHaptics WRITE setBtHaptics NOTIFY btHapticsChanged)
+    Q_PROPERTY(double btHapticsGain READ btHapticsGain WRITE setBtHapticsGain NOTIFY btHapticsGainChanged)
+    Q_PROPERTY(int hapticGate READ hapticGate WRITE setHapticGate NOTIFY hapticGateChanged)
+    Q_PROPERTY(bool rumbleEvents READ rumbleEvents WRITE setRumbleEvents NOTIFY rumbleEventsChanged)
+    Q_PROPERTY(bool touchpadClicksOnly READ touchpadClicksOnly WRITE setTouchpadClicksOnly NOTIFY touchpadClicksOnlyChanged)
+    Q_PROPERTY(int vulkanDecodeMode READ vulkanDecodeMode WRITE setVulkanDecodeMode NOTIFY vulkanDecodeModeChanged)
+    Q_PROPERTY(bool intelVkDecodeFailed READ intelVkDecodeFailed WRITE setIntelVkDecodeFailed NOTIFY intelVkDecodeFailedChanged)
+    Q_PROPERTY(bool d3d11VkBridge READ d3d11VkBridge WRITE setD3D11VkBridge NOTIFY d3d11VkBridgeChanged)
+    Q_PROPERTY(QString balancedUpscaler READ balancedUpscaler WRITE setBalancedUpscaler NOTIFY balancedUpscalerChanged)
+    Q_PROPERTY(bool balancedChromaLanczos READ balancedChromaLanczos WRITE setBalancedChromaLanczos NOTIFY balancedChromaLanczosChanged)
+    Q_PROPERTY(bool balancedDeband READ balancedDeband WRITE setBalancedDeband NOTIFY balancedDebandChanged)
+    Q_PROPERTY(int upscaleSharpness READ upscaleSharpness WRITE setUpscaleSharpness NOTIFY upscaleSharpnessChanged)
+    Q_PROPERTY(int upscaleSharpnessDefault READ upscaleSharpnessDefault CONSTANT)
+    Q_PROPERTY(QString kbmBindingsJson READ kbmBindingsJson WRITE setKbmBindingsJson NOTIFY kbmBindingsJsonChanged)
+    Q_PROPERTY(QString kbmPreset READ kbmPreset WRITE setKbmPreset NOTIFY kbmPresetChanged)
+    Q_PROPERTY(bool mouseAimEnabled READ mouseAimEnabled WRITE setMouseAimEnabled NOTIFY mouseAimEnabledChanged)
+    Q_PROPERTY(double mouseSensitivity READ mouseSensitivity WRITE setMouseSensitivity NOTIFY mouseSensitivityChanged)
+    Q_PROPERTY(double mouseYRatio READ mouseYRatio WRITE setMouseYRatio NOTIFY mouseYRatioChanged)
+    Q_PROPERTY(bool mouseInvertY READ mouseInvertY WRITE setMouseInvertY NOTIFY mouseInvertYChanged)
+    Q_PROPERTY(double mouseCurve READ mouseCurve WRITE setMouseCurve NOTIFY mouseCurveChanged)
+    Q_PROPERTY(double mouseAntiDeadzone READ mouseAntiDeadzone WRITE setMouseAntiDeadzone NOTIFY mouseAntiDeadzoneChanged)
+    Q_PROPERTY(double mouseBoost READ mouseBoost WRITE setMouseBoost NOTIFY mouseBoostChanged)
+    Q_PROPERTY(double mouseSmoothing READ mouseSmoothing WRITE setMouseSmoothing NOTIFY mouseSmoothingChanged)
+    Q_PROPERTY(QString kbmVehicleBindingsJson READ kbmVehicleBindingsJson WRITE setKbmVehicleBindingsJson NOTIFY kbmVehicleBindingsJsonChanged)
+    Q_PROPERTY(QString kbmVehicleToggleInput READ kbmVehicleToggleInput WRITE setKbmVehicleToggleInput NOTIFY kbmVehicleToggleInputChanged)
+    Q_PROPERTY(bool kbmVehicleAutoSwitch READ kbmVehicleAutoSwitch WRITE setKbmVehicleAutoSwitch NOTIFY kbmVehicleAutoSwitchChanged)
+    Q_PROPERTY(bool mouseAutoCapture READ mouseAutoCapture WRITE setMouseAutoCapture NOTIFY mouseAutoCaptureChanged)
+    Q_PROPERTY(double kbmWalkScale READ kbmWalkScale WRITE setKbmWalkScale NOTIFY kbmWalkScaleChanged)
+    Q_PROPERTY(bool ps5KeyboardTyping READ ps5KeyboardTyping WRITE setPs5KeyboardTyping NOTIFY ps5KeyboardTypingChanged)
+    Q_PROPERTY(bool showPs4Settings READ showPs4Settings WRITE setShowPs4Settings NOTIFY showPs4SettingsChanged)
+    Q_PROPERTY(QString language READ language WRITE setLanguage NOTIFY languageChanged)
+    // Bumped by reloadExperimentOverrides(); bind to it so experimentOverride() calls re-evaluate.
+    Q_PROPERTY(int experimentOverridesRevision READ experimentOverridesRevision NOTIFY experimentOverridesChanged)
 
 public:
     QmlSettings(Settings *settings, QObject *parent = nullptr);
@@ -295,6 +357,35 @@ public:
     void setDecoder(const QString &decoder);
     bool useZeroCopy() const;
     void setUseZeroCopy(bool enabled);
+    int intelVsrMode() const;
+    void setIntelVsrMode(int mode);
+    int intelDenoise() const;
+    void setIntelDenoise(int percent);
+    int intelSharpen() const;
+    void setIntelSharpen(int percent);
+    bool smoothFrames() const;
+    void setSmoothFrames(bool enabled);
+    int locationMode() const;
+    void setLocationMode(int mode);
+    QString lastLocation() const;
+    QString lastLocationTime() const;
+    bool autoBitrateLocal() const;
+    void setAutoBitrateLocal(bool enabled);
+    bool autoBitrateRemote() const;
+    void setAutoBitrateRemote(bool enabled);
+    QString streamProfileLocalPS5() const;
+    void setStreamProfileLocalPS5(const QString &name);
+    QString streamProfileRemotePS5() const;
+    void setStreamProfileRemotePS5(const QString &name);
+    bool homeAwayNoticeShown() const;
+    void setHomeAwayNoticeShown(bool shown);
+    QVariantMap abrStateLocal() const { return abrStateMap(false); }
+    QVariantMap abrStateRemote() const { return abrStateMap(true); }
+    QVariantMap abrLastLocal() const;
+    QVariantMap abrLastRemote() const;
+    // Drops the stored lower request for "home" or "away" (the next stream asks for the maximum).
+    Q_INVOKABLE void forgetAdaptiveBitrate(const QString &loc);
+    bool intelGpu() const;
     bool vulkanDeferredSwap() const;
     void setVulkanDeferredSwap(bool enabled);
 
@@ -586,6 +677,96 @@ public:
     QString currentProfile() const;
     void setCurrentProfile(const QString &profile);
 
+    // ---- UI overhaul ----
+    int uiMode() const;
+    void setUiMode(int mode);
+    bool onboardingDone() const;
+    void setOnboardingDone(bool done);
+    bool showStreamHints() const;
+    void setShowStreamHints(bool enabled);
+    int statsLevel() const;
+    void setStatsLevel(int level);
+    bool matchRefresh() const;
+    void setMatchRefresh(bool enabled);
+    bool framePacing() const;
+    void setFramePacing(bool enabled);
+    int pacerHoldUs() const;
+    void setPacerHoldUs(int us);
+    bool audioLowLatency() const;
+    void setAudioLowLatency(bool enabled);
+    bool btHaptics() const;
+    void setBtHaptics(bool enabled);
+    double btHapticsGain() const;
+    void setBtHapticsGain(double gain);
+    int hapticGate() const;
+    void setHapticGate(int gate);
+    bool rumbleEvents() const;
+    void setRumbleEvents(bool enabled);
+    bool touchpadClicksOnly() const;
+    void setTouchpadClicksOnly(bool on);
+    int vulkanDecodeMode() const;
+    void setVulkanDecodeMode(int mode);
+    bool intelVkDecodeFailed() const;
+    void setIntelVkDecodeFailed(bool failed);
+    bool d3d11VkBridge() const;
+    void setD3D11VkBridge(bool enabled);
+    QString balancedUpscaler() const;
+    void setBalancedUpscaler(const QString &name);
+    bool balancedChromaLanczos() const;
+    void setBalancedChromaLanczos(bool enabled);
+    bool balancedDeband() const;
+    void setBalancedDeband(bool enabled);
+    int upscaleSharpness() const;
+    void setUpscaleSharpness(int pct);
+    int upscaleSharpnessDefault() const;
+    QString kbmBindingsJson() const;
+    void setKbmBindingsJson(const QString &json);
+    QString kbmPreset() const;
+    void setKbmPreset(const QString &preset);
+    bool mouseAimEnabled() const;
+    void setMouseAimEnabled(bool enabled);
+    double mouseSensitivity() const;
+    void setMouseSensitivity(double value);
+    double mouseYRatio() const;
+    void setMouseYRatio(double value);
+    bool mouseInvertY() const;
+    void setMouseInvertY(bool enabled);
+    double mouseCurve() const;
+    void setMouseCurve(double value);
+    double mouseAntiDeadzone() const;
+    void setMouseAntiDeadzone(double value);
+    double mouseBoost() const;
+    void setMouseBoost(double value);
+    double mouseSmoothing() const;
+    void setMouseSmoothing(double value);
+    QString kbmVehicleBindingsJson() const;
+    void setKbmVehicleBindingsJson(const QString &json);
+    QString kbmVehicleToggleInput() const;
+    void setKbmVehicleToggleInput(const QString &input);
+    bool kbmVehicleAutoSwitch() const;
+    void setKbmVehicleAutoSwitch(bool enabled);
+    bool mouseAutoCapture() const;
+    void setMouseAutoCapture(bool enabled);
+    double kbmWalkScale() const;
+    void setKbmWalkScale(double value);
+    bool ps5KeyboardTyping() const;
+    void setPs5KeyboardTyping(bool enabled);
+    bool showPs4Settings() const;
+    void setShowPs4Settings(bool enabled);
+    QString language() const;
+    void setLanguage(const QString &language);
+    int experimentOverridesRevision() const { return experiment_overrides_revision; }
+
+    // Value of NAME in chiaki_exp.txt (ExperimentFilePath(), or the environment), '' when not set.
+    // Served from a cache filled by reloadExperimentOverrides(); never touches the library's table.
+    Q_INVOKABLE QString experimentOverride(const QString &expKey) const;
+    // Re-reads chiaki_exp.txt into the cache (call when the Settings window opens).
+    Q_INVOKABLE void reloadExperimentOverrides();
+    Q_INVOKABLE QString kbmInputName(const QString &inputId) const;
+    Q_INVOKABLE QString kbmDefaultBindings(const QString &preset) const;
+    // Vehicle layer overrides of a preset (Gaming / Custom: W/S = R2/L2, A/D steer, Space = R1; else "[]")
+    Q_INVOKABLE QString kbmDefaultVehicleBindings(const QString &preset) const;
+
     void setSettings(Settings *new_settings);
     void refreshAllKeys();
     void refreshAllPlaceboKeys();
@@ -667,6 +848,18 @@ signals:
     void portGuessSocketCountChanged();
     void decoderChanged();
     void useZeroCopyChanged();
+    void intelVsrModeChanged();
+    void intelDenoiseChanged();
+    void intelSharpenChanged();
+    void locationModeChanged();
+    void lastLocationChanged();
+    void autoBitrateLocalChanged();
+    void autoBitrateRemoteChanged();
+    void streamProfileLocalPS5Changed();
+    void streamProfileRemotePS5Changed();
+    void homeAwayNoticeShownChanged();
+    void abrChanged();
+    void smoothFramesChanged();
     void windowTypeChanged();
     void customResolutionWidthChanged();
     void customResolutionHeightChanged();
@@ -766,8 +959,51 @@ signals:
     void placeboToneMappingContrastRecoveryChanged();
     void placeboToneMappingContrastSmoothnessChanged();
     void placeboChanged();
+    void uiModeChanged();
+    void onboardingDoneChanged();
+    void showStreamHintsChanged();
+    void statsLevelChanged();
+    void matchRefreshChanged();
+    void framePacingChanged();
+    void pacerHoldUsChanged();
+    void audioLowLatencyChanged();
+    void btHapticsChanged();
+    void btHapticsGainChanged();
+    void hapticGateChanged();
+    void rumbleEventsChanged();
+    void touchpadClicksOnlyChanged();
+    void vulkanDecodeModeChanged();
+    void intelVkDecodeFailedChanged();
+    void d3d11VkBridgeChanged();
+    void balancedUpscalerChanged();
+    void balancedChromaLanczosChanged();
+    void balancedDebandChanged();
+    void upscaleSharpnessChanged();
+    void kbmBindingsJsonChanged();
+    void kbmPresetChanged();
+    void mouseAimEnabledChanged();
+    void mouseSensitivityChanged();
+    void mouseYRatioChanged();
+    void mouseInvertYChanged();
+    void mouseCurveChanged();
+    void mouseAntiDeadzoneChanged();
+    void mouseBoostChanged();
+    void mouseSmoothingChanged();
+    void kbmVehicleBindingsJsonChanged();
+    void kbmVehicleToggleInputChanged();
+    void kbmVehicleAutoSwitchChanged();
+    void mouseAutoCaptureChanged();
+    void kbmWalkScaleChanged();
+    void ps5KeyboardTypingChanged();
+    void showPs4SettingsChanged();
+    void languageChanged();
+    void experimentOverridesChanged();
 
 private:
+    void emitUiOverhaulKeys();
+    QVariantMap abrStateMap(bool remote) const;
+    QHash<QString, QString> experiment_overrides;
+    int experiment_overrides_revision = 0;
     Settings *settings = {};
     QStringList audio_in_devices;
     QStringList audio_out_devices;

@@ -6,6 +6,8 @@
 
 #include <cstring>
 
+#include <QTimer>
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <iphlpapi.h>
@@ -35,6 +37,7 @@ HostMAC DiscoveryHost::GetHostMAC() const
 
 static void DiscoveryServiceHostsCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user);
 static void DiscoveryServiceHostsManualCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user);
+static void DiscoveryServiceHostsProbeCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user);
 
 DiscoveryManager::DiscoveryManager(QObject *parent) : QObject(parent)
 {
@@ -51,6 +54,7 @@ DiscoveryManager::~DiscoveryManager()
 	if(service_active_ipv6)
 		chiaki_discovery_service_fini(&service_ipv6);
 	qDeleteAll(manual_services);
+	qDeleteAll(probes);
 }
 
 void DiscoveryManager::SetActive(bool active)
@@ -377,6 +381,68 @@ void DiscoveryManager::UpdateManualServices()
 	}
 }
 
+void DiscoveryManager::Probe(const QString &address_in, int timeout_ms)
+{
+	const QString address = address_in.trimmed();
+	if(address.isEmpty())
+	{
+		QMetaObject::invokeMethod(this, [this, address]() { emit ProbeFinished(address, false, DiscoveryHost()); }, Qt::QueuedConnection);
+		return;
+	}
+
+	const int probe_id = next_probe_id++;
+	ProbeService *p = new ProbeService;
+	p->manager = this;
+	p->probe_id = probe_id;
+	p->address = address;
+
+	ChiakiDiscoveryServiceOptions options = {};
+	options.ping_ms = PING_MS;
+	options.ping_initial_ms = 1;
+	options.hosts_max = 1;
+	options.host_drop_pings = 100;
+	options.cb = DiscoveryServiceHostsProbeCallback;
+	options.cb_user = p;
+
+	QByteArray host_utf8 = address.toUtf8();
+	options.send_host = host_utf8.data();
+	struct sockaddr_storage addr = {};
+	addr.ss_family = address.contains(':') ? AF_INET6 : AF_INET;
+	options.send_addr = &addr;
+	options.send_addr_size = addr.ss_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in);
+
+	ChiakiErrorCode err = chiaki_discovery_service_init(&p->service, &options, &log);
+	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		CHIAKI_LOGE(&log, "DiscoveryManager failed to init probe for %s: %s", qPrintable(address), chiaki_error_string(err));
+		delete p;
+		QMetaObject::invokeMethod(this, [this, address]() { emit ProbeFinished(address, false, DiscoveryHost()); }, Qt::QueuedConnection);
+		return;
+	}
+	probes.insert(probe_id, p);
+	CHIAKI_LOGI(&log, "Probing %s for a PlayStation console", qPrintable(address));
+	QTimer::singleShot(timeout_ms, this, [this, probe_id]() { FinishProbe(probe_id, false, DiscoveryHost()); });
+}
+
+void DiscoveryManager::ProbeHostReceived(int probe_id, DiscoveryHost host)
+{
+	FinishProbe(probe_id, true, host);
+}
+
+void DiscoveryManager::FinishProbe(int probe_id, bool found, const DiscoveryHost &host)
+{
+	ProbeService *p = probes.take(probe_id);
+	if(!p)
+		return; // already finished (answer and timeout both arrive)
+	const QString address = p->address;
+	delete p; // joins the service thread; its callback only queues to us, so this cannot deadlock
+	if(found)
+		CHIAKI_LOGI(&log, "Probe of %s found %s (%s)", qPrintable(address), qPrintable(host.host_name), chiaki_discovery_host_state_string(host.state));
+	else
+		CHIAKI_LOGI(&log, "Probe of %s: no answer", qPrintable(address));
+	emit ProbeFinished(address, found, host);
+}
+
 class DiscoveryManagerPrivate
 {
 	public:
@@ -388,6 +454,11 @@ class DiscoveryManagerPrivate
 		static void DiscoveryServiceManualHost(DiscoveryManager *discovery_manager)
 		{
 			QMetaObject::invokeMethod(discovery_manager, &DiscoveryManager::HostsUpdated);
+		}
+
+		static void DiscoveryServiceProbeHost(DiscoveryManager *discovery_manager, int probe_id, const DiscoveryHost &host)
+		{
+			QMetaObject::invokeMethod(discovery_manager, "ProbeHostReceived", Qt::ConnectionType::QueuedConnection, Q_ARG(int, probe_id), Q_ARG(DiscoveryHost, host));
 		}
 };
 
@@ -425,4 +496,12 @@ static void DiscoveryServiceHostsManualCallback(ChiakiDiscoveryHost *hosts, size
 	if(s->discovered)
 		s->discovery_host = CreateHostsList(hosts, hosts_count).at(0);
 	DiscoveryManagerPrivate::DiscoveryServiceManualHost(s->manager);
+}
+
+static void DiscoveryServiceHostsProbeCallback(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user)
+{
+	if(!hosts_count)
+		return;
+	ProbeService *p = reinterpret_cast<ProbeService *>(user);
+	DiscoveryManagerPrivate::DiscoveryServiceProbeHost(p->manager, p->probe_id, CreateHostsList(hosts, hosts_count).at(0));
 }

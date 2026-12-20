@@ -53,6 +53,11 @@ QmlController::QmlController(Controller *c, uint32_t shortcut, QObject *t, QObje
         else if (state.left_y < -30000)
             buttons |= CHIAKI_CONTROLLER_BUTTON_DPAD_UP;
 
+        // Any newly pressed button (sticks count as d-pad) means the user is on the controller:
+        // the UI switches its hints to controller glyphs (QmlBackend::noteInputSource emits only on change).
+        if ((buttons & ~old_buttons) && this->parent())
+            QMetaObject::invokeMethod(this->parent(), "noteInputSource", Qt::DirectConnection, Q_ARG(bool, true));
+
         for (auto &k : std::as_const(key_map)) {
             const bool pressed = buttons & k.first;
             const bool old_pressed = old_buttons & k.first;

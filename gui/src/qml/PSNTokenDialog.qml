@@ -5,424 +5,652 @@ import QtQuick.Controls.Material
 
 import org.streetpea.chiaking
 
+import "ui"
 import "controls" as C
 
+// "Sign in to PlayStation": one guided page.
+//   1. Sign in in the browser (Chiaki.startPsnSignIn opens it and copies the same link)
+//   2. When the page goes blank, copy its address (Ctrl+L, Ctrl+C; Cmd on macOS: Chiaki.caps.modifierLabel)
+//   3. The app picks the copied address up by itself (clipboard watch in QmlBackend)
+// A manual paste field stays as a fallback. Opened by root.showSignIn(reason).
 DialogView {
     id: dialog
+
+    // Legacy arguments from Main.showPSNTokenDialog(psnurl, expired); old callers pass `true` as the
+    // first argument for "expired", so both are honoured.
     property var psnurl
     property var expired
-    property bool closing: false
-    title: {
-        if(expired)
-            qsTr("Credentials Expired: Refresh PSN Remote Connection")
-        else
-            qsTr("Setup Automatic PSN Remote Connection")
-    }
-    buttonText: qsTr("Setup")
-    buttonEnabled: url.text.trim()
+    // onboarding | expired | settings | wizard. Main.showSignIn sets it after the push.
+    property string reason: (expired === true || psnurl === true) ? "expired" : "settings"
+    readonly property bool isExpired: reason === "expired"
+
+    // Emitted once when the sign-in completed while this page was open.
+    signal signedIn()
+
+    title: isExpired ? qsTr("Sign-in expired") : qsTr("Sign in to PlayStation")
     buttonVisible: false
-    onAccepted: {
-        logDialog.open()
-        Chiaki.initPsnAuth(url.text.trim(), function(msg, ok, done) {
-            if(ok)
-                Chiaki.settings.remotePlayAsk = false;
-            if (!done)
-                logArea.text += msg + "\n";
-            else
-            {
-                logArea.text += msg + "\n";
-                logDialog.standardButtons = Dialog.Close;
-            }
-        });
-    }
-    StackView.onActivated: {
-        Chiaki.settings.remotePlayAsk = true;
-        nativeTokenForm.visible = true;
-        nativeTokenForm.forceActiveFocus(Qt.TabFocusReason);
-        if(Qt.platform.os == "linux" || Qt.platform.os == "osx")
-            extBrowserButton.clicked();
-    }
-    function close() {
-        if(webView.web)
-        {
-            dialog.closing = true;
-            if(Chiaki.settings.remotePlayAsk)
-                reloadTimer.start();
-            else
-                cacheClearTimer.start();
-        }
+
+    // Local view of Chiaki.psnSignInStage: only follows changes made while the page is open, so an
+    // old "done"/"failed" from an earlier attempt is not shown.
+    property string stage: ""
+    property string message: ""
+    property string localError: ""
+    property bool showManual: false
+    property bool signalled: false
+
+    readonly property bool waiting: stage === "waitingForBrowser"
+    readonly property bool busy: stage === "exchanging" || stage === "fetchingAccount"
+    readonly property bool done: stage === "done"
+    readonly property bool failed: stage === "failed" || localError.length > 0
+    readonly property int activeStep: done ? 3 : (busy ? 2 : (waiting ? 1 : 0))
+    readonly property bool streamer: Chiaki.settings.streamerMode
+
+    function begin() {
+        localError = "";
+        message = "";
+        if (Chiaki.embeddedPsnLoginAvailable)
+            Chiaki.openEmbeddedPsnLogin();
         else
-            root.closeDialog();
+            Chiaki.startPsnSignIn();
     }
 
-    Item {
-        Item {
-            id: nativeTokenForm
-            visible: false
-            Keys.onPressed: (event) => {
-                if (event.modifiers)
-                    return;
-                switch (event.key) {
-                case Qt.Key_PageUp:
-                    reloadButton.clicked();
-                    event.accepted = true;
-                    break;
-                case Qt.Key_PageDown:
-                    extBrowserButton.clicked();
-                    event.accepted = true;
-                    break;
-                }
-            }
-            anchors.fill: parent
-            ToolBar {
-                id: psnTokenToolbar
-                anchors {
-                    top: parent.top
-                    left: parent.left
-                    right: parent.right
-                }
-                height: 80
+    function readClipboard() {
+        clip.text = "";
+        clip.paste();
+        const t = clip.text.trim();
+        clip.text = "";
+        return t;
+    }
 
-                RowLayout {
-                    anchors {
-                        fill: parent
-                        leftMargin: 10
-                        rightMargin: 10
-                    }
-                    Button {
-                        id: reloadButton
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 350
-                        flat: true
-                        text: "reload + clear cookies"
-                        Image {
-                            anchors {
-                                left: parent.left
-                                verticalCenter: parent.verticalCenter
-                                leftMargin: 12
-                            }
-                            width: 28
-                            height: 28
-                            sourceSize: Qt.size(width, height)
-                            source: "qrc:/icons/l1.svg"
-                        }
-                        onClicked: reloadTimer.start()
-                        Material.roundedScale: Material.SmallScale
-                        focusPolicy: Qt.NoFocus
-                    }
-                    ProgressBar {
-                        id: browserProgresss
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 300
-                        from: 0
-                        to: 100
-                        value: webView.web.loadProgress
-                        Material.roundedScale: Material.SmallScale
-                        focusPolicy: Qt.NoFocus
-                    }
-                    Button {
-                        id: extBrowserButton
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: 300
-                        flat: true
-                        Image {
-                            anchors {
-                                left: parent.left
-                                verticalCenter: parent.verticalCenter
-                                leftMargin: 12
-                            }
-                            width: 28
-                            height: 28
-                            sourceSize: Qt.size(width, height)
-                            source: "qrc:/icons/r1.svg"
-                        }
-                        focusPolicy: Qt.NoFocus
-                        text: "Use external browser"
-                        onClicked: {
-                            nativeTokenForm.visible = false;
-                            psnTokenToolbar.visible = false;
-                            nativeErrorGrid.visible = false;
-                            webView.visible = false;
-                            linkgrid.visible = true;
-                            dialog.buttonVisible = true;
-                            psnurl = Chiaki.openPsnLink();
-                            if(psnurl)
-                            {
-                                openurl.selectAll();
-                                openurl.copy();
-                            }
-                            pasteUrl.forceActiveFocus(Qt.TabFocusReason);
-                        }
-                    }
-                }
-            }
-            Timer {
-                id: reloadTimer
-                interval: 0
-                running: false
-                onTriggered: {
-                    Chiaki.clearCookies(webView.web.profile);
-                    webView.web.profile.clearHttpCache();
-                }
-            }
+    function submitManual() {
+        let t = manualField.text.trim();
+        if (!t.length)
+            t = readClipboard();
+        if (!t.length) {
+            localError = qsTr("Nothing to paste. Copy the address of the blank page in the browser first (%1+L, then %1+C).").arg(Chiaki.caps.modifierLabel);
+            Qt.callLater(focusPrimary);
+            return;
+        }
+        localError = "";
+        manualField.readOnly = true;
+        if (Chiaki.submitPsnRedirect(t))
+            manualField.text = "";
+    }
 
-            Timer {
-                id: cacheClearTimer
-                interval: 0
-                running: false
-                onTriggered: {
-                    webView.web.profile.clearHttpCache();
-                }
+    // After success: onboarding / wizard continue to adding a console; otherwise go back.
+    function finish() {
+        const view = dialog.StackView.view;
+        if ((reason === "onboarding" || reason === "wizard") && view) {
+            const below = dialog.StackView.index > 0 ? view.get(dialog.StackView.index - 1, StackView.DontLoad) : null;
+            if (below && ("startStep" in below) && ("presetDuid" in below)) {
+                // Came from the Add-console wizard: return to it.
+                root.closeDialog();
+                return;
             }
+            view.replace(dialog, Qt.resolvedUrl("AddConsoleWizard.qml"), { startStep: "pick" });
+            return;
+        }
+        root.closeDialog();
+    }
 
-            GridLayout {
-                id: nativeErrorGrid
-                visible: false
-                anchors {
-                    top: psnTokenToolbar.bottom
-                    left: parent.left
-                    right: parent.right
-                    topMargin: 50
+    function focusPrimary() {
+        if (manualField.activeFocus && !manualField.readOnly)
+            return;
+        if (done)
+            continueButton.forceActiveFocus(Qt.TabFocusReason);
+        else if (failed)
+            retryButton.forceActiveFocus(Qt.TabFocusReason);
+        else if (waiting)
+            reopenButton.forceActiveFocus(Qt.TabFocusReason);
+        else if (!busy)
+            startButton.forceActiveFocus(Qt.TabFocusReason);
+    }
+
+    onStageChanged: {
+        if (stage === "done" && !signalled) {
+            signalled = true;
+            showManual = false;
+            dialog.signedIn();
+        }
+        if (stage === "failed")
+            showManual = true;
+        Qt.callLater(focusPrimary);
+    }
+
+    Component.onCompleted: {
+        const s = Chiaki.psnSignInStage;
+        if (s === "waitingForBrowser" || s === "exchanging" || s === "fetchingAccount") {
+            stage = s;
+            message = Chiaki.psnSignInMessage;
+        }
+    }
+    Component.onDestruction: {
+        // Leaving while still waiting for the browser: stop watching the clipboard.
+        if (stage === "waitingForBrowser")
+            Chiaki.cancelPsnSignIn();
+    }
+    StackView.onActivated: Qt.callLater(focusPrimary)
+
+    // ------------------------------------------------------------------ pieces
+    component StepCard: Rectangle {
+        id: sc
+        property int number: 1
+        property string heading: ""
+        property string body: ""
+        property bool active: false
+        property bool complete: false
+        default property alias illustration: illus.data
+
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.fillHeight: true
+        implicitHeight: scCol.implicitHeight + 2 * Theme.space4
+        radius: Theme.radiusM
+        color: active ? Theme.accentSoft : Theme.card
+        border.width: active ? Theme.focusWidth : 1
+        border.color: active ? Theme.accent : Theme.cardBorder
+        Behavior on color { ColorAnimation { duration: Theme.animMed } }
+
+        ColumnLayout {
+            id: scCol
+            anchors {
+                left: parent.left
+                right: parent.right
+                top: parent.top
+                margins: Theme.space4
+            }
+            spacing: Theme.space3
+
+            RowLayout {
+                spacing: Theme.space2
+                Rectangle {
+                    implicitWidth: 28 * Theme.s
+                    implicitHeight: implicitWidth
+                    radius: width / 2
+                    color: sc.complete ? Theme.success : (sc.active ? Theme.accent : "transparent")
+                    border.width: sc.complete || sc.active ? 0 : 1
+                    border.color: Theme.textDisabled
+                    Label {
+                        anchors.centerIn: parent
+                        text: sc.complete ? "✓" : String(sc.number)
+                        font.pixelSize: Theme.fontBody
+                        font.bold: true
+                        color: sc.complete || sc.active ? Theme.text : Theme.textSubtle
+                    }
                 }
-                columns: 2
-                rowSpacing: 10
-                columnSpacing: 20
                 Label {
-                    id: nativeErrorHeader
-                    text: "Retrieving PSN account ID failed with error: "
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 400
-                    Layout.leftMargin: 20
-                }
-
-                Label {
-                    id: nativeErrorLabel
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 400
-                    Layout.leftMargin: 20
-                }
-
-                Label {
-                    id: retryButton
-                    text: "Retry process"
-                    Layout.fillHeight: true
-                    Layout.preferredWidth: 300
-                    Layout.leftMargin: 20
-                }
-                C.Button {
-                    firstInFocusChain: true
-                    lastInFocusChain: true
-                    text: "Retry"
-                    onClicked: {
-                        nativeErrorGrid.visible = false;
-                        nativeErrorLabel.text = "";
-                        nativeErrorLabel.visible = false;
-                        webView.visible = true;
-                        webView.web.url = Chiaki.psnLoginUrl();
-                    }
-                    Layout.preferredWidth: 200
-                    Layout.fillHeight: true
-                    Layout.leftMargin: 20
+                    Layout.fillWidth: true
+                    text: sc.heading
+                    font.pixelSize: Theme.fontLabel
+                    font.bold: true
+                    color: Theme.text
+                    wrapMode: Text.WordWrap
                 }
             }
             Item {
-                id: webView
-                property Item web: null
-                anchors {
-                    top: psnTokenToolbar.bottom
-                    bottom: parent.bottom
-                    left: parent.left
-                    right: parent.right
-                    leftMargin: 10
-                    rightMargin: 10
-                }
-                property bool started: false
-                Component.onCompleted: {
-                    try {
-                        web = Qt.createQmlObject("
-                        import QtWebEngine
-                        import QtQuick.Controls
-                        import org.streetpea.chiaking
-                        WebEngineView {
-                            profile {
-                                offTheRecord: false
-                                storageName: 'psn-token'
-                                onClearHttpCacheCompleted: {
-                                    if(dialog.closing)
-                                        root.closeDialog();
-                                    else
-                                        webView.web.reload();
-                                }
-                            }
-                            settings {
-                                // Load larger touch icons
-                                touchIconsEnabled: true
-                                localContentCanAccessRemoteUrls: true
-                            }
-
-                            onContextMenuRequested: (request) => request.accepted = true;
-                            onNavigationRequested: (request) => {
-                                if (Chiaki.checkPsnRedirectURL(request.url)) {
-                                    logDialog.open()
-                                    Chiaki.initPsnAuth(request.url, function(msg, ok, done) {
-                                        if (!done)
-                                            logArea.text += msg + '\n';
-                                        else
-                                        {
-                                            logArea.text += msg + '\n';
-                                            logDialog.standardButtons = Dialog.Close;
-                                        }
-                                    });
-                                    request.reject();
-                                }
-                                else
-                                    request.accept();
-                            }
-                            onCertificateError: console.error(error.description);
-                        }", webView, "webView");
-                        Chiaki.setWebEngineHints(web.profile);
-                        web.url = Chiaki.psnLoginUrl();
-                        web.anchors.fill = webView;
-                    } catch (error) {
-                        console.error('Create webengine view failed with error:' + error);
-                        extBrowserButton.clicked();
-                    }
-                }
+                id: illus
+                Layout.fillWidth: true
+                Layout.preferredHeight: 92 * Theme.s
+            }
+            Label {
+                Layout.fillWidth: true
+                text: sc.body
+                font.pixelSize: Theme.fontBody
+                color: Theme.textSubtle
+                wrapMode: Text.WordWrap
             }
         }
-        GridLayout {
-            id: linkgrid
+    }
+
+    // C.TextField that reports Return/Enter while editing (C.TextField makes itself read-only on
+    // Return before the field sees the key, so its own accepted() never fires).
+    component EntryField: C.TextField {
+        id: ef
+        signal submitted()
+        function handleReturn(event) {
+            if (ef.readOnly) {
+                ef.readOnly = false;
+                Qt.inputMethod.show();
+            } else {
+                ef.readOnly = true;
+                ef.submitted();
+            }
+            event.accepted = true;
+        }
+        Keys.onReturnPressed: (event) => ef.handleReturn(event)
+        Keys.onEnterPressed: (event) => ef.handleReturn(event)
+    }
+
+    component KeyCap: Rectangle {
+        property string key: ""
+        implicitWidth: Math.max(capLabel.implicitWidth + 2 * Theme.space2, 28 * Theme.s)
+        implicitHeight: 26 * Theme.s
+        radius: 5
+        color: Qt.rgba(1, 1, 1, 0.1)
+        border.width: 1
+        border.color: Qt.rgba(1, 1, 1, 0.25)
+        Label {
+            id: capLabel
+            anchors.centerIn: parent
+            text: parent.key
+            font.pixelSize: Theme.fontCaption
+            font.bold: true
+            color: Theme.text
+        }
+    }
+
+    component Spinner: BusyIndicator {
+        implicitWidth: 28 * Theme.s
+        implicitHeight: 28 * Theme.s
+        padding: 0
+        Material.accent: Theme.accent
+    }
+
+    // ------------------------------------------------------------------ content
+    Item {
+        id: content
+
+        TextInput {
+            id: clip
             visible: false
-            anchors {
-                top: parent.top
-                horizontalCenter: parent.horizontalCenter
-                topMargin: 50
-            }
-            columns: 2
-            rowSpacing: 10
-            columnSpacing: 20
+        }
 
-            Label {
-                text: qsTr("Open Web Browser with copied URL")
-                visible: psnurl
-            }
-
-            TextField {
-                id: openurl
-                text: psnurl
-                echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
-                visible: false
-                Layout.preferredWidth: 400
-            }
-
-            C.Button {
-                id: copyUrl
-                text: qsTr("Click to Re-Copy URL")
-                onClicked: {
-                    openurl.selectAll()
-                    openurl.copy()
-                }
-                KeyNavigation.priority: KeyNavigation.BeforeItem
-                KeyNavigation.up: copyUrl
-                KeyNavigation.down: url
-                visible: psnurl
-            }
-
-            Label {
-                text: qsTr("Redirect URL from Web Browser")
-            }
-
-            TextField {
-                id: url
-                echoMode: Chiaki.settings.streamerMode ? TextInput.Password : TextInput.Normal
-                Layout.preferredWidth: 400
-                KeyNavigation.priority: {
-                    if(readOnly)
-                        KeyNavigation.BeforeItem
-                    else
-                        KeyNavigation.AfterItem
-                }
-                KeyNavigation.up: {
-                    if(psnurl)
-                        copyUrl
-                    else
-                        url
-                }
-                KeyNavigation.down: url
-                KeyNavigation.right: pasteUrl
-                C.Button {
-                    id: pasteUrl
-                    text: qsTr("Click to Paste URL")
-                    anchors {
-                        left: parent.right
-                        verticalCenter: parent.verticalCenter
-                        leftMargin: 10
-                    }
-                    onClicked: url.paste()
-                    KeyNavigation.priority: KeyNavigation.BeforeItem
-                    KeyNavigation.left: url
-                    KeyNavigation.up: {
-                        if(psnurl)
-                            copyUrl
-                        else
-                            pasteUrl
-                    }
-                    KeyNavigation.down: pasteUrl
-                }
+        Connections {
+            target: Chiaki
+            function onPsnSignInStateChanged(stage, message) {
+                dialog.localError = "";
+                dialog.message = message;
+                dialog.stage = stage;
             }
         }
 
-        Item {
-            Dialog {
-                id: logDialog
-                parent: Overlay.overlay
-                x: Math.round((root.width - width) / 2)
-                y: Math.round((root.height - height) / 2)
-                title: qsTr("Create PSN Automatic Remote Connection Token")
-                modal: true
-                closePolicy: Popup.NoAutoClose
-                standardButtons: Dialog.Cancel
-                Material.roundedScale: Material.MediumScale
-                onOpened: logArea.forceActiveFocus(Qt.TabFocusReason)
-                onClosed: root.showMainView();
+        Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Theme.bgTop }
+                GradientStop { position: 1.0; color: Theme.bgBottom }
+            }
+            DitheredBackground {}
+        }
 
-                Flickable {
-                    id: logFlick
-                    implicitWidth: 600
-                    implicitHeight: 400
-                    clip: true
-                    contentWidth: logArea.contentWidth
-                    contentHeight: logArea.contentHeight
-                    flickableDirection: Flickable.AutoFlickIfNeeded
-                    ScrollBar.vertical: ScrollBar {
-                        id: logScrollbar
-                        policy: ScrollBar.AlwaysOn
-                        visible: logFlick.contentHeight > logFlick.implicitHeight
+        SettingsPage {
+            id: page
+            anchors.fill: parent
+            maxContentWidth: 1000 * Theme.s
+            spacing: Theme.space4
+
+            // ---- heading ----
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space4
+                Rectangle {
+                    implicitWidth: 56 * Theme.s
+                    implicitHeight: implicitWidth
+                    radius: width / 2
+                    color: dialog.isExpired ? Qt.rgba(1, 0.65, 0.15, 0.16) : Theme.accentSoft
+                    Image {
+                        anchors.centerIn: parent
+                        width: 30 * Theme.s
+                        height: width
+                        sourceSize: Qt.size(width, height)
+                        source: dialog.isExpired ? "qrc:/icons/warning.svg" : "qrc:/icons/account.svg"
                     }
-
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
                     Label {
-                        id: logArea
-                        width: logFlick.width
-                        wrapMode: TextEdit.Wrap
-                        Keys.onReturnPressed: if (logDialog.standardButtons == Dialog.Close) logDialog.close()
-                        Keys.onEscapePressed: logDialog.close()
-                        Keys.onPressed: (event) => {
-                            switch (event.key) {
-                            case Qt.Key_Up:
-                                if(logScrollbar.position > 0.001)
-                                    logFlick.flick(0, 500);
-                                event.accepted = true;
-                                break;
-                            case Qt.Key_Down:
-                                if(logScrollbar.position < 1.0 - logScrollbar.size - 0.001)
-                                    logFlick.flick(0, -500);
-                                event.accepted = true;
-                                break;
+                        Layout.fillWidth: true
+                        text: dialog.isExpired ? qsTr("Your PlayStation sign-in has expired")
+                                               : qsTr("Sign in to PlayStation Network")
+                        font.pixelSize: Theme.fontHeadline
+                        font.bold: true
+                        color: Theme.text
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: dialog.isExpired
+                              ? qsTr("Sign in again to keep playing over the internet, waking the console from anywhere and linking without a code.")
+                              : qsTr("Lets you play over the internet, wake the console from anywhere and link a PS5 without a code.")
+                        font.pixelSize: Theme.fontBody
+                        color: Theme.textSubtle
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            // ---- the three steps ----
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.space3
+
+                StepCard {
+                    number: 1
+                    heading: qsTr("Sign in in the browser")
+                    body: qsTr("Use your PlayStation account. The password is typed on Sony's own page, never in this app.")
+                    active: dialog.activeStep === 0
+                    complete: dialog.activeStep >= 1
+
+                    // mini browser window with a sign-in form
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width, 190 * Theme.s)
+                        height: parent.height
+                        radius: 6
+                        color: Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.18)
+                        Row {
+                            x: 8
+                            y: 7
+                            spacing: 4
+                            Repeater {
+                                model: 3
+                                Rectangle { width: 6; height: 6; radius: 3; color: Qt.rgba(1, 1, 1, 0.3) }
+                            }
+                        }
+                        Rectangle {
+                            x: 36; y: 4; width: parent.width - 44; height: 12; radius: 6
+                            color: Qt.rgba(1, 1, 1, 0.08)
+                        }
+                        Column {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 26 * Theme.s
+                            spacing: 5 * Theme.s
+                            Rectangle { width: 110 * Theme.s; height: 10 * Theme.s; radius: 3; color: Qt.rgba(1, 1, 1, 0.14) }
+                            Rectangle { width: 110 * Theme.s; height: 10 * Theme.s; radius: 3; color: Qt.rgba(1, 1, 1, 0.14) }
+                            Rectangle {
+                                width: 110 * Theme.s; height: 16 * Theme.s; radius: 8; color: Theme.accent
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Sign in")
+                                    font.pixelSize: Math.round(10 * Theme.s)
+                                    font.bold: true
+                                    color: Theme.text
+                                }
                             }
                         }
                     }
                 }
+
+                StepCard {
+                    number: 2
+                    heading: qsTr("Copy the address")
+                    body: qsTr("When the page goes blank, copy the address (%1+L, %1+C).").arg(Chiaki.caps.modifierLabel)
+                    active: dialog.activeStep === 1
+                    complete: dialog.activeStep >= 2
+
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: Theme.space2
+                        // address bar with the selected redirect address
+                        Rectangle {
+                            width: 200 * Theme.s
+                            height: 26 * Theme.s
+                            radius: 13 * Theme.s
+                            color: Qt.rgba(1, 1, 1, 0.08)
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.18)
+                            clip: true
+                            Rectangle {
+                                anchors {
+                                    left: parent.left
+                                    leftMargin: 10 * Theme.s
+                                    verticalCenter: parent.verticalCenter
+                                }
+                                width: urlLabel.implicitWidth + 4
+                                height: urlLabel.implicitHeight + 2
+                                color: Qt.rgba(0, 0.655, 1, 0.45)
+                                radius: 2
+                                Label {
+                                    id: urlLabel
+                                    anchors.centerIn: parent
+                                    text: "remoteplay.dl.playstation.net/…?code=…"
+                                    font.pixelSize: Math.round(10 * Theme.s)
+                                    color: Theme.text
+                                }
+                            }
+                        }
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 4
+                            KeyCap { key: Chiaki.caps.modifierLabel }
+                            Label { text: "+"; color: Theme.textSubtle; anchors.verticalCenter: parent.verticalCenter }
+                            KeyCap { key: "L" }
+                            Item { width: Theme.space3; height: 1 }
+                            KeyCap { key: Chiaki.caps.modifierLabel }
+                            Label { text: "+"; color: Theme.textSubtle; anchors.verticalCenter: parent.verticalCenter }
+                            KeyCap { key: "C" }
+                        }
+                    }
+                }
+
+                StepCard {
+                    number: 3
+                    heading: qsTr("Done")
+                    body: qsTr("%1 picks the address up automatically. No need to paste it.").arg(Chiaki.caps.appName)
+                    active: dialog.activeStep === 2
+                    complete: dialog.activeStep >= 3
+
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 64 * Theme.s
+                        height: width
+                        radius: width / 2
+                        color: dialog.done ? Qt.rgba(0.4, 0.73, 0.42, 0.2) : Qt.rgba(1, 1, 1, 0.06)
+                        border.width: 2
+                        border.color: dialog.done ? Theme.success : Qt.rgba(1, 1, 1, 0.18)
+                        Label {
+                            anchors.centerIn: parent
+                            text: "✓"
+                            font.pixelSize: Math.round(30 * Theme.s)
+                            font.bold: true
+                            color: dialog.done ? Theme.success : Theme.textDisabled
+                        }
+                    }
+                }
             }
+
+            // ---- status / actions ----
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: statusCol.implicitHeight + 2 * Theme.space4
+                radius: Theme.radiusM
+                color: Theme.card
+                border.width: 1
+                border.color: dialog.failed ? Theme.danger : (dialog.done ? Theme.success : Theme.cardBorder)
+
+                ColumnLayout {
+                    id: statusCol
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        top: parent.top
+                        margins: Theme.space4
+                    }
+                    spacing: Theme.space3
+
+                    // status line
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: dialog.stage.length > 0 || dialog.localError.length > 0
+                        spacing: Theme.space3
+                        Spinner {
+                            visible: dialog.waiting || dialog.busy
+                            running: visible
+                        }
+                        Image {
+                            visible: dialog.done || dialog.failed
+                            Layout.preferredWidth: 28 * Theme.s
+                            Layout.preferredHeight: 28 * Theme.s
+                            sourceSize: Qt.size(width, height)
+                            source: dialog.done ? "qrc:/icons/success.svg" : "qrc:/icons/error.svg"
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                Layout.fillWidth: true
+                                font.pixelSize: Theme.fontLabel
+                                font.bold: true
+                                wrapMode: Text.WordWrap
+                                color: dialog.failed ? Theme.danger : (dialog.done ? Theme.success : Theme.text)
+                                text: {
+                                    if (dialog.localError.length)
+                                        return qsTr("Could not continue");
+                                    switch (dialog.stage) {
+                                    case "waitingForBrowser": return qsTr("Waiting for you to copy the address in the browser…");
+                                    case "exchanging": return qsTr("Checking the sign-in…");
+                                    case "fetchingAccount": return qsTr("Getting your account details…");
+                                    case "done":
+                                        return Chiaki.psnOnlineId.length
+                                               ? qsTr("Signed in as %1").arg(dialog.streamer ? qsTr("(hidden)") : Chiaki.psnOnlineId)
+                                               : qsTr("Signed in");
+                                    case "failed": return qsTr("Sign-in failed");
+                                    default: return "";
+                                    }
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                font.pixelSize: Theme.fontBody
+                                color: Theme.textSubtle
+                                wrapMode: Text.WordWrap
+                                text: {
+                                    if (dialog.localError.length)
+                                        return dialog.localError;
+                                    if (dialog.stage === "failed")
+                                        return dialog.message.length ? dialog.message : qsTr("Try again. If the browser shows an error page, sign in once more.");
+                                    if (dialog.stage === "waitingForBrowser")
+                                        return qsTr("The sign-in link is also in your clipboard, if you want to open it in another browser.");
+                                    if (dialog.stage === "done")
+                                        return qsTr("You can now play over the internet and link consoles without a code.");
+                                    return dialog.message;
+                                }
+                            }
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: dialog.stage.length === 0 && !dialog.localError.length
+                        text: qsTr("Your browser opens Sony's sign-in page. Come back here when the page goes blank.")
+                        font.pixelSize: Theme.fontBody
+                        color: Theme.textSubtle
+                        wrapMode: Text.WordWrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space3
+
+                        AppButton {
+                            id: startButton
+                            visible: dialog.stage.length === 0 && !dialog.localError.length
+                            kind: "primary"
+                            glyph: "confirm"
+                            text: Chiaki.embeddedPsnLoginAvailable ? qsTr("Sign in") : qsTr("Open the sign-in page")
+                            onClicked: dialog.begin()
+                        }
+                        AppButton {
+                            id: continueButton
+                            visible: dialog.done
+                            kind: "primary"
+                            glyph: "confirm"
+                            text: (dialog.reason === "onboarding" || dialog.reason === "wizard") ? qsTr("Continue: add a console")
+                                                                                                 : qsTr("Continue")
+                            onClicked: dialog.finish()
+                        }
+                        AppButton {
+                            id: retryButton
+                            visible: dialog.failed
+                            kind: "primary"
+                            glyph: "confirm"
+                            text: qsTr("Try again")
+                            onClicked: dialog.begin()
+                        }
+                        AppButton {
+                            id: reopenButton
+                            visible: dialog.waiting
+                            kind: "secondary"
+                            text: qsTr("Open the browser again")
+                            onClicked: dialog.begin()
+                        }
+                        AppButton {
+                            id: manualToggle
+                            visible: !dialog.done && !dialog.showManual
+                            kind: "tertiary"
+                            text: qsTr("Paste manually")
+                            onClicked: {
+                                dialog.showManual = true;
+                                Qt.callLater(() => pasteButton.forceActiveFocus(Qt.TabFocusReason));
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+            }
+
+            // ---- manual paste fallback ----
+            Rectangle {
+                Layout.fillWidth: true
+                visible: dialog.showManual && !dialog.done
+                implicitHeight: manualCol.implicitHeight + 2 * Theme.space4
+                radius: Theme.radiusM
+                color: Theme.card
+                border.width: 1
+                border.color: Theme.cardBorder
+
+                ColumnLayout {
+                    id: manualCol
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        top: parent.top
+                        margins: Theme.space4
+                    }
+                    spacing: Theme.space3
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Paste the address yourself")
+                        font.pixelSize: Theme.fontLabel
+                        font.bold: true
+                        color: Theme.text
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Copy the address of the blank page, then choose Paste and continue. Some browsers shorten the address in the bar; the copied text is still complete.")
+                        font.pixelSize: Theme.fontBody
+                        color: Theme.textSubtle
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space3
+                        EntryField {
+                            id: manualField
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("https://remoteplay.dl.playstation.net/…  (empty = use the clipboard)")
+                            echoMode: dialog.streamer ? TextInput.Password : TextInput.Normal
+                            inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhUrlCharactersOnly
+                            enabled: !dialog.busy
+                            onSubmitted: dialog.submitManual()
+                        }
+                        AppButton {
+                            id: pasteButton
+                            kind: "secondary"
+                            text: qsTr("Paste and continue")
+                            enabled: !dialog.busy
+                            onClicked: dialog.submitManual()
+                        }
+                    }
+                }
+            }
+
+            Item { Layout.preferredHeight: Theme.space4 }
         }
     }
 }

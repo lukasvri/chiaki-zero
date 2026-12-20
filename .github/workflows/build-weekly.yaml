@@ -8,6 +8,8 @@ on:
 jobs:
   check-changes:
     name: Check which packages need building
+    # Upstream weekly builds (need upstream secrets); every other job depends on this one
+    if: github.repository == 'chiaki-ng/chiaki-ng'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -617,6 +619,9 @@ jobs:
         working-directory: chiaki-ng
         run: |
           # build the checked-out commit, not the manifest's branch
+          # build this repository (a fork's commits are not in the upstream repository)
+          sed -i "s|https://github.com/chiaki-ng/chiaki-ng.git|https://github.com/${{ github.repository }}.git|" scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
+          grep -q 'url: https://github.com/${{ github.repository }}.git$' scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
           sed -i 's|^        branch: main$|        commit: ${{ github.sha }}|' scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
           grep -q '^        commit: ${{ github.sha }}$' scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
           flatpak-builder --repo=chiaki-ng --force-clean build-dir scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
@@ -679,6 +684,9 @@ jobs:
         working-directory: chiaki-ng
         run: |
           # build the checked-out commit, not the manifest's branch
+          # build this repository (a fork's commits are not in the upstream repository)
+          sed -i "s|https://github.com/chiaki-ng/chiaki-ng.git|https://github.com/${{ github.repository }}.git|" scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
+          grep -q 'url: https://github.com/${{ github.repository }}.git$' scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
           sed -i 's|^        branch: main$|        commit: ${{ github.sha }}|' scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
           grep -q '^        commit: ${{ github.sha }}$' scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml
           flatpak-builder --repo=chiaki-ng --force-clean build-dir scripts/flatpak/io.github.streetpea.Chiaki4deck.yaml

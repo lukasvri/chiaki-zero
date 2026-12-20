@@ -78,6 +78,12 @@ typedef struct chiaki_stream_connection_t
 	char *remote_disconnect_reason;
 
 	double measured_bitrate;
+	// Received video payload per wall-clock second between quality reports (Mbit/s), the PS5's
+	// own target bitrate from its last connection quality report (kbit/s), and log throttling.
+	double received_bitrate;
+	int32_t ps_target_bitrate;
+	uint64_t quality_last_us;
+	uint64_t quality_log_us;
 } ChiakiStreamConnection;
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnection *stream_connection, ChiakiSession *session, double packet_loss_max);

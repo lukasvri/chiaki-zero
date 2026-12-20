@@ -6,13 +6,14 @@ import QtQuick.Controls.Material
 import org.streetpea.chiaking
 
 import "controls" as C
+import "ui"
 
 DialogView {
     id: dialog
     property bool finalClosing: false
     property bool quitButtonMapping: true
     title: Chiaki.currentControllerType
-    buttonText: qsTr("Update Controller Mapping")
+    buttonText: qsTr("Save mapping")
     buttonEnabled: Chiaki.controllerMappingAltered
     onAccepted: {
         Chiaki.controllerMappingApply();
@@ -33,16 +34,18 @@ DialogView {
             anchors {
                 top: parent.top
                 horizontalCenter: parent.horizontalCenter
-                topMargin: 20
+                topMargin: Theme.space5
             }
             columns: 3
-            rowSpacing: 10
-            columnSpacing: 10
+            rowSpacing: Theme.space2
+            columnSpacing: Theme.space2
 
-        CheckBox {
+        C.CheckBox {
             id: analogStickMapping
-            property bool firstInFocusChain: true
-            property bool lastInFocusChain: false
+            // keys below (grid navigation), not the C.CheckBox ones
+            handleKeys: false
+            firstInFocusChain: true
+            lastInFocusChain: false
             text: qsTr("Allow mapping analog sticks and L2/R2")
             checked: Chiaki.enableAnalogStickMapping
             onToggled: Chiaki.enableAnalogStickMapping = checked
@@ -89,23 +92,25 @@ DialogView {
                 id: chiakiButtons
                 model: Chiaki.currentControllerMapping
                 RowLayout {
-                    spacing: 20
+                    spacing: Theme.space5
 
                     Label {
-                        Layout.preferredWidth: 150
+                        Layout.preferredWidth: Math.round(150 * Theme.s)
+                        color: Theme.textSubtle
+                        elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
                         text: modelData.buttonName
                     }
 
-                    Button {
-                        property bool firstInFocusChain: false
-                        property bool lastInFocusChain: false
-                        Layout.preferredHeight: 52
+                    C.Button {
+                        handleKeys: false
+                        firstInFocusChain: false
+                        lastInFocusChain: false
+                        Layout.preferredHeight: Theme.controlHeightLarge
                         text: {
                             if(modelData.physicalButton.length > 0)
                                 modelData.physicalButton[0]
                         }
-                        Material.background: visualFocus ? Material.accent : undefined
 
                         Component.onDestruction: {
                             if (visualFocus) {
@@ -186,15 +191,15 @@ DialogView {
                         }
                     }
 
-                    Button {
-                        property bool firstInFocusChain: false
-                        property bool lastInFocusChain: index == (chiakiButtons.count - 1)
-                        Layout.preferredHeight: 52
+                    C.Button {
+                        handleKeys: false
+                        firstInFocusChain: false
+                        lastInFocusChain: index == (chiakiButtons.count - 1)
+                        Layout.preferredHeight: Theme.controlHeightLarge
                         text: {
                             if(modelData.physicalButton.length > 1)
                                 modelData.physicalButton[1]
                         }
-                        Material.background: visualFocus ? Material.accent : undefined
 
                         Component.onDestruction: {
                             if (visualFocus) {
@@ -276,8 +281,9 @@ DialogView {
             }
         }
 
-        Dialog {
+        AppDialog {
             id: buttonDialog
+            contentWidth: Math.round(400 * Theme.s)
             property int buttonValue
             property int buttonIndex
             property int mappingIndex
@@ -286,7 +292,7 @@ DialogView {
             parent: Overlay.overlay
             x: Math.round((root.width - width) / 2)
             y: Math.round((root.height - height) / 2)
-            title: qsTr("Button Capture")
+            title: qsTr("Press a button")
             modal: true
             standardButtons: Dialog.Close
             closePolicy: Popup.CloseOnPressOutside
@@ -324,9 +330,11 @@ DialogView {
             }
 
             Label {
-                Layout.preferredWidth: 400
                 id: buttonLabel
-                text: qsTr("Press any ") + Chiaki.currentControllerType + qsTr(" button to map to DualSense controller button or click close")
+                width: Math.round(400 * Theme.s)
+                wrapMode: Text.Wrap
+                color: Theme.textSubtle
+                text: qsTr("Press a %1 button to map it to this DualSense button, or click Close.").arg(Chiaki.currentControllerType)
             }
         }
 

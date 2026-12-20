@@ -19,7 +19,11 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <controllermanager.h>
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
+#include <qmlbackend.h>
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QtTypes>
 
 #ifdef CHIAKI_ENABLE_CLI
@@ -29,6 +33,10 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <chiaki/session.h>
 #include <chiaki/regist.h>
 #include <chiaki/base64.h>
+#include <chiaki/launchspec.h>
+
+#include <QDir>
+#include <QFileInfo>
 
 #include <stdio.h>
 #include <string.h>
@@ -38,6 +46,13 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #endif
 
 #include <QCommandLineParser>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <timeapi.h>
+#endif
 #include <QMap>
 #include <QSurfaceFormat>
 
@@ -64,6 +79,34 @@ static const QMap<QString, CLICommand> cli_commands = {
 int RunStream(QGuiApplication &app, const StreamSessionConnectInfo &connect_info);
 int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_exit);
 
+#if defined(Q_OS_WIN)
+// Called by libchiaki at the start of each of its threads. They used to run at normal priority, below
+// the decode/pacer/render threads, so background load could delay packet receive, FEC, decrypt and
+// controller sends on this hybrid-core laptop. Not TIME_CRITICAL: a FEC/decrypt burst must not starve
+// the FramePacer (TIME_CRITICAL) or the GUI.
+static void chiaki_thread_priority_cb(ChiakiThreadName name, void *)
+{
+	int prio;
+	switch(name)
+	{
+		case CHIAKI_THREAD_NAME_TAKION:
+		case CHIAKI_THREAD_NAME_FEEDBACK:
+			prio = THREAD_PRIORITY_HIGHEST;
+			break;
+		case CHIAKI_THREAD_NAME_TAKION_SEND:
+		case CHIAKI_THREAD_NAME_RUDP_SEND:
+		case CHIAKI_THREAD_NAME_CONGESTION:
+		case CHIAKI_THREAD_NAME_GKCRYPT:
+		case CHIAKI_THREAD_NAME_CTRL:
+			prio = THREAD_PRIORITY_ABOVE_NORMAL;
+			break;
+		default:
+			return;
+	}
+	SetThreadPriority(GetCurrentThread(), prio);
+}
+#endif
+
 int real_main(int argc, char *argv[])
 {
 	qRegisterMetaType<DiscoveryHost>();
@@ -76,7 +119,13 @@ int real_main(int argc, char *argv[])
 	QGuiApplication::setOrganizationName("Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
 	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
-	QGuiApplication::setApplicationDisplayName("chiaki-ng");
+	QGuiApplication::setApplicationDisplayName(AppDisplayName());
+	{
+		// chiaki_exp.txt: one location for the GUI (QmlSettings) and the library (needs the names above).
+		const QString exp_file = ExperimentFilePath();
+		if(!exp_file.isEmpty())
+			chiaki_exp_set_file(QDir::toNativeSeparators(exp_file).toUtf8().constData());
+	}
 #if defined(Q_OS_MACOS)
 	// Use a plain CAMetalLayer for Vulkan windows. Qt's own layer presents in step with each
 	// live resize, but our swapchain presents from the render thread, so every resize step
@@ -112,6 +161,18 @@ int real_main(int argc, char *argv[])
 	// which the pack also provides. Setting either variable yourself keeps your choice.
 	if(!qEnvironmentVariableIsSet("VK_LOADER_DRIVERS_DISABLE") && !qEnvironmentVariableIsSet("VK_LOADER_DRIVERS_SELECT"))
 		qputenv("VK_LOADER_DRIVERS_DISABLE", "*dzn*");
+	// 1 ms timer resolution for the whole app (as games do): network, decode and frame pacing waits
+	// otherwise round up to Windows' default 15.6 ms tick. Released automatically on exit.
+	timeBeginPeriod(1);
+	// Keep Windows from throttling this process with "power throttling" (EcoQoS) when the window
+	// is in the background or the laptop is on battery saver.
+	PROCESS_POWER_THROTTLING_STATE throttling = {};
+	throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+	throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+	throttling.StateMask = 0;
+	SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+	SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+	chiaki_thread_set_affinity_cb(chiaki_thread_priority_cb, nullptr);
 #endif
 #if defined(Q_OS_WIN) || defined(Q_OS_LINUX)
 	qputenv("ANV_VIDEO_DECODE", "1");
@@ -204,7 +265,7 @@ int real_main(int argc, char *argv[])
 		settings.SetCurrentProfile(parser.value(profile_option));
 	Settings alt_settings(parser.isSet(profile_option) ? "" : settings.GetCurrentProfile());
 	if(!settings.GetCurrentProfile().isEmpty())
-		QGuiApplication::setApplicationDisplayName(QString("chiaki-ng:%1").arg(settings.GetCurrentProfile()));
+		QGuiApplication::setApplicationDisplayName(QStringLiteral("%1 \u00b7 %2").arg(AppDisplayName(), settings.GetCurrentProfile()));
 	bool use_alt_settings = false;
 	if(!parser.isSet(profile_option))
 		use_alt_settings = true;
@@ -344,9 +405,99 @@ int real_main(int argc, char *argv[])
 	}
 }
 
+namespace {
+
+// Tells the backend when the user switches from the controller to the physical keyboard or mouse,
+// so the UI shows keyboard hints instead of controller glyphs (Chiaki.lastInputFromController).
+// The controller side is reported by QmlController. Controller buttons arrive as synthesized key
+// events (not spontaneous, no scan code), so they never count as keyboard input here.
+// Never consumes an event.
+class InputSourceFilter : public QObject
+{
+public:
+	InputSourceFilter(QmlBackend *backend, QObject *parent)
+		: QObject(parent)
+		, backend(backend)
+	{
+		controller_mode = backend->lastInputFromController();
+		since_controller.start();
+		connect(backend, &QmlBackend::lastInputFromControllerChanged, this, [this]() {
+			controller_mode = this->backend->lastInputFromController();
+			if(controller_mode)
+			{
+				since_controller.restart();
+				have_mouse_pos = false; // the next move only records where the pointer is
+			}
+		});
+	}
+
+protected:
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if(!controller_mode)
+			return false;
+		switch(event->type())
+		{
+			case QEvent::KeyPress: {
+				auto *key = static_cast<QKeyEvent *>(event);
+				if(key->spontaneous() || key->nativeScanCode() != 0)
+					notePhysicalInput();
+				break;
+			}
+			case QEvent::MouseMove: {
+				if(!event->spontaneous())
+					break;
+				const QPointF pos = static_cast<QMouseEvent *>(event)->globalPosition();
+				// Ignore sub-pixel jitter and the hover events Qt re-sends when the scene changes.
+				if(have_mouse_pos && (pos - last_mouse_pos).manhattanLength() < 4.0)
+					break;
+				const bool first = !have_mouse_pos;
+				have_mouse_pos = true;
+				last_mouse_pos = pos;
+				if(!first)
+					notePhysicalInput();
+				break;
+			}
+			case QEvent::MouseButtonPress:
+			case QEvent::Wheel:
+			case QEvent::TouchBegin:
+				if(event->spontaneous())
+					notePhysicalInput();
+				break;
+			default:
+				break;
+		}
+		return false;
+	}
+
+private:
+	void notePhysicalInput()
+	{
+		// Debounce: a stray mouse nudge right after a controller press does not flip the hints.
+		if(since_controller.elapsed() < 500)
+			return;
+		backend->noteInputSource(false);
+	}
+
+	QmlBackend *backend = nullptr;
+	bool controller_mode = false;
+	bool have_mouse_pos = false;
+	QPointF last_mouse_pos;
+	QElapsedTimer since_controller;
+};
+
+void InstallInputSourceFilter(QGuiApplication &app, QmlMainWindow &window)
+{
+	if(QmlBackend *backend = window.getBackend())
+		app.installEventFilter(new InputSourceFilter(backend, &window));
+}
+
+}
+
 int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_exit)
 {
 	QmlMainWindow main_window(settings, exit_app_on_stream_exit);
+	InstallInputSourceFilter(app, main_window);
 	main_window.show();
 	return app.exec();
 }
@@ -354,6 +505,7 @@ int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_ex
 int RunStream(QGuiApplication &app, const StreamSessionConnectInfo &connect_info)
 {
 	QmlMainWindow main_window(connect_info);
+	InstallInputSourceFilter(app, main_window);
 	main_window.show();
 	return app.exec();
 }

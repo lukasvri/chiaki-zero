@@ -38,7 +38,8 @@ CHIAKI_EXPORT uint64_t chiaki_stream_stats_bitrate(ChiakiStreamStats *stats, uin
 
 struct chiaki_frame_unit_t
 {
-	size_t data_size;
+	size_t data_size; // set by put_unit, or by FEC for missing source units
+	bool received;
 };
 
 CHIAKI_EXPORT void chiaki_frame_processor_init(ChiakiFrameProcessor *frame_processor, ChiakiLog *log)
@@ -174,18 +175,24 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_frame_processor_put_unit(ChiakiFrameProcess
 	}
 
 	ChiakiFrameUnit *unit = frame_processor->unit_slots + packet->unit_index;
-	if(unit->data_size)
+	if(unit->received)
 	{
 		CHIAKI_LOGW(frame_processor->log, "Received duplicate unit");
 		return CHIAKI_ERR_INVALID_DATA;
 	}
+	unit->received = true;
 
-	unit->data_size = packet->data_size;
-	if(!frame_processor->flushed)
+	// A unit that arrives after FEC already rebuilt it (the Takion video queue hands a frame over as soon as
+	// FEC can rebuild it) is only counted: its data is in the frame already and the frame has been flushed.
+	if(!unit->data_size)
 	{
-		memcpy(frame_processor->frame_buf + packet->unit_index * frame_processor->buf_stride_per_unit,
-				packet->data,
-				packet->data_size);
+		unit->data_size = packet->data_size;
+		if(!frame_processor->flushed)
+		{
+			memcpy(frame_processor->frame_buf + packet->unit_index * frame_processor->buf_stride_per_unit,
+					packet->data,
+					packet->data_size);
+		}
 	}
 
 	if(packet->unit_index < frame_processor->units_source_expected)
@@ -290,12 +297,18 @@ CHIAKI_EXPORT ChiakiFrameProcessorFlushResult chiaki_frame_processor_flush(Chiak
 	}
 
 	size_t cur = 0;
+	// Summed into one line: per-unit lines (up to ~190 per 100 ms in loss bursts) ran the GUI log
+	// handler synchronously on the Takion receive thread exactly when it has to catch up.
+	size_t missing_count = 0, missing_first = 0, missing_last = 0;
 	for(size_t i=0; i<frame_processor->units_source_expected; i++)
 	{
 		ChiakiFrameUnit *unit = frame_processor->unit_slots + i;
 		if(!unit->data_size)
 		{
-			CHIAKI_LOGW(frame_processor->log, "Missing unit %#llx", (unsigned long long)i);
+			if(!missing_count)
+				missing_first = i;
+			missing_last = i;
+			missing_count++;
 			continue;
 		}
 		if(unit->data_size < 2)
@@ -309,9 +322,15 @@ CHIAKI_EXPORT ChiakiFrameProcessorFlushResult chiaki_frame_processor_flush(Chiak
 		memmove(frame_processor->frame_buf + cur, buf_ptr + 2, part_size);
 		cur += part_size;
 	}
+	if(missing_count)
+		CHIAKI_LOGW(frame_processor->log, "Missing units: %llu of %llu (%#llx..%#llx)",
+				(unsigned long long)missing_count, (unsigned long long)frame_processor->units_source_expected,
+				(unsigned long long)missing_first, (unsigned long long)missing_last);
 
 	chiaki_stream_stats_frame(&frame_processor->stream_stats, (uint64_t)cur);
 
+	// frame_buf now holds the compacted frame: units arriving later are only counted (see put_unit)
+	frame_processor->flushed = true;
 	*frame = frame_processor->frame_buf;
 	*frame_size = cur;
 	return result;

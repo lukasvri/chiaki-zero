@@ -2,6 +2,7 @@
 
 #include "streamsession.h"
 #include "settings.h"
+#include "displayrefresh.h"
 
 #include <QMutex>
 #include <QAtomicInteger>
@@ -10,6 +11,9 @@
 #include <QLoggingCategory>
 #include <deque>
 #include <atomic>
+#include <memory>
+
+#include "d3d11vkbridge.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -48,6 +52,7 @@ class QLabel;
 class QVBoxLayout;
 class QHBoxLayout;
 class QFrame;
+class QTimer;
 class StatsOverlayWidget;
 class BufferedPlaybackPacerThread;
 class DeferredPresentPacerThread;
@@ -56,6 +61,11 @@ class DeferredSwapThread;
 class QmlMainWindow : public QWindow
 {
     Q_OBJECT
+public:
+    // A saved window geometry, moved and shrunk so it lies on a connected screen's available area
+    // (a monitor that is gone, another DPI or a too large saved size left the window off-screen).
+    static QRect FitToScreens(const QRect &geometry);
+private:
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY hasVideoChanged)
     Q_PROPERTY(int droppedFrames READ droppedFrames NOTIFY droppedFramesChanged)
     Q_PROPERTY(bool keepVideo READ keepVideo WRITE setKeepVideo NOTIFY keepVideoChanged)
@@ -63,10 +73,28 @@ class QmlMainWindow : public QWindow
     Q_PROPERTY(VideoMode videoMode READ videoMode WRITE setVideoMode NOTIFY videoModeChanged)
     Q_PROPERTY(float ZoomFactor READ zoomFactor WRITE setZoomFactor NOTIFY zoomFactorChanged)
     Q_PROPERTY(VideoPreset videoPreset READ videoPreset WRITE setVideoPreset NOTIFY videoPresetChanged)
+    // Picture mode (Ctrl+R cycles, F1 panel): 0 = normal (preset processing), 1 = no filter (fills the window like
+    // normal, plain spline16 scaling, no sharpening / deband / hooks / Intel VPP / smooth), 2 = original 1:1 (as 1 but
+    // pixel for pixel, centred). originalView = mode != 0. Not saved: every session starts with the normal picture.
+    Q_PROPERTY(bool originalView READ originalView WRITE setOriginalView NOTIFY originalViewChanged)
+    Q_PROPERTY(int pictureMode READ pictureMode WRITE setPictureMode NOTIFY originalViewChanged)
     Q_PROPERTY(bool directStream READ directStream NOTIFY directStreamChanged)
     Q_PROPERTY(int runtimeRendererBackend READ runtimeRendererBackend CONSTANT)
     Q_PROPERTY(double queueDepthAverage READ queueDepthAverage NOTIFY queueDepthAverageChanged)
     Q_PROPERTY(double pendingFrameAge READ pendingFrameAge NOTIFY pendingFrameAgeChanged)
+    // Last mouse position in window coordinates, updated on every mouse move (also while the moves go
+    // to the stream session, so QML hover UI such as the top bar still works). pointerNearTop is true
+    // while the pointer is within the top 6 px of the window.
+    Q_PROPERTY(QPointF streamPointerPos READ streamPointerPos NOTIFY streamPointerPosChanged)
+    Q_PROPERTY(bool pointerNearTop READ pointerNearTop NOTIFY pointerNearTopChanged)
+    // In-stream stats (updated once a second while a session runs, see presentStatsTimer):
+    // presentedFps = swaps per second, displayRefreshHz = refresh of the window's screen,
+    // displayRefreshMatched = the monitor was switched to match the stream (DisplayRefreshMatcher),
+    // pipelineStats = PipelineStats::Snapshot() (last completed 5 s window, ms per stage).
+    Q_PROPERTY(double presentedFps READ presentedFps NOTIFY presentStatsChanged)
+    Q_PROPERTY(int displayRefreshHz READ displayRefreshHz NOTIFY presentStatsChanged)
+    Q_PROPERTY(bool displayRefreshMatched READ displayRefreshMatched NOTIFY presentStatsChanged)
+    Q_PROPERTY(QVariantMap pipelineStats READ pipelineStats NOTIFY presentStatsChanged)
 
 public:
     enum class UpdateRequestReason {
@@ -125,12 +153,26 @@ public:
     float zoomFactor() const;
     void setZoomFactor(float factor);
 
+    bool originalView() const { return picture_mode.load(std::memory_order_acquire) != 0; }
+    void setOriginalView(bool on) { setPictureMode(on ? 2 : 0); }
+    int pictureMode() const { return picture_mode.load(std::memory_order_acquire); }
+    void setPictureMode(int mode);
+
     double queueDepthAverage() const;
     double pendingFrameAge() const;
+    QPointF streamPointerPos() const { return stream_pointer_pos; }
+    bool pointerNearTop() const { return pointer_near_top; }
+    double presentedFps() const { return presented_fps; }
+    int displayRefreshHz() const { return display_refresh_hz; }
+    bool displayRefreshMatched() const { return display_refresh.Active(); }
+    QVariantMap pipelineStats() const { return pipeline_stats; }
     QString describePlaceboDiscardReason(qint64 now_us) const;
 
     bool amdCard() const;
     bool nvidiaCard() const;
+    // PCI vendor of the Vulkan device that renders (0x8086 Intel, 0x10de NVIDIA, 0x1002 AMD); 0 before the
+    // Vulkan device exists or with the OpenGL renderer.
+    quint32 vulkanVendorId() const { return vk_device_props.vendorID; }
     bool wasMaximized() const { return was_maximized; };
     bool isWindowAdjustable() const { return is_window_adjustable; }
     void setWindowAdjustable(bool adjustable) { is_window_adjustable = adjustable; }
@@ -144,6 +186,12 @@ public:
     QmlBackend *getBackend();
 
     VideoPreset videoPreset() const;
+    int rcasAppliedPct() const { return balanced_rcas_applied_pct.load(std::memory_order_acquire); }
+    // What render() really ran in the last frame (scaler, colour edges, deband, RCAS), for the stats overlays;
+    // falls back to the preset's plan before the first frame.
+    Q_INVOKABLE QString renderChainLabel() const;
+    // Re-reads the Upscaling preset from the current Settings (profile switch, settings import).
+    void syncVideoPresetFromSettings();
     void setVideoPreset(VideoPreset mode);
 
     Q_INVOKABLE void grabInput();
@@ -153,6 +201,13 @@ public:
     Q_INVOKABLE void setStatsOverlayActive(bool active);
     Q_INVOKABLE void noteLoadingTransitionComplete();
     Q_INVOKABLE void presentStartupWarmupFrame(unsigned width, unsigned height, bool hdr);
+    // Re-applies (or restores) the monitor refresh match, e.g. after settings.matchRefresh changed.
+    Q_INVOKABLE void refreshDisplayMatch();
+    // Same as F11.
+    Q_INVOKABLE void toggleFullscreen();
+    // While a session has the mouse (not grabbed), mouse events inside this rectangle (window
+    // coordinates) go to QML instead of the stream, e.g. the top hover bar. Empty rect = none.
+    Q_INVOKABLE void setQmlMouseRegion(const QRectF &rect);
     void armVerbosePlaceboQuietWindow();
     bool startupWarmupFrameActive() const { return startup_warmup_frame_active; }
 
@@ -162,12 +217,20 @@ public slots:
     void queuePlaceboReset(bool preserve_timeline);
 
     void updatePlacebo();
+    void updateUpscaleSharpness();
     void updateVSync();
     void updateVulkanDeferredSwap();
     void show();
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
 
     AVBufferRef *vulkanHwDeviceCtx();
+    // D3D11VA decoder device on the same adapter as the Vulkan renderer (Windows + Vulkan only, else nullptr).
+    // Owned by the window; the decoder takes its own reference.
+    AVBufferRef *d3d11HwDeviceCtx();
+    // D3D11 -> Vulkan zero-copy bridge (Windows + Vulkan only, else nullptr). Created on first use; safe to
+    // call from the frame thread.
+    std::shared_ptr<D3D11VkBridge> d3d11VkBridge();
+    void disableD3D11VkBridge(const char *reason);
 
 signals:
     void hasVideoChanged();
@@ -175,13 +238,19 @@ signals:
     void keepVideoChanged();
     void videoModeChanged();
     void zoomFactorChanged();
+    void originalViewChanged();
     void videoPresetChanged();
     void menuRequested();
+    // F2 from the keyboard during a stream (StreamView cycles statsLevel 0 -> 1 -> 2 -> 0)
+    void statsCycleRequested();
+    void presentStatsChanged();
     void directStreamChanged();
     void queueDepthAverageChanged();
     void pendingFrameAgeChanged();
     void loadingTransitionCompleteChanged();
     void statsOverlayActiveChanged();
+    void streamPointerPosChanged();
+    void pointerNearTopChanged();
 
 private:
     friend class BufferedPlaybackPacerThread;
@@ -225,6 +294,11 @@ private:
                                  qint64 present_submit_interval_us);
     void drainDeferredSwaps();
     void setStreamMaxFPS(unsigned int max_fps);
+    // QmlBackend: a FramePacer spaces this session's frames, so the present throttle is skipped
+    // (CHIAKI_EXP_THROTTLE=1 keeps it). Without a pacer the upstream throttle stays.
+    void setFramePacerActive(bool active);
+    // Matches the monitor refresh to the stream while a session runs (see displayrefresh.h)
+    void updateDisplayRefresh();
     void createSwapchain();
     void destroySwapchain();
     void resizeSwapchain();
@@ -265,6 +339,41 @@ private:
     void refreshPendingFrameAge();
     void snapshotPendingFrame();
     bool handleShortcut(QKeyEvent *event);
+    // A real keyboard key (not one synthesized by QmlController for a gamepad button).
+    static bool isPhysicalKeyEvent(const QKeyEvent *event);
+    // Session running and the mouse captured for mouse aim (see StreamSession::MouseCaptured).
+    bool streamMouseCaptured() const;
+    void updateStreamPointer(const QPointF &pos, bool inside);
+    QPointF stream_pointer_pos;
+    bool pointer_near_top = false;
+    QRectF qml_mouse_region;
+    bool qml_mouse_pressed = false;   // a press inside qml_mouse_region went to QML: its release follows
+    bool qml_mouse_hover = false;     // the last move went to QML (inside qml_mouse_region)
+    void updatePresentStats();
+    void refreshBalancedScalerCache(bool log_always = false);
+    QTimer *present_stats_timer = nullptr;
+    quint64 present_stats_last_count = 0;
+    qint64 present_stats_last_us = 0;
+    double presented_fps = 0.0;
+    int display_refresh_hz = 0;
+    QVariantMap pipeline_stats;
+    // Balanced preset scalers, from settings (balancedUpscaler / balancedChromaLanczos, chiaki_exp
+    // override-aware). Written on the GUI thread (updatePlacebo, session start), read per frame by render().
+    std::atomic<const struct pl_filter_config *> balanced_upscaler_cfg{nullptr};
+    std::atomic<bool> balanced_chroma_lanczos{false};
+    std::atomic<bool> balanced_deband{true};
+    std::atomic<int> picture_mode{0};
+    // Balanced sharpening percent (settings upscaleSharpness / CHIAKI_EXP_UPSCALE_SHARPNESS). Written on the
+    // GUI thread by refreshBalancedScalerCache (debounced 250 ms on slider changes), read by render().
+    std::atomic<int> balanced_sharpness_pct{100};
+    // Percent of the RCAS hook actually in use (set by render() only after a successful rebuild), for the
+    // stats overlay label, so a failed parse never shows a percent that is not applied.
+    std::atomic<int> balanced_rcas_applied_pct{100};
+    // Published by render() for every frame with a picture: RenderFlag bits + the upscaler it used.
+    enum RenderFlag { RenderValid = 1, RenderCfl = 2, RenderDeband = 4, RenderRcas = 8, RenderOtherHook = 16, RenderAntiring = 32 };
+    std::atomic<int> render_flags{0};
+    std::atomic<const char *> render_upscaler_name{nullptr};
+    QTimer *upscale_sharpness_debounce = nullptr;
     bool event(QEvent *event) override;
     QObject *focusObject() const override;
     void updateQueueDepthAverage(int depth);
@@ -327,6 +436,12 @@ private:
     QmlBackend *backend = {};
     StreamSession *session = {};
     AVBufferRef *vulkan_hw_dev_ctx = nullptr;
+    AVBufferRef *d3d11_hw_dev_ctx = nullptr;
+    QMutex d3d11_vk_bridge_mutex;
+    std::shared_ptr<D3D11VkBridge> d3d11_vk_bridge;
+    bool d3d11_vk_bridge_tried = false; // guarded by d3d11_vk_bridge_mutex
+    bool d3d11_vk_bridge_dead = false;  // device lost / shut down: never hand it out again
+    void shutdownD3D11VkBridge();
     std::atomic<double> queue_depth_average{0.0};
     QAtomicInteger<int> queue_depth_cached = 0;
     double pending_frame_age = 0.0;
@@ -391,7 +506,8 @@ private:
     float kept_frame_duration = 0.0f;
     AVFrame *fallback_frame = nullptr;
     QAtomicInteger<int> swapchain_recreate_pending = 0;
-    QAtomicInteger<int> vulkan_device_lost = 0;
+    QAtomicInteger<int> vulkan_device_lost = 0; // any Vulkan renderer fallback (device lost or stalled swapchain/surface)
+    QAtomicInteger<int> vulkan_device_lost_for_real = 0; // VK_ERROR_DEVICE_LOST itself (handleVulkanDeviceLost)
     QAtomicInteger<int> renderer_cache_flush_pending = 0;
     QAtomicInteger<int> placebo_reset_pending = 0;
     QAtomicInteger<int> placebo_reset_preserve_timeline = 0;
@@ -437,6 +553,7 @@ private:
     QAtomicInteger<int> schedule_frame_mixer_active = 0;
     double source_frame_interval_ms = 16.6667;
     double stream_configured_frame_interval_ms = 16.6667;
+    DisplayRefreshMatcher display_refresh;
     QAtomicInteger<qint64> last_schedule_update_us = 0;
     QAtomicInteger<qint64> last_render_dispatch_us = 0;
     QAtomicInteger<qint64> last_render_entry_us = 0;
@@ -463,6 +580,16 @@ private:
     pl_options renderparams_opts = {};
     bool renderparams_changed = false;
     const struct pl_hook *fsr_hook = nullptr;
+    const struct pl_hook *rcas_hook = nullptr;
+    // Chroma-from-luma 4:2:0 chroma upsampling (Balanced and Best presets, gui/res/shaders/CfL.glsl)
+    const struct pl_hook *cfl_hook = nullptr;
+    // Optional user-supplied mpv/libplacebo .glsl hook (CHIAKI_EXP_EXTRA_HOOK, e.g. SSimSuperRes.glsl).
+    const struct pl_hook *extra_post_hook = nullptr;
+    std::atomic<bool> use_clarity_sharpen{false};
+    // Balanced-only RCAS hook with substituted SHARPNESS (render thread only). nullptr means "use rcas_hook"
+    // (100 %, text identical to RCAS.glsl, so the shader cache hits and output is unchanged).
+    const struct pl_hook *balanced_rcas_hook = nullptr;
+    int balanced_rcas_built_pct = 100;
     const struct pl_hook *fsrcnnx_hook_8 = nullptr;
     const struct pl_hook *fsrcnnx_hook_16 = nullptr;
 

@@ -10,6 +10,7 @@ set(HEADER_FILES
 		include/chiaki/ctrl.h
 		include/chiaki/rpcrypt.h
 		include/chiaki/takion.h
+		include/chiaki/takionvideoqueue.h
 		include/chiaki/senkusha.h
 		include/chiaki/streamconnection.h
 		include/chiaki/ecdh.h
@@ -55,6 +56,7 @@ set(SOURCE_FILES
 		src/ctrl.c
 		src/rpcrypt.c
 		src/takion.c
+		src/takionvideoqueue.c
 		src/senkusha.c
 		src/utils.h
 		src/pb_utils.h
@@ -85,6 +87,8 @@ set(SOURCE_FILES
 		src/opusencoder.c
 		src/orientation.c
 		src/bitstream.c
+		src/qpdiag.c
+		src/qpdiag.h
 		src/aia.c
 		src/aia.h
 		src/remote/holepunch.c
@@ -146,6 +150,30 @@ target_include_directories(chiaki-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/includ
 
 find_package(Threads REQUIRED)
 target_link_libraries(chiaki-lib Threads::Threads)
+
+# congestioncontrol.c uses 64-bit __atomic builtins. 32-bit targets without native 64-bit atomics
+# (armv6/armhf, MIPS, PPC32, RV32) turn them into __atomic_*_8 calls that live in libatomic.
+include(CheckCSourceCompiles)
+set(CHIAKI_ATOMIC64_TEST_SOURCE "
+#include <stdint.h>
+uint64_t chiaki_atomic64_test_value;
+int main(void)
+{
+	__atomic_fetch_add(&chiaki_atomic64_test_value, 1, __ATOMIC_RELAXED);
+	return (int)__atomic_load_n(&chiaki_atomic64_test_value, __ATOMIC_RELAXED);
+}")
+check_c_source_compiles("${CHIAKI_ATOMIC64_TEST_SOURCE}" CHIAKI_HAVE_ATOMIC64_BUILTIN)
+if(NOT CHIAKI_HAVE_ATOMIC64_BUILTIN)
+	set(CMAKE_REQUIRED_LIBRARIES_SAVE "${CMAKE_REQUIRED_LIBRARIES}")
+	list(APPEND CMAKE_REQUIRED_LIBRARIES atomic)
+	check_c_source_compiles("${CHIAKI_ATOMIC64_TEST_SOURCE}" CHIAKI_HAVE_ATOMIC64_WITH_LIBATOMIC)
+	set(CMAKE_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES_SAVE}")
+	if(CHIAKI_HAVE_ATOMIC64_WITH_LIBATOMIC)
+		target_link_libraries(chiaki-lib atomic)
+	else()
+		message(WARNING "64-bit __atomic builtins do not link, even with libatomic; chiaki-lib may fail to link")
+	endif()
+endif()
 
 if(CHIAKI_LIB_JSONC_EXTERNAL_PROJECT)
 	target_link_libraries(chiaki-lib json-c)

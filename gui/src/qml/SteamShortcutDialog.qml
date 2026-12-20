@@ -6,24 +6,20 @@ import QtQuick.Controls.Material
 import org.streetpea.chiaking
 
 import "controls" as C
+import "ui"
 
 DialogView {
     id: dialog
     property bool opening: false
     property bool succeeded: false
     property bool fromReminder
-    title: qsTr("Create Non-Steam Game")
+    title: qsTr("Create non-Steam game")
     buttonText: qsTr("Create")
     buttonEnabled: name.text.trim() && !opening
     function close() {
+        // The old "connect to PSN?" reminder chain is gone: first-run sign-in is OnboardingView,
+        // later it is under Settings › Account.
         root.closeDialog();
-        if(dialog.fromReminder && Chiaki.settings.remotePlayAsk)
-        {
-            if(!Chiaki.settings.psnRefreshToken || !Chiaki.settings.psnAuthToken || !Chiaki.settings.psnAuthTokenExpiry || !Chiaki.settings.psnAccountId)
-                root.showRemindDialog(qsTr("Remote Play via PSN"), qsTr("Would you like to connect to PSN?\nThis enables:\n- Automatic registration\n- Playing outside of your home network without port forwarding?") + "\n\n" + qsTr("(Note: If you select no now and want to do this later, go to the Config section of the settings.)"), true, () => root.showPSNTokenDialog(false));
-            else
-                Chiaki.settings.remotePlayAsk = false;
-        }
     }
     onAccepted: {
         opening = true;
@@ -51,11 +47,11 @@ DialogView {
             anchors {
                 top: parent.top
                 horizontalCenter: parent.horizontalCenter
-                topMargin: 20
+                topMargin: Theme.space5
             }
             columns: 2
-            rowSpacing: 40
-            columnSpacing: 20
+            rowSpacing: Theme.space6
+            columnSpacing: Theme.space5
             property var steamBasePath: ""
 
             Label {
@@ -65,8 +61,8 @@ DialogView {
 
             C.TextField {
                 id: name
-                Layout.preferredWidth: 400
-                text: Chiaki.settings.currentProfile ? qsTr("chiaki-ng ") + Chiaki.settings.currentProfile: qsTr("chiaki-ng")
+                Layout.preferredWidth: Math.round(400 * Theme.s)
+                text: Chiaki.settings.currentProfile ? "RemotePlay " + Chiaki.settings.currentProfile : "RemotePlay"
                 firstInFocusChain: true
             }
 
@@ -77,8 +73,8 @@ DialogView {
 
             C.TextField {
                 id: options
-                text: Chiaki.settings.currentProfile ? qsTr("--profile=") + Chiaki.settings.currentProfile : ""
-                Layout.preferredWidth: 400
+                text: Chiaki.settings.currentProfile ? "--profile=" + Chiaki.settings.currentProfile : ""
+                Layout.preferredWidth: Math.round(400 * Theme.s)
             }
 
             Label {
@@ -88,15 +84,16 @@ DialogView {
 
             Label {
                 Layout.alignment: Qt.AlignRight
-                Layout.preferredWidth: 400
+                Layout.preferredWidth: Math.round(400 * Theme.s)
                 text: shortcutGrid.steamBasePath
             }
 
             Label {
             }
 
-            C.Button {
+            AppButton {
                 id: choosePathButton
+                kind: "secondary"
                 text: qsTr("Choose new steam base path")
                 onClicked: {
                     shortcutGrid.steamBasePath = Chiaki.settings.chooseSteamBasePath();
@@ -106,7 +103,7 @@ DialogView {
         }
 
         Item {
-            Dialog {
+            AppDialog {
                 id: logDialog
                 parent: Overlay.overlay
                 x: Math.round((root.width - width) / 2)
@@ -121,8 +118,8 @@ DialogView {
 
                 Flickable {
                     id: logFlick
-                    implicitWidth: 600
-                    implicitHeight: 400
+                    implicitWidth: Math.round(600 * Theme.s)
+                    implicitHeight: Math.round(400 * Theme.s)
                     clip: true
                     contentWidth: logArea.contentWidth
                     contentHeight: logArea.contentHeight
@@ -159,7 +156,7 @@ DialogView {
             }
         }
 
-        Dialog {
+        AppDialog {
             id: restartDialog
             parent: Overlay.overlay
             x: Math.round((root.width - width) / 2)
@@ -174,8 +171,8 @@ DialogView {
 
             Flickable {
                 id: restartFlick
-                implicitWidth: 600
-                implicitHeight: 50
+                implicitWidth: Math.round(600 * Theme.s)
+                implicitHeight: Math.round(50 * Theme.s)
                 clip: true
                 contentWidth: restartArea.contentWidth
                 contentHeight: restartArea.contentHeight
@@ -184,7 +181,8 @@ DialogView {
 
                 Label {
                     id: restartArea
-                    text: "In order for " + name.text.trim() + " to appear in Steam,\nSteam must be restarted!"
+                    text: qsTr("%1 appears in Steam after Steam is restarted.").arg(name.text.trim())
+                    color: Theme.textSubtle
                     wrapMode: Text.Wrap
                     Keys.onReturnPressed: if (restartDialog.standardButtons == Dialog.Close) restartDialog.close()
                     Keys.onEscapePressed: restartDialog.close()

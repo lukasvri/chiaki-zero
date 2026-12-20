@@ -4,6 +4,11 @@
 #include <qjsonobject.h>
 #include <QObject>
 #include <QDebug>
+#include <QLoggingCategory>
+
+#include <stdexcept>
+
+Q_DECLARE_LOGGING_CATEGORY(chiakiGui);
 PSNAccountID::PSNAccountID(Settings *settings, QObject *parent)
     : QObject(parent)
     , settings(settings)
@@ -23,6 +28,11 @@ void PSNAccountID::handleAccessTokenResponse(const QString& url, const QJsonDocu
     QJsonObject object = jsonDocument.object();
     QString access_token = object.value("access_token").toString();
     QString refresh_token = object.value("refresh_token").toString();
+    if (access_token.isEmpty() || refresh_token.isEmpty()) {
+        emit AccountIDError(QString(), tr("PlayStation Network did not return a sign-in token - try again"));
+        emit Finished();
+        return;
+    }
     QDateTime currentTime = QDateTime::currentDateTime();
     auto secondsLeft = object.value("expires_in").toInt();
     QDateTime expiry = currentTime.addSecs(secondsLeft);
@@ -30,6 +40,7 @@ void PSNAccountID::handleAccessTokenResponse(const QString& url, const QJsonDocu
     settings->SetPsnAuthToken(access_token);
     settings->SetPsnRefreshToken(std::move(refresh_token));
     settings->SetPsnAuthTokenExpiry(std::move(access_token_expiry));
+    emit TokenReceived();
 
     QString accountInfoUrl = QString("%1/%2").arg(PSNAuth::TOKEN_URL).arg(access_token);
     JsonRequester* requester = new JsonRequester(this);
@@ -41,13 +52,33 @@ void PSNAccountID::handleAccessTokenResponse(const QString& url, const QJsonDocu
 void PSNAccountID::handUserIDResponse(const QString& url, const QJsonDocument& jsonDocument) {
     QJsonObject object = jsonDocument.object();
     QString user_id = object.value("user_id").toString();
-    QByteArray byte_representation = to_bytes_little_endian(std::stoll(user_id.toStdString()), 8);
+    long long user_id_number = 0;
+    try {
+        size_t used = 0;
+        user_id_number = std::stoll(user_id.toStdString(), &used);
+        if (used != static_cast<size_t>(user_id.size()))
+            throw std::invalid_argument("trailing characters");
+    } catch (const std::exception &) {
+        qCWarning(chiakiGui) << "PSN account info has no valid user_id";
+        emit AccountIDError(QString(), tr("PlayStation Network returned no valid account ID - try again"));
+        emit Finished();
+        return;
+    }
+    QByteArray byte_representation = to_bytes_little_endian(user_id_number, 8);
+    // online_id is part of the token info on current servers; keep "" when it is missing.
+    settings->SetPsnOnlineId(object.value("online_id").toString());
     settings->SetPsnAccountId(byte_representation.toBase64());
     emit AccountIDResponse(byte_representation.toBase64());
     emit Finished();
 }
 
-void PSNAccountID::handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err) {
-    emit AccountIDError(url, error);
+void PSNAccountID::handleErrorResponse(const QString& url, const QString& error, const QNetworkReply::NetworkError& err,
+                                       int http_status, const QString& sony_error) {
+    Q_UNUSED(err);
+    qCWarning(chiakiGui).nospace() << "PSN sign-in request failed: HTTP " << http_status
+                                   << (sony_error.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(sony_error));
+    // The account info URL contains the access token: never pass it on.
+    Q_UNUSED(url);
+    emit AccountIDError(QString(), error);
     emit Finished();
 }

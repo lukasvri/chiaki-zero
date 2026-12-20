@@ -1,0 +1,452 @@
+# Fork architecture: code map of the changes against chiaki-ng
+
+Base: chiaki-ng commit `43728af`. This page lists what the fork added or changed, where it lives and how
+to observe it in the logs. Line numbers are left out on purpose: search for the function or log tag.
+
+Some parts were only tested on Windows with an Intel GPU; they are marked "Windows" or "Windows / Intel".
+On other systems the upstream code path is used unless stated otherwise.
+
+---
+
+## 0. New and changed files at a glance
+
+| Area | New files | Heavily changed upstream files |
+|---|---|---|
+| Render / picture | `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl` | `gui/src/qmlmainwindow.cpp` (render chain, presets, picture modes, log lines), `gui/include/qmlmainwindow.h` |
+| Decode / zero-copy | `gui/src/d3d11vkbridge.cpp`, `gui/include/d3d11vkbridge.h` | `gui/src/qmlbackend.cpp` (decoder choice), `lib/src/ffmpegdecoder.c` |
+| Pacing / stats | `gui/src/framepacer.cpp`, `gui/include/framepacer.h`, `gui/include/pipelinestats.h` | `gui/src/qmlbackend.cpp` |
+| Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
+| Intel extras (off by default) | `gui/src/intelvpp.cpp`, `gui/src/frameinterp.cpp` and headers | - |
+| Bitrate / Home-Away | `gui/src/adaptivebitrate.cpp`, `gui/src/qml/ui/StreamProfiles.js` | `gui/src/settings.cpp` |
+| Audio | - | `gui/src/streamsession.cpp` (`PushAudioFrame`) |
+| Input | `gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`, `gui/src/dualsensebthaptics.cpp` | `gui/src/controllermanager.cpp`, `lib/src/feedback.c` |
+| Network library | `lib/src/takionvideoqueue.c`, `lib/include/chiaki/takionvideoqueue.h`, `lib/src/qpdiag.c/.h`, `test/takionvideoqueue.c` | `lib/src/takion.c`, `lib/src/packetstats.c`, `lib/src/congestioncontrol.c`, `lib/src/videoreceiver.c`, `lib/src/frameprocessor.c`, `lib/src/session.c`, `lib/src/remote/holepunch.c`, `lib/src/ctrl.c`, `lib/src/launchspec.c` |
+| Experiments | - | `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h` (`chiaki_exp_*`) |
+| UI | `gui/src/qml/settings/*`, `gui/src/qml/stream/*`, `gui/src/qml/ui/*`, `OnboardingView.qml`, `AddConsoleWizard.qml`, `StreamOverlayHost.qml`, icons in `gui/res/` | `SettingsDialog.qml`, `StreamView.qml`, `Main.qml`. Deleted: `ManualHostDialog.qml`, `PSNLoginDialog.qml`, `RegistDialog.qml` |
+| Process | - | `gui/src/main.cpp` (timer resolution, priorities), `gui/CMakeLists.txt` |
+| Stub | `gui/src/psnwebview2_win.cpp` (`PsnWebView2Available()` returns false; the WebView2 build option was removed) | - |
+
+Headers of the new GUI files are in `gui/include/`, not next to the `.cpp` files in `gui/src/`.
+
+---
+
+## 1. Video data flow
+
+```
+console --UDP/Takion--> lib/src/takion.c
+   -> FEC-aware reorder queue  lib/src/takionvideoqueue.c        [reorder]
+   -> lib/src/frameprocessor.c (FEC rebuild, units)               "Missing units" (one line per frame)
+   -> lib/src/videoreceiver.c                                     [netframe] [qp] [netquality] [esdump]
+   -> lib/src/ffmpegdecoder.c                                     [content]
+        decoder chosen in gui/src/qmlbackend.cpp                  [decode] [zerocopy]
+          Windows / Intel, HEVC: Vulkan video decode (zero copy, default)
+          Windows / Intel, H.264 or after a device loss: d3d11va -> D3D11VkBridge
+   -> FramePacer (gui/src/framepacer.cpp, high-priority thread)   [latency] pacer_*
+   -> QmlMainWindow::render() (gui/src/qmlmainwindow.cpp)
+        libplacebo: preset params + CfL hook (CHROMA stage) + RCAS output hook + deband + dither
+        [render] [upscale] [gpu_pass] [colour] [display] [pace] [drop] [present]
+   -> Vulkan swapchain present
+```
+
+### 1.1 Decoder choice (`gui/src/qmlbackend.cpp`)
+- **Vulkan video decode** is the default for "auto" on Windows when an Intel adapter is present. It
+  decodes a 1080p frame in well under a millisecond and the renderer maps the frame with no copy.
+  Log: `[zerocopy] path=vulkan frames mapped directly (no copy)`.
+- **Device-loss fallback.** After a Vulkan device loss while decoding, the setting
+  `settings/intel_vk_decode_failed` is set and "auto" uses d3d11va plus the bridge from then on.
+- **H.264 guard.** H.264 on Intel always uses d3d11va, because Vulkan decode of multi-slice H.264
+  corrupted the heap with an Intel Windows driver. `CHIAKI_VK_DECODE_H264=1` lifts the guard (not
+  recommended).
+- **Mode setting.** `settings/vulkan_decode_mode`: 0 = auto (default), 1 = always, 2 = never. The
+  override `CHIAKI_VK_DECODE=0/1` is applied through `Settings::GetEffectiveVulkanDecodeMode()`.
+- **Bridge** `D3D11VkBridge` (`gui/src/d3d11vkbridge.cpp`, Windows; no-op stubs elsewhere):
+  - A pool of shared NV12 slots between D3D11 and Vulkan, synchronised with a fence and a timeline
+    semaphore. Used only on the d3d11va path.
+  - Key methods: `Create`, `CreateMatchingD3D11Device`, `D3D11DeviceUsable`, `BeginSession`, `Submit`,
+    `MapTicket`/`UnmapFrame`, `EnsurePool`, `CollectRetired`, `SelfCheck`, `Disable`, `Describe`.
+  - Runs a self-check on the first 3 frames of each session.
+  - Off switch: `settings/d3d11_vk_bridge` (default true) or `CHIAKI_D3D11_VK_BRIDGE=0/off/false/no`
+    (read via `Settings::GetEffectiveD3D11VkBridge()`).
+- **Decoder threads** (`lib/src/ffmpegdecoder.c`): hardware decoders use 1 thread; software decoders use
+  slice threads only. `CHIAKI_DEFAULT_THREADS` keeps FFmpeg's default threading.
+  Log: `[content] stream_fps repeat_frames game_fps~ avg_frame_kb`.
+- **Known open issue:** H.264 on the d3d11va path can show a magnified picture. The cause is unknown; the
+  bridge was verified offline with no mismatches. Zoom and geometry log lines were added to help.
+
+### 1.2 Frame pacer (`gui/src/framepacer.cpp`, `gui/include/framepacer.h`), on by default
+- **API:** `FramePacer(Release, Discard, interval_us, grid_interval_us)`, `Push`, `SetFixedHoldUs`,
+  `TakeStats`, `Loop`.
+- **Behaviour.** Holds about one frame and releases on a 16667 us clock. The adaptive hold is the p95
+  minus the mean of the lateness, plus slack, clamped to 1.5..4 ms. Smooth 30->60 forces a hold of at
+  least 4 ms.
+- **Jitter grid.** `grid_interval_us = 1e6 / stream_fps` (33333 us at 30 fps). The release clock stays at
+  16667 us on purpose: a 33 ms clock added 2-8 ms in simulations of bursty network paths.
+- **Built in** `QmlBackend::createSession`; `chiaki_exp_reload()` is called just before.
+- **Logs:**
+  - `Frame pacing: jitter grid <N> us, clock 16667 us`. It is logged before the session log is
+    attached, so it only appears on stderr (`QT_FORCE_STDERR_LOGGING=1`).
+  - `[latency] ... pacer_hold_ms= pacer_target_ms= pacer_drops=`.
+- **Settings:** `settings/frame_pacing` (default true), `settings/pacer_hold_us` (default 0 = adaptive).
+  Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`.
+
+### 1.3 Render chain (`QmlMainWindow::render()`)
+
+| Preset (UI) | Luma scaler | Chroma | Deband | Antiring | Hooks | GPU cost (1080p -> 1440p, integrated GPU) |
+|---|---|---|---|---|---|---|
+| **Fast** | bilinear | bilinear | off | 0 | RCAS (slider) | lowest |
+| **Balanced** (default) | spline16 (`CHIAKI_EXP_UPSCALER` overrides) | CfL, or lanczos with `CHIAKI_EXP_CHROMA_LANCZOS=1` (disables CfL) | on (`balanced_deband`) | 0 | CfL, then RCAS | about 1.8 ms |
+| **Best** | lanczos | CfL | on | 0.5 | CfL, then RCAS | about 2.1 ms |
+| **Custom** | `Settings::GetPlaceboValues()` | | | | | |
+
+- **Scaler cache.** Balanced and Best read atomics filled by `refreshBalancedScalerCache()` on the GUI
+  thread (`balanced_upscaler_cfg`, `balanced_chroma_lanczos`, `balanced_deband`,
+  `balanced_sharpness_pct`). Slider changes are debounced by 250 ms.
+- **RCAS** (`gui/res/shaders/RCAS.glsl`, MIT, from AMD FSR 1): output hook with an edge gate (smoothstep
+  0.02..0.06 on the local luma range) and an overshoot clamp (`OVERSHOOT 0.05`, 4-neighbour range).
+  - The `SHARPNESS` define is replaced at load time: `Settings::UpscaleSharpnessToRcasDefine(pct)` =
+    `2 * (1 - pct / 100)`.
+  - Default `kUpscaleSharpnessDefault = 50` (SHARPNESS 1.0). 100 % is SHARPNESS 0.0 (strongest);
+    0 % loads no RCAS hook.
+  - Rebuild log: `[upscale] rcas hook rebuilt|FAILED sharpness= define= parse_us=`.
+- **CfL** (`gui/res/shaders/CfL.glsl`, MIT, based on Artoriuz's CfL_Prediction): a 2-pass CHROMA-stage
+  chroma-from-luma hook with `SHIFT_X -0.5` for left-sited chroma.
+  - Runs only when the preset is Balanced or Best, the picture mode is Normal, the chroma siting is left
+    or unspecified (checked on chroma planes only) and the upscale factor is above 1.01x.
+  - Load log: `[upscale] chroma-from-luma hook loaded|FAILED ...`.
+- **Deband:** libplacebo `pl_deband_default_params`; removes banding in dark gradients of 8-bit SDR
+  streams.
+- **SDR passthrough:** for SDR on an sRGB swapchain the target transfer is set to BT.1886 (identity).
+  Off by default; `CHIAKI_EXP_SDR_PASSTHROUGH=1` turns it on.
+- **Present throttle:** off while the frame pacer runs a session (every OS); `CHIAKI_EXP_THROTTLE=1` keeps it on.
+- `gui/res/shaders/FSR.glsl` and `FSRCNNX_*.glsl` come from upstream chiaki-ng; they are used only by the Custom preset, and `FSR.glsl` also as a
+fallback if the RCAS hook fails to load.
+
+### 1.4 Preset enum mapping
+`PlaceboPreset` (`gui/include/settings.h`) and `QmlMainWindow::VideoPreset`
+(`gui/include/qmlmainwindow.h`) share the same order; `QmlMainWindow::syncVideoPresetFromSettings()`
+copies one into the other.
+
+| Value | Enum | Stored `settings/placebo_preset` | UI name |
+|---|---|---|---|
+| 0 | Fast | `fast` | Fast |
+| 1 | Default | `default` | (legacy; shown as Balanced) |
+| 2 | HighQuality | `high_quality` | (legacy; shown as Best) |
+| 3 | HighQualitySpatial | `high_quality_spatial` | **Balanced** (default) |
+| 4 | HighQualityAdvancedSpatial | `high_quality_advanced_spatial` | **Best** |
+| 5 | Custom | `custom` | Custom |
+
+The renderer re-applies the preset after a profile switch or import.
+
+### 1.5 Picture modes (Ctrl+R)
+- `QmlMainWindow::setPictureMode(int)`; the F1 panel has the same control. The mode is not saved.
+- Cycle 0 -> 1 -> 2 -> 0: 0 = Normal (the chosen preset); 1 = No filter (spline16, no sharpening,
+  deband or hooks); 2 = Original 1:1 (centred at native size, bilinear fit if it does not fit).
+- Logs: `[display] picture mode N: <name>`, `[display] picture mode render: ...`.
+- Overlay text: `QmlMainWindow::renderChainLabel()`, shown in the F2 "Picture" row.
+- Other shortcuts: Ctrl+S stretch, Ctrl+Z zoom, Ctrl+M mute, Ctrl+O menu, F1 panel, F2 stats.
+
+### 1.6 Render log lines
+- `[render] active: preset= picture_mode= scaler= chroma= antiring= deband= sigmoid= hooks=`: one line
+  each time the active chain changes.
+- `[upscale] sharpness= rcas= scaler= chroma= deband= preset=`: once per stream start.
+- `[colour] stream tags: range= space= trc= primaries= chroma_loc= fmt= -> placebo ...`. The first line of
+  a session comes from a synthetic warm-up frame; the second shows the real stream.
+- `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
+  every 5 s.
+- `[pipeline]`: every 5 s from `gui/include/pipelinestats.h` (avg/p95/max per stage and `gpu_render`);
+  also feeds the F2 overlay.
+
+---
+
+## 2. Intel extras (Windows, in the code, off by default)
+- **`gui/src/intelvpp.cpp`:** Intel video super resolution and denoise through the D3D11 video
+  processor. Keys `settings/intel_vsr_mode` (0 = off), `intel_denoise`, `intel_sharpen`. The driver only
+  engages super resolution at about 1.45x scale or more, so it does nothing for 1080p -> 1440p.
+- **`gui/src/frameinterp.cpp`:** Smooth 30->60 (D3D11 compute block matching). Key
+  `settings/smooth_frames` (default false); forces d3d11va. It produced visible artefacts and is not
+  recommended.
+
+---
+
+## 3. Display
+- **Refresh match** (`gui/src/displayrefresh.cpp`, Windows; stubs elsewhere):
+  `DisplayRefreshMatcher::Apply(native_window, stream_fps)` / `Restore()`.
+  - Uses `ChangeDisplaySettingsEx` with `CDS_FULLSCREEN`, so Windows restores the rate even after a
+    crash.
+  - Picks the highest rate that is a multiple of the stream fps and not above the current rate (for
+    example 144 -> 120 Hz).
+  - Called from `QmlMainWindow::updateDisplayRefresh()`, also on `QWindow::screenChanged`.
+  - Off: `settings/match_refresh` (default true) or `CHIAKI_MATCH_REFRESH=0`. Log:
+    `[display] refresh match ...`. It fails with rc=-1 while Windows is locked (expected).
+- **Sleep block** (`gui/src/systemdinhibit.cpp`, Windows): holds
+  `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED|ES_DISPLAY_REQUIRED)` for the session.
+  A game controller does not reset the Windows idle timer. Logs:
+  `[power] sleep and display-off blocked while streaming` / `[power] sleep allowed again`.
+- **App background:** `gui/src/qml/ui/DitheredBackground.qml` with pre-dithered `bg_dither*.png` (a noise
+  overlay cannot dither an already-quantised 8-bit gradient).
+
+---
+
+## 4. Audio (`gui/src/streamsession.cpp`)
+- **Entry point:** `StreamSession::PushAudioFrame`.
+- **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` reverts
+  to a fixed queue of 2x `audio_buffer_size`): 10 ms device buffer; queue target = p95 arrival gap +
+  one frame, clamped to 20..80 ms.
+- **Gap-aware floor:** gaps of 25 ms or more in the last 45 s set
+  `audio_gap_floor_ms = min(45, 1.2 * peak - 10)`. Re-opening the audio device resets it.
+- **Safety margin:** +10 ms when the device starves (at most every 500 ms, up to 40), then shrinks by
+  0.5 ms per second (minimum 5).
+- **Backlog trim:** drops one 10 ms frame at a time, preferring quiet frames.
+- **Catch-up:** plays 1-2 % faster; pauses for 10 s after an underrun and for 30 s after a gap of
+  40 ms or more.
+- **Log every 5 s:** `[audio] frames= frame_ms= queued_ms avg/min/max arrival_gap_ms p50/p95/max starved=
+  cleared= trimmed= caught_up_ms= safety_ms= device_buffer_ms= queue_target_ms= gap_floor_ms=`.
+- **Haptics:** `[haptics]` log. `settings/haptic_gate` (default 3000, `CHIAKI_EXP_HAPTIC_GATE`) and
+  `settings/rumble_events` (default true, `CHIAKI_EXP_RUMBLE_EVENTS`).
+
+---
+
+## 5. Input
+- **`gui/src/controllermanager.cpp`:** precise 2 ms poll timer (upstream 4 ms). Log every 5 s:
+  `[input] poll_interval_ms p50 p95 max polls controller_events event_age_max_ms`.
+- **Touchpad:** `settings/touchpad_clicks_only` (default true): only physical clicks reach the console.
+  Log: `[input] DualSense touchpad: clicks only`.
+- **Bluetooth haptics** (`gui/src/dualsensebthaptics.cpp`): HID report 0x32 at 3 kHz through SDL_hid.
+  Keys `settings/bt_haptics` (true) and `bt_haptics_gain` (1.0, range 0.1-4.0); overrides
+  `CHIAKI_EXP_BT_HAPTICS` and `CHIAKI_EXP_BT_HAPTICS_GAIN`. Log `[bt-haptics]`. The report layout follows
+  SAxense (protocol reference only, see `THIRD-PARTY.md`).
+- **Keyboard and mouse** (`gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`).
+  Log `[kbm]`.
+  - `settings/keyboard_enabled` defaults to false; the one-time flag `settings/kbm_off_default_migrated`
+    turned it off for existing installs.
+  - Bindings are stored as `key:<scancode>` or `qtkey:<n>`, plus mouse and wheel inputs, each with hold,
+    toggle or turbo mode. Presets: gaming (default), classic, menu, custom. A vehicle layer is toggled
+    with Caps Lock.
+  - Mouse aim uses Raw Input on Windows (full stick at 2400 counts/s, 4 ms tick). Elsewhere it warps the
+    cursor, which Wayland compositors do not allow.
+  - Other keys: `kbm_bindings`, `kbm_preset`, `kbm_vehicle_*`, `kbm_walk_scale`, `mouse_aim`,
+    `mouse_sensitivity`, `mouse_boost`, `mouse_smoothing`, `mouse_y_ratio`, `mouse_invert_y`,
+    `mouse_curve`, `mouse_anti_deadzone`, `mouse_auto_capture`.
+- **`lib/src/feedback.c`:** gyro and accelerometer values are clamped before the uint16 cast (fixes sign
+  flips on fast movements).
+
+---
+
+## 6. Network library (`lib/`)
+- **FEC-aware reorder queue** (`lib/src/takionvideoqueue.c`), default:
+  - API: `chiaki_takion_video_queue_init/fini/flush/push/next_timeout_ms`.
+  - Rule A (`dispatch_ahead`): packets of the gap's own frame are released early.
+  - Rule B (`skip_rebuildable_frame`): when FEC can already rebuild a frame, its missing packets are
+    skipped once the next frame is complete and 2 ms have passed.
+  - Removes a stall of roughly one frame per isolated lost packet in simulation.
+  - Mode chosen in `lib/src/takion.c`. `CHIAKI_EXP_REORDER_LEGACY=1` restores the old in-order queue with
+    a 16 ms hold. Logs: `[reorder] video reorder mode: ...`, then periodic
+    `[reorder] early_releases held_ms_saved timeouts rebuildable_skips dropped`.
+  - Side effects: "attempting FEC" lines can appear without real loss, and reordering more than 2 ms late
+    counts as loss.
+  - Tests: `test/takionvideoqueue.c`, suite `/chiaki/takion_video_queue` in `chiaki-unit`.
+  - Not yet verified under real packet loss.
+- **`lib/src/frameprocessor.c`:** units that arrive after an FEC rebuild are only counted; missing-unit
+  warnings are merged into one line per frame. `lib/src/videoreceiver.c` (`send_corrupt_once`)
+  deduplicates CORRUPTFRAME ranges.
+- **Congestion wrap fix** (`lib/src/packetstats.c`): `seq_diff = (ChiakiSeqNum16)(seq_max - seq_min)`,
+  plus a guard in `congestioncontrol.c`; `push_seq` now runs under the mutex. The old code reported very
+  high loss to the console on every 16-bit audio sequence wrap (about every 10 minutes). Inherited from
+  upstream.
+- **`lib/src/congestioncontrol.c`:** report interval from `CHIAKI_EXP_CC_MS`; adds
+  `chiaki_congestion_control_get_totals()` (received and lost totals) for the adaptive bitrate. Log
+  `[netquality] congestion report interval`.
+- **`lib/src/videoreceiver.c`:** `[netframe]`; `[qp]` slice QP and frame type via `lib/src/qpdiag.c`;
+  `[netquality] stream SPS: ...` (codec profile and level); `[esdump]` with `CHIAKI_EXP_DUMP_ES=1`
+  (writes `remoteplay_dump/stream-<ts>.hevc|.h264` in the temp directory).
+- **`lib/src/takion.c`:** socket receive buffer `TAKION_SOCKET_RCVBUF` = 4 MB (upstream used `a_rwnd`,
+  about 100 KB).
+- **`lib/src/streamconnection.c`:** calls `chiaki_exp_reload()` and logs the active switches as
+  `[netquality] experiment NAME=VALUE`; aggregates connection-quality samples into
+  `[netquality] ps_target_kbps= received_mbps= ... rtt= loss=` (note: `ps_target_kbps` is in bit/s).
+- **`lib/src/ctrl.c`:** logs the RP-Server-Type bytes at verbose level.
+- **`lib/src/takion.c`:** SO_RCVBUF is best effort (4 MB, halved on failure); logs
+  `[netquality] socket rcvbuf requested=N effective=M`.
+- **PSN connect** (ported from other forks):
+  - `lib/src/session.c`: over PSN, waits for the control Login success instead of a 10 s Session-ID
+    timeout.
+  - `lib/src/remote/holepunch.c`: asynchronous UPnP (`upnp_wait_discovery` /
+    `chiaki_holepunch_upnp_finish`); `state_cond` uses broadcast. It `#define`s `CURLSSLOPT_SCHANNEL_AIA`
+    if the curl headers lack it.
+- **`gui/src/main.cpp` (Windows):** `timeBeginPeriod(1)`, EcoQoS power throttling off, above-normal
+  process priority; Takion and feedback threads HIGHEST, send, congestion, crypt and ctrl threads
+  ABOVE_NORMAL. `quick_sem_value` is no longer reset on swapchain resize (`qmlmainwindow.cpp`).
+
+These library changes are also active in the Android and Switch front-ends, which were not tested.
+
+---
+
+## 7. Adaptive bitrate and Home/Away (`gui/src/adaptivebitrate.cpp`, `gui/src/qmlbackend.cpp`)
+- **Pure logic:** `AbrEvaluate`, `AbrIntervalPlausible` (rejects counter wrap), `AbrStoredRejectReason`,
+  `AbrConfirmsStored`, `AbrSelfTest`. Lowers the bitrate only on repeated loss that correlates with high
+  bitrate, and steps back up x1.3 after clean sessions.
+- **Settings keys:** `settings/auto_bitrate_local` (false), `settings/auto_bitrate_remote` (true),
+  `settings/abr_<local|remote>_*` (stored state), `settings/location_mode` (0 auto, 1 Home, 2 Away),
+  `settings/last_location`, `settings/stream_profile_{local,remote}_ps5` (`recommended` / `fps30` /
+  `stable`), `settings/bitrate_{local,remote}_ps5`, migration flag `settings/home_away_migrated`.
+- **Profile tables:** `gui/src/qml/ui/StreamProfiles.js` must stay in sync with `stream_profile_table` in
+  `settings.cpp`.
+  - recommended = 1080p60 HEVC, 120000 kbps, adaptive bitrate on for Away only.
+  - fps30 = 1080p30 HEVC, 120000 kbps, adaptive bitrate on for Away only.
+  - stable = 1080p60 HEVC, 30000 kbps, adaptive bitrate on for Home and Away.
+- **Session-start logs:** `[location] Home|Away (reason, mode N)` and
+  `Adaptive bitrate [Away]: cap X, stored Y -> requesting Z`.
+- **Settings group `experiment/`:** keys `min_bw`, `rtt`, `bw_loss`, `enc_profile`, `adaptive`, `cc_ms`,
+  `min_fps` are pushed with `chiaki_exp_set` in `QmlBackend::createSession`. Log:
+  `Stream experiment k = v`. There is no UI for them.
+
+---
+
+## 8. Experiment switches (`CHIAKI_EXP_*`)
+
+- **Code:** `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h`.
+- **Table:** 32 slots (cleared names keep their slot for the process lifetime); names and values are at most 31 characters. Each entry is `{name, value, from_file}`.
+- **`chiaki_exp_set(name, value)`:** used by the GUI; these entries survive a reload.
+- **`chiaki_exp_get(name)`:** looks in the table first, then falls back to `getenv(name)`, so every switch
+  can also be set as an environment variable.
+- **`chiaki_exp_reload()`** reads the file the GUI sets with `chiaki_exp_set_file()` at start
+  (`QStandardPaths::AppDataLocation` on Windows = `%APPDATA%\Chiaki\Chiaki\chiaki_exp.txt`,
+  `AppConfigLocation` elsewhere). Without a path: the Windows default above, no file elsewhere.
+  The table is guarded by a static lock; a value is only rewritten when it changed.
+  - Format: one `NAME=VALUE` per line. A line starting with `#` is skipped (no trailing comments); the
+    value ends at the first whitespace; the last line for a key wins.
+  - File entries override values set by the GUI. A key removed from the file disappears at the next
+    reload.
+  - Reloads happen at stream start (`streamconnection.c`, `streamsession.cpp`, `qmlbackend.cpp` before
+    the pacer is built).
+  - The QML side has its own cache: `QmlSettings::reloadExperimentOverrides()` runs at startup and when
+    Settings or the F1 panel opens; QML reads `Chiaki.settings.experimentOverride(key)` (file, then
+    environment).
+- **Effective values:** runtime code uses `Settings::GetEffective*()`; a non-empty switch beats the
+  stored setting. QML rows with `overrideKey:` show an "overridden by chiaki_exp.txt" state
+  (`gui/src/qml/ui/SettingRow.qml`, `gui/src/qml/stream/StreamPanel.qml`).
+- **Windows cmd note:** `echo X=0>>file` drops the `0` (cmd reads `0>>` as a handle redirect); write
+  `>>"file" echo X=0` instead.
+
+### 8.1 Full table
+
+| Switch | Effect | Default when unset | Where |
+|---|---|---|---|
+| `CHIAKI_EXP_MIN_BW` | LaunchSpec minBandwidth | library: 0 (as upstream); the GUI sets the requested bitrate for PS5 | `lib/src/launchspec.c`, `gui/src/qmlbackend.cpp` |
+| `CHIAKI_EXP_RTT` | LaunchSpec rtt | `launch_spec->rtt` | `launchspec.c` |
+| `CHIAKI_EXP_BW_LOSS` | LaunchSpec loss string | `"0.001000"` | `launchspec.c` |
+| `CHIAKI_EXP_MIN_FPS` | appSpecification minFps | 30 | `launchspec.c` |
+| `CHIAKI_EXP_MAX_FPS` | maxFps override | from the profile | `launchspec.c` |
+| `CHIAKI_EXP_ENC_PROFILE` | encoder profile string | `"hw4.1"` | `launchspec.c` |
+| `CHIAKI_EXP_ADAPTIVE` | adaptiveStreamMode | `"resize"` | `launchspec.c` |
+| `CHIAKI_EXP_WIDTH` / `_HEIGHT` | custom resolution request | from the profile; the console refused 2560x1440 in testing | `launchspec.c` |
+| `CHIAKI_EXP_RES_LIST` | `1440` or `2160`: offer a high resolution plus a 1080p fallback | off (experimental) | `launchspec.c` |
+| `CHIAKI_EXP_RES_LIST_SCORE2` | score of the 1080p fallback entry | 5 | `launchspec.c` |
+| `CHIAKI_EXP_CC_MS` | congestion report interval, 10..1000 ms | 200 | `lib/src/congestioncontrol.c` |
+| `CHIAKI_EXP_REORDER_LEGACY` | `1` = old in-order queue with a 16 ms hold | off | `lib/src/takion.c` |
+| `CHIAKI_EXP_DUMP_ES` | `1` = dump the elementary stream to the temp directory | off | `lib/src/videoreceiver.c` |
+| `CHIAKI_EXP_PACING` | frame pacer on (non-zero) or off | `settings/frame_pacing` = true | `Settings::GetEffectiveFramePacing` |
+| `CHIAKI_EXP_PACER_HOLD_US` | fixed jitter hold, 0..20000 us | `settings/pacer_hold_us` = 0 (adaptive) | `GetEffectivePacerHoldUs`, `framepacer.cpp` |
+| `CHIAKI_EXP_UPSCALER` | libplacebo filter name for Balanced | spline16 | `GetEffectiveBalancedUpscaler` |
+| `CHIAKI_EXP_CHROMA_LANCZOS` | `1` = lanczos chroma in Balanced; disables CfL | off | `GetEffectiveBalancedChromaLanczos` |
+| `CHIAKI_EXP_DEBAND` | `1` on, other values off | `settings/balanced_deband` = true | `GetEffectiveBalancedDeband` |
+| `CHIAKI_EXP_UPSCALE_SHARPNESS` | 0..100, in steps of 5 | `settings/upscale_sharpness` = 50 | `GetEffectiveUpscaleSharpness` |
+| `CHIAKI_EXP_SDR_PASSTHROUGH` | `1` = BT.1886 identity for SDR | off | `qmlmainwindow.cpp` |
+| `CHIAKI_EXP_THROTTLE` | `1` = keep the present throttle without a frame mixer | off | `qmlmainwindow.cpp` |
+| `CHIAKI_EXP_GPU_PASSES` | `1` = `[gpu_pass]` lines every 5 s | off | `qmlmainwindow.cpp` |
+| `CHIAKI_EXP_STATS_WIDGET` | `1` = old stats widget as a fallback | off | `gui/src/qml/StreamView.qml` |
+| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = fixed queue of 2x `audio_buffer_size` | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
+| `CHIAKI_EXP_BT_HAPTICS` | Bluetooth haptics on or off | `settings/bt_haptics` = true | `GetEffectiveBtHaptics` |
+| `CHIAKI_EXP_BT_HAPTICS_GAIN` | 0.1..4.0 | `settings/bt_haptics_gain` = 1.0 | `GetEffectiveBtHapticsGain` |
+| `CHIAKI_EXP_HAPTIC_GATE` | 0..60000 | `settings/haptic_gate` = 3000 | `GetEffectiveHapticGate` |
+| `CHIAKI_EXP_RUMBLE_EVENTS` | rumble events on or off | `settings/rumble_events` = true | `GetEffectiveRumbleEvents` |
+
+### 8.2 Other switches
+- **Read through `chiaki_exp_get`** (file or environment):
+  - `CHIAKI_VK_DECODE` (0/1): overrides `vulkan_decode_mode`.
+  - `CHIAKI_VK_DECODE_H264=1`: lifts the H.264 guard (not recommended).
+  - `CHIAKI_D3D11_VK_BRIDGE=0`: turns the bridge off.
+  - `CHIAKI_SETTINGS_SELFTEST=1`: see section 10.
+- **Environment only:**
+  - `CHIAKI_RCAS_SELFTEST`, `CHIAKI_ABR_SELFTEST=1`, `CHIAKI_MATCH_REFRESH=0`.
+  - `CHIAKI_VERBOSE_LOG_NOISE=1`, `CHIAKI_ENABLE_PENDING_OVERFLOW=0`, `CHIAKI_TEST_QUEUE_DEPTH`.
+  - `CHIAKI_FORCE_VULKAN_FALLBACK` and `CHIAKI_FORCE_VULKAN_FALLBACK_REASON`: set internally on relaunch.
+  - `CHIAKI_DEFAULT_THREADS`, `FRAMEINTERP_PROFILE`, `QT_FORCE_STDERR_LOGGING=1`.
+
+---
+
+## 9. Settings and QML UI
+- **Settings window:** `gui/src/qml/SettingsDialog.qml` is a shell with a sidebar and search
+  (`gui/src/qml/settings/SettingsSearchIndex.js`).
+- **Pages** (`gui/src/qml/settings/`): StreamPage (Home/Away profiles), PicturePage (Fast / Balanced /
+  Best / Custom, sharpness slider; advanced fold with deband, Intel VPP, Smooth, refresh matching,
+  vsync, HDR target, pacing), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (renderer,
+  decoder, Vulkan decode mode, bridge), ConsolesPage, AccountPage, AboutPage.
+- **Shared components** (`gui/src/qml/ui/`): Theme, SettingRow (`overrideKey`), SettingCard,
+  ExpertSection (extra settings are folded, not deleted; row ids stay stable), SegmentedControl,
+  ConnectOverlay, ConsoleCard, NotificationHost and others.
+- **In-stream** (`gui/src/qml/stream/`): `StreamPanel.qml` (F1: Stream / Picture / Sound / Controls /
+  Session, with a "More" fold), `StatsOverlay.qml` (F2: levels 0/1/2 with a "Picture" row), TopHoverBar,
+  StreamToast, Ps5TextInput, Sparkline.
+- **Live vs reconnect:** picture, audio and keyboard/mouse settings apply live. Codec, bitrate,
+  resolution and fps need "Reconnect to apply".
+- **Onboarding:** `OnboardingView.qml` and `AddConsoleWizard.qml` replace the deleted dialogs. PSN sign-in
+  is in `PSNTokenDialog.qml`.
+
+---
+
+## 10. Self-tests
+
+| How to run | What it does | Code |
+|---|---|---|
+| `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
+| `CHIAKI_RCAS_SELFTEST=1` | Parses the RCAS hook at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
+| `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
+| `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
+| Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
+
+Session logs are written as `chiaki_session_*.log` in the `log` folder of the app's data directory
+(`%APPDATA%\Chiaki\Chiaki\log` on Windows); only the last 6 are kept.
+
+---
+
+## 11. Log tags
+
+| Tag | Written by |
+|---|---|
+| `[render]` `[upscale]` `[gpu_pass]` `[display]` `[colour]` `[pace]` `[drop]` `[present]` | `gui/src/qmlmainwindow.cpp` |
+| `[latency]` | `qmlbackend.cpp`, `qmlmainwindow.cpp`, `intelvpp.cpp` |
+| `[decode]` `[zerocopy]` `[location]`, `Frame pacing: jitter grid`, `Adaptive bitrate [...]` | `gui/src/qmlbackend.cpp` |
+| `ABR selftest` | `gui/src/adaptivebitrate.cpp` |
+| `[audio]` `[haptics]` | `gui/src/streamsession.cpp` |
+| `[input]` | `controllermanager.cpp`, `streamsession.cpp`, `kbminput.cpp` |
+| `[kbm]` | `kbminput.cpp`, `streamsession.cpp` |
+| `[bt-haptics]` | `dualsensebthaptics.cpp`, `streamsession.cpp` |
+| `[power]` | `systemdinhibit.cpp` |
+| `[pipeline]` | `pipelinestats.h` |
+| `[netquality]` | `streamconnection.c`, `congestioncontrol.c`, `ctrl.c`, `videoreceiver.c` (SPS) |
+| `[netframe]` `[qp]` `[esdump]` | `lib/src/videoreceiver.c` |
+| `[reorder]` | `lib/src/takion.c`, `lib/src/takionvideoqueue.c` |
+| `[content]` | `lib/src/ffmpegdecoder.c` |
+| `Clamping reported packet loss: measured=100.0% reported_max=...` | `lib/src/congestioncontrol.c`, debug level; should no longer appear periodically after the wrap fix |
+
+---
+
+## 12. Building
+
+- Requirements: Qt >= 6.6, libplacebo >= 7.349, SDL2 >= 2.24 or sdl2-compat, FFmpeg. See the README and
+  upstream's `docs/diy/buildit.md`.
+- Windows (MSYS2 mingw64): `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`, then
+  `ninja -C build chiaki chiaki-unit`; output `build/gui/chiaki.exe`.
+- QML lint: `qmllint <file>` from `gui/src/qml` (warnings about unqualified access are expected).
+- CI: `.github/workflows/ci.yaml` builds Windows (MSYS2), macOS arm64 and Linux AppImage x64, runs
+  `chiaki-unit`, `qmllint` and a qrc consistency check.
+
+## 13. Design decisions
+
+Measured and rejected in this fork, so please discuss before re-proposing:
+- Neural or AI upscalers (several ms of added latency for a difference that was not visible in blind
+  tests), temporal upscaling and home-made frame generation, FSR 1 / FSRCNNX and the libplacebo
+  `high_quality` preset as the default chain.
+- Requesting resolutions above 1080p from the console (refused in testing).
+- Requesting bitrates above 120 Mbit/s (the console's real output is variable and far below the target).
