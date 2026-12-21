@@ -7,14 +7,13 @@
  * console speaks the wire format with its own small protobuf writer, so the
  * client's parsing is exercised as it is against a real console.
  *
- * POSIX only: the tests rely on a connected UDP socket reporting ICMP port
- * unreachable as ECONNREFUSED, which is what happens when a console closes
- * its Remote Play ports in the middle of a stream.
+ * The tests rely on a connected UDP socket reporting ICMP port unreachable,
+ * which is what happens when a console closes its Remote Play ports in the
+ * middle of a stream: recv() then fails with ECONNREFUSED on POSIX and with
+ * WSAECONNRESET on Windows.
  */
 
 #include <munit.h>
-
-#ifndef _WIN32
 
 #include <chiaki/session.h>
 #include <chiaki/streamconnection.h>
@@ -26,15 +25,20 @@
 #include <chiaki/random.h>
 #include <chiaki/audio.h>
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <ws2tcpip.h> // socklen_t
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 // Takion wire constants (lib/src/takion.c)
 #define T_PACKET_CONTROL 0
@@ -62,6 +66,34 @@
 #define RESEND_TRIES 25
 // TAKION_DATA_HOLE_TIMEOUT_MS in lib/src/takion.c
 #define DATA_HOLE_TIMEOUT_MS 2000
+
+/* ---------------------------------------------------------------------------
+ * Differences between Windows and POSIX
+ */
+
+static void sleep_ms(unsigned int ms)
+{
+#ifdef _WIN32
+	Sleep(ms);
+#else
+	usleep(ms * 1000);
+#endif
+}
+
+static bool wait_readable(chiaki_socket_t sock, int timeout_ms)
+{
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(sock, &fds);
+	struct timeval tv = { .tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000 };
+	return select((int)sock + 1, &fds, NULL, NULL, &tv) > 0; // Windows ignores the first argument
+}
+
+static void socket_send(chiaki_socket_t sock, const uint8_t *buf, size_t size)
+{
+	CHIAKI_SSIZET_TYPE r = send(sock, (const CHIAKI_SOCKET_BUF_TYPE)buf, (int)size, 0);
+	(void)r;
+}
 
 /* ---------------------------------------------------------------------------
  * Unaligned big-endian access
@@ -112,7 +144,7 @@ static void pb_bytes(PB *pb, uint32_t field, const void *data, size_t size)
 typedef struct
 {
 	atomic_uint send_raw_failed; // "Takion failed to send raw"
-	atomic_uint recv_failed;     // "Takion recv failed"
+	atomic_uint recv_failed;     // "Takion recv failed" or "Takion burst recv failed"
 	bool print;
 } LogStats;
 
@@ -121,7 +153,7 @@ static void log_cb(ChiakiLogLevel level, const char *msg, void *user)
 	LogStats *stats = user;
 	if(strstr(msg, "Takion failed to send raw"))
 		atomic_fetch_add(&stats->send_raw_failed, 1);
-	if(strstr(msg, "Takion recv failed"))
+	if(strstr(msg, "Takion recv failed") || strstr(msg, "Takion burst recv failed"))
 		atomic_fetch_add(&stats->recv_failed, 1);
 	if(stats->print)
 		fprintf(stderr, "[client %c] %s\n", chiaki_log_level_char(level), msg);
@@ -154,7 +186,7 @@ typedef struct
 
 	ChiakiThread thread;
 	atomic_bool stop;
-	atomic_bool vanish;          // close the socket: the client then gets ECONNREFUSED
+	atomic_bool vanish;          // close the socket: the client's next recv then fails
 	atomic_bool send_disconnect; // send a DISCONNECT message once
 	atomic_bool ready;           // handshake done and STREAMINFO (or BANG) sent
 	atomic_uint data_received;
@@ -195,8 +227,7 @@ static void console_send(Console *c, uint8_t *buf, size_t size, uint32_t key_pos
 {
 	if(c->gkcrypt_local)
 		munit_assert_int(chiaki_takion_packet_mac(c->gkcrypt_local, buf, size, key_pos, NULL, NULL), ==, CHIAKI_ERR_SUCCESS);
-	ssize_t r = send(c->sock, buf, size, 0);
-	(void)r;
+	socket_send(c->sock, buf, size);
 }
 
 static uint32_t console_next_key_pos(Console *c, size_t size)
@@ -250,8 +281,7 @@ static void console_resend_data(Console *c)
 {
 	if(!c->last_data_size)
 		return;
-	ssize_t r = send(c->sock, c->last_data, c->last_data_size, 0);
-	(void)r;
+	socket_send(c->sock, c->last_data, c->last_data_size);
 	c->last_data_sent_ms = chiaki_time_now_monotonic_ms();
 	c->last_data_tries++;
 }
@@ -345,10 +375,9 @@ static void console_send_disconnect(Console *c)
 /** Receives one packet. Returns its CONTROL chunk type, or -1 for none or another packet type. */
 static int console_recv(Console *c, uint8_t *buf, size_t *size, int timeout_ms)
 {
-	struct pollfd pfd = { .fd = c->sock, .events = POLLIN };
-	if(poll(&pfd, 1, timeout_ms) <= 0)
+	if(!wait_readable(c->sock, timeout_ms))
 		return -1;
-	ssize_t r = recv(c->sock, buf, *size, 0);
+	CHIAKI_SSIZET_TYPE r = recv(c->sock, (CHIAKI_SOCKET_BUF_TYPE)buf, (int)*size, 0);
 	if(r < 1 + T_HEADER_SIZE || buf[0] != T_PACKET_CONTROL)
 		return -1;
 	*size = (size_t)r;
@@ -387,8 +416,8 @@ static void *console_thread_func(void *user)
 
 	if(c->stage == CONSOLE_STAGE_REFUSE)
 	{
-		close(c->sock);
-		c->sock = -1;
+		CHIAKI_SOCKET_CLOSE(c->sock);
+		c->sock = CHIAKI_INVALID_SOCKET;
 		return NULL;
 	}
 
@@ -431,8 +460,8 @@ static void *console_thread_func(void *user)
 		{
 			// The console closes its Remote Play port: from now on the kernel
 			// answers the client's packets with ICMP port unreachable.
-			close(c->sock);
-			c->sock = -1;
+			CHIAKI_SOCKET_CLOSE(c->sock);
+			c->sock = CHIAKI_INVALID_SOCKET;
 			return NULL;
 		}
 		if(atomic_exchange(&c->send_disconnect, false))
@@ -441,8 +470,7 @@ static void *console_thread_func(void *user)
 			console_send_heartbeat(c);
 		if(atomic_exchange(&c->release_held, false) && c->held_data_size)
 		{
-			ssize_t r = send(c->sock, c->held_data, c->held_data_size, 0);
-			(void)r;
+			socket_send(c->sock, c->held_data, c->held_data_size);
 			c->held_data_size = 0;
 			atomic_store(&c->pause_resend, false);
 		}
@@ -513,7 +541,7 @@ typedef struct
 static chiaki_socket_t udp_loopback_socket(struct sockaddr_in *addr)
 {
 	chiaki_socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	munit_assert_int(sock, >=, 0);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(sock));
 	memset(addr, 0, sizeof(*addr));
 	addr->sin_family = AF_INET;
 	addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -617,8 +645,8 @@ static void fixture_tear_down(void *data)
 	chiaki_thread_join(&client->thread, NULL);
 	atomic_store(&console->stop, true);
 	chiaki_thread_join(&console->thread, NULL);
-	if(console->sock >= 0)
-		close(console->sock);
+	if(!CHIAKI_SOCKET_IS_INVALID(console->sock))
+		CHIAKI_SOCKET_CLOSE(console->sock);
 	chiaki_gkcrypt_free(console->gkcrypt_local);
 	chiaki_ecdh_fini(&console->ecdh);
 	chiaki_ecdh_fini(&client->session.ecdh);
@@ -669,7 +697,7 @@ static MunitResult test_remote_disconnect(const MunitParameter params[], void *d
 /**
  * A console that disappears while streaming (its Remote Play ports close, or
  * the NAT mapping is gone and the router rejects) ends Takion's receive
- * thread with ECONNREFUSED. The stream connection must end too, instead of
+ * thread with a receive error. The stream connection must end too, instead of
  * sending heartbeats on a closed socket forever.
  */
 static MunitResult test_console_vanishes_while_streaming(const MunitParameter params[], void *data)
@@ -699,7 +727,7 @@ static MunitResult test_console_vanishes_before_streaminfo(const MunitParameter 
 	Fixture *f = data;
 	uint64_t deadline = chiaki_time_now_monotonic_ms() + CONNECT_TIMEOUT_MS;
 	while(!atomic_load(&f->console.ready) && chiaki_time_now_monotonic_ms() < deadline)
-		usleep(10 * 1000);
+		sleep_ms(10);
 	munit_assert_true(atomic_load(&f->console.ready));
 	uint64_t vanished_ms = chiaki_time_now_monotonic_ms();
 	atomic_store(&f->console.vanish, true);
@@ -717,7 +745,7 @@ static void wait_console_acked(Console *c, unsigned int acks_before)
 {
 	uint64_t deadline = chiaki_time_now_monotonic_ms() + 1000;
 	while(atomic_load(&c->acks_received) <= acks_before && chiaki_time_now_monotonic_ms() < deadline)
-		usleep(10 * 1000);
+		sleep_ms(10);
 	munit_assert_uint(atomic_load(&c->acks_received), >, acks_before);
 }
 
@@ -778,7 +806,7 @@ static MunitResult test_late_data_delivered(const MunitParameter params[], void 
 	atomic_store(&f->console.send_disconnect, true);
 	atomic_store(&f->console.send_heartbeat, true);
 
-	usleep((DATA_HOLE_TIMEOUT_MS + 500) * 1000);
+	sleep_ms(DATA_HOLE_TIMEOUT_MS + 500);
 	munit_assert_false(atomic_load(&f->console.hold_next_data));
 	uint64_t start_ms = chiaki_time_now_monotonic_ms();
 	atomic_store(&f->console.release_held, true);
@@ -837,5 +865,3 @@ MunitTest tests_stream_connection[] = {
 	{ "/duplicate_data_acked", test_duplicate_data_acked, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
-
-#endif
