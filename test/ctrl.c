@@ -122,6 +122,38 @@ static MunitResult test_message_too_long_rudp(const MunitParameter params[], voi
 	return MUNIT_OK;
 }
 
+// The size of a message comes from the network. Near 2^32 it must not wrap around in the size checks.
+static MunitResult test_received_message_sizes(const MunitParameter params[], void *data)
+{
+	(void)params;
+	CtrlFixture *f = data;
+	ChiakiCtrl *ctrl = &f->session.ctrl;
+	static const struct { uint32_t payload_size; bool fits; } cases[] = {
+		{ 504, true }, { 505, false }, { 0x7fffffff, false }, { 0xfffffff7, false }, { 0xfffffff8, false }, { 0xffffffff, false }
+	};
+	for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+	{
+		memset(ctrl->recv_buf, 0, sizeof(ctrl->recv_buf));
+		*(chiaki_unaligned_uint32_t *)ctrl->recv_buf = htonl(cases[i].payload_size);
+		ctrl->recv_buf[4] = 0x77; // a type the app doesn't know
+		ctrl->recv_buf[5] = 0x77;
+		ctrl->recv_buf_size = 8;
+		munit_assert_int(ctrl_handle_recv_buf(ctrl), ==, cases[i].fits);
+		munit_assert_size(ctrl->recv_buf_size, ==, 8); // nothing handled yet
+	}
+
+	// A complete message is taken out, the start of the next one stays
+	memset(ctrl->recv_buf, 0, sizeof(ctrl->recv_buf));
+	ctrl->recv_buf[3] = 4;
+	ctrl->recv_buf[4] = ctrl->recv_buf[5] = 0x77;
+	ctrl->recv_buf[12] = 0xab;
+	ctrl->recv_buf_size = 13;
+	munit_assert_true(ctrl_handle_recv_buf(ctrl));
+	munit_assert_size(ctrl->recv_buf_size, ==, 1);
+	munit_assert_uint8(ctrl->recv_buf[0], ==, 0xab);
+	return MUNIT_OK;
+}
+
 /** Delivers a control message from the console, encrypted as it arrives. */
 static void receive_message(CtrlFixture *f, uint16_t type, const void *payload, size_t payload_size)
 {
@@ -180,7 +212,57 @@ static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+typedef struct
+{
+	int count;
+	char text[32]; // of the last event, "" if it had none
+} KeyboardEvents;
+
+static void keyboard_event_cb(ChiakiEvent *event, void *user)
+{
+	KeyboardEvents *events = user;
+	events->count++;
+	snprintf(events->text, sizeof(events->text), "%s", event->keyboard.text_str ? event->keyboard.text_str : "");
+}
+
+// The length of the text comes from the console. A longer one than the message holds must not be read.
+static MunitResult test_keyboard_text_length(const MunitParameter params[], void *data)
+{
+	(void)params;
+	CtrlFixture *f = data;
+	KeyboardEvents events = { 0 };
+	chiaki_session_set_event_cb(&f->session, keyboard_event_cb, &events);
+
+	static const struct { uint32_t length; const char *text; } cases[] = { // of 4 bytes of text
+		{ 4, "abcd" }, { 0, "" }, { 5, NULL }, { 0x10000000, NULL }, { 0xffffffff, NULL }
+	};
+	for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+	{
+		uint8_t change[sizeof(CtrlKeyboardTextResponseMessage) + 4] = { 0 };
+		((CtrlKeyboardTextResponseMessage *)change)->text_length1 = htonl(cases[i].length);
+		memcpy(change + sizeof(CtrlKeyboardTextResponseMessage), "abcd", 4);
+		uint8_t open[sizeof(CtrlKeyboardOpenMessage) + 4] = { 0 };
+		((CtrlKeyboardOpenMessage *)open)->text_length = htonl(cases[i].length);
+		memcpy(open + sizeof(CtrlKeyboardOpenMessage), "abcd", 4);
+
+		events.count = 0;
+		receive_message(f, CTRL_MESSAGE_TYPE_KEYBOARD_TEXT_CHANGE_RES, change, sizeof(change));
+		munit_assert_int(events.count, ==, cases[i].text ? 1 : 0);
+		if(cases[i].text)
+			munit_assert_string_equal(events.text, cases[i].text);
+
+		events.count = 0;
+		receive_message(f, CTRL_MESSAGE_TYPE_KEYBOARD_OPEN, open, sizeof(open));
+		munit_assert_int(events.count, ==, cases[i].text ? 1 : 0);
+		if(cases[i].text)
+			munit_assert_string_equal(events.text, cases[i].text);
+	}
+	return MUNIT_OK;
+}
+
 MunitTest tests_ctrl[] = {
+	{ "/received_message_sizes", test_received_message_sizes, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/keyboard_text_length", test_keyboard_text_length, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/log_has_no_secrets", test_log_has_no_secrets, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/message_sizes_rudp", test_message_sizes_rudp, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/message_too_long_rudp", test_message_too_long_rudp, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },

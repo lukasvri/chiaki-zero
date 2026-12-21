@@ -179,7 +179,57 @@ static MunitResult test_skey_size(const MunitParameter params[], void *user)
 	return MUNIT_OK;
 }
 
+// Only the answers to a message come without a connection request. An offer without one says nothing to connect to.
+static MunitResult test_offer_without_request(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	Session *session = chiaki_holepunch_session_init("test", get_test_log());
+	munit_assert_not_null(session);
+	session->state |= SESSION_STATE_CUSTOMDATA1_RECEIVED;
+	json_object *message = json_tokener_parse("{\"body\":{\"data\":{\"sessionMessage\":{}}}}");
+	munit_assert_int(json_pointer_set(&message, "/body/data/sessionMessage/payload", json_object_new_string(
+			"ver=1.0, type=text, body={\"action\":\"OFFER\",\"reqId\":1,\"error\":0,\"connRequest\":{}}")), ==, 0);
+	Notification *notif = newNotification(NOTIFICATION_TYPE_SESSION_MESSAGE_CREATED, message, NULL, 0);
+	munit_assert_not_null(notif);
+	enqueueNq(session->ws_notification_queue, notif);
+
+	munit_assert_int(chiaki_holepunch_session_punch_hole(session, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL), ==, CHIAKI_ERR_UNKNOWN);
+	munit_assert_false(session->state & SESSION_STATE_CTRL_OFFER_RECEIVED);
+	chiaki_holepunch_session_fini(session);
+	return MUNIT_OK;
+}
+
+// An address from outside that is longer than its place is cut off and still ends.
+static MunitResult test_long_candidate_address(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	char address[100];
+	memset(address, '1', sizeof(address));
+	address[sizeof(address) - 1] = '\0';
+	char json[1024];
+	snprintf(json, sizeof(json), "{\"action\":\"OFFER\",\"reqId\":1,\"error\":0,\"connRequest\":{\"sid\":1,\"peerSid\":2,"
+			"\"skey\":\"\",\"natType\":3,\"defaultRouteMacAddr\":\"\",\"localHashedId\":\"\",\"candidate\":[{\"type\":\"LOCAL\","
+			"\"addr\":\"%s\",\"mappedAddr\":\"%s\",\"port\":1,\"mappedPort\":2}]}}", address, address);
+	json_object *message = json_tokener_parse(json);
+	munit_assert_not_null(message);
+	SessionMessage *parsed = NULL;
+	dirty_stack();
+	munit_assert_int(session_message_parse(get_test_log(), message, &parsed), ==, CHIAKI_ERR_SUCCESS);
+	json_object_put(message);
+	const Candidate *candidate = &parsed->conn_request->candidates[0];
+	munit_assert_not_null(memchr(candidate->addr, '\0', sizeof(candidate->addr)));
+	munit_assert_not_null(memchr(candidate->addr_mapped, '\0', sizeof(candidate->addr_mapped)));
+	session_message_free(parsed);
+	return MUNIT_OK;
+}
+
 MunitTest tests_holepunch[] = {
+	{ "/offer_without_request", test_offer_without_request, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/long_candidate_address", test_long_candidate_address, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{
 		"/check_candidates_all_sends_fail",
 		test_check_candidates_all_sends_fail,
