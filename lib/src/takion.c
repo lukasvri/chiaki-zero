@@ -270,6 +270,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 	takion->key_pos_local = 0;
 	takion->gkcrypt_remote = NULL;
 	chiaki_key_state_init(&takion->key_state); // or a new connection counts on from the position of the last one
+	__atomic_store_n(&takion->packets_received, 0, __ATOMIC_RELAXED);
 	takion->cb = info->cb;
 	takion->cb_user = info->cb_user;
 	takion->a_rwnd = TAKION_A_RWND;
@@ -549,6 +550,11 @@ CHIAKI_EXPORT void chiaki_takion_close(ChiakiTakion *takion)
 	chiaki_mutex_fini(&takion->send_buffer_active_mutex);
 	chiaki_mutex_fini(&takion->seq_num_local_mutex);
 	chiaki_mutex_fini(&takion->gkcrypt_local_mutex);
+}
+
+CHIAKI_EXPORT uint32_t chiaki_takion_get_packets_received(ChiakiTakion *takion)
+{
+	return __atomic_load_n(&takion->packets_received, __ATOMIC_RELAXED);
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_crypt_advance_key_pos(ChiakiTakion *takion, size_t data_size, uint64_t *key_pos)
@@ -1381,6 +1387,7 @@ static void takion_handle_packet(ChiakiTakion *takion, uint8_t *buf, size_t buf_
 
 	if(takion_handle_packet_mac(takion, base_type, buf, buf_size) != CHIAKI_ERR_SUCCESS)
 		return;
+	__atomic_fetch_add(&takion->packets_received, 1, __ATOMIC_RELAXED);
 
 	switch(base_type)
 	{

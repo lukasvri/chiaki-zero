@@ -199,6 +199,7 @@ typedef struct
 	atomic_bool hold_next_data;  // the next DATA is delayed on the way: release_held sends it
 	atomic_bool release_held;    // send the delayed DATA now
 	atomic_bool pause_resend;    // resends are lost on the way (until release_held)
+	atomic_bool silent;          // nothing the console sends arrives, but its port stays open
 
 	// The delayed DATA (console thread only)
 	uint8_t held_data[1500];
@@ -227,7 +228,8 @@ static void console_send(Console *c, uint8_t *buf, size_t size, uint32_t key_pos
 {
 	if(c->gkcrypt_local)
 		munit_assert_int(chiaki_takion_packet_mac(c->gkcrypt_local, buf, size, key_pos, NULL, NULL), ==, CHIAKI_ERR_SUCCESS);
-	socket_send(c->sock, buf, size);
+	if(!atomic_load(&c->silent))
+		socket_send(c->sock, buf, size);
 }
 
 static uint32_t console_next_key_pos(Console *c, size_t size)
@@ -613,7 +615,8 @@ static void fixture_disconnect(Fixture *f)
 	chiaki_ecdh_fini(&client->session.ecdh);
 }
 
-static void *fixture_setup(ConsoleStage stage)
+/** @param lost_after_ms 0 for the default */
+static void *fixture_setup_lost_after(ConsoleStage stage, uint32_t lost_after_ms)
 {
 	Fixture *f = calloc(1, sizeof(Fixture));
 	munit_assert_not_null(f);
@@ -641,8 +644,16 @@ static void *fixture_setup(ConsoleStage stage)
 	client->session.mtu_out = 1454;
 	client->session.rtt_us = 1000;
 	client->session.dontfrag = false;
+	munit_assert_uint32(client->session.stream_connection.lost_after_ms, ==, 30000);
+	if(lost_after_ms)
+		client->session.stream_connection.lost_after_ms = lost_after_ms;
 	fixture_connect(f, stage);
 	return f;
+}
+
+static void *fixture_setup(ConsoleStage stage)
+{
+	return fixture_setup_lost_after(stage, 0);
 }
 
 static void *setup_streaming(const MunitParameter params[], void *user_data)
@@ -661,6 +672,18 @@ static void *setup_refuse(const MunitParameter params[], void *user_data)
 {
 	(void)params; (void)user_data;
 	return fixture_setup(CONSOLE_STAGE_REFUSE);
+}
+
+static void *setup_lost_after_2s(const MunitParameter params[], void *user_data)
+{
+	(void)params; (void)user_data;
+	return fixture_setup_lost_after(CONSOLE_STAGE_FULL, 2000);
+}
+
+static void *setup_lost_after_10s(const MunitParameter params[], void *user_data)
+{
+	(void)params; (void)user_data;
+	return fixture_setup_lost_after(CONSOLE_STAGE_FULL, 10000);
 }
 
 static void fixture_tear_down(void *data)
@@ -708,6 +731,7 @@ static MunitResult test_remote_disconnect(const MunitParameter params[], void *d
 	atomic_store(&f->console.send_disconnect, true);
 	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
 	munit_assert_int(f->client.result, ==, CHIAKI_ERR_DISCONNECTED);
+	munit_assert_false(f->client.session.stream_connection.lost);
 	munit_assert_string_equal(f->client.session.stream_connection.remote_disconnect_reason, "Server shutting down");
 	return MUNIT_OK;
 }
@@ -735,6 +759,62 @@ static MunitResult test_console_vanishes_while_streaming(const MunitParameter pa
 	munit_assert_true(ended);
 	munit_assert_int(f->client.result, !=, CHIAKI_ERR_SUCCESS);
 	munit_assert_int(f->client.result, !=, CHIAKI_ERR_CANCELED);
+	munit_assert_true(f->client.session.stream_connection.lost);
+	return MUNIT_OK;
+}
+
+/** A pulled cable or a lost Wi-Fi link: no goodbye and no refused packets, just silence. */
+static MunitResult test_console_goes_silent(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	uint64_t start_ms = chiaki_time_now_monotonic_ms(); // before the stream runs, however late this thread wakes up
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.silent, true);
+
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_logf(MUNIT_LOG_INFO, "ended after %llu ms", (unsigned long long)(f->client.done_ms - start_ms));
+	munit_assert_uint64(f->client.done_ms - start_ms, >=, 1900);
+	munit_assert_int(f->client.result, ==, CHIAKI_ERR_NETWORK);
+	munit_assert_true(f->client.session.stream_connection.lost);
+	return MUNIT_OK;
+}
+
+/** No video and no sound, as little as a console can send: it still answers our heartbeats, so it is there. */
+static MunitResult test_console_only_acks(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	client_wait_connected(&f->client);
+	chiaki_mutex_lock(&f->client.mutex);
+	chiaki_cond_timedwait_pred(&f->client.cond, &f->client.mutex, 5000, pred_done, &f->client);
+	bool done = f->client.done;
+	chiaki_mutex_unlock(&f->client.mutex);
+	munit_assert_false(done);
+	munit_assert_uint32(chiaki_stream_connection_get_silence_ms(&f->client.session.stream_connection), <=, 1000);
+	return MUNIT_OK;
+}
+
+/** An outage shorter than the limit is reported while it lasts, and the stream goes on after it. */
+static MunitResult test_console_comes_back(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiStreamConnection *stream_connection = &f->client.session.stream_connection;
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.silent, true);
+	sleep_ms(3500);
+	uint32_t silence_ms = chiaki_stream_connection_get_silence_ms(stream_connection);
+	munit_assert_uint32(silence_ms, >=, 2000);
+	munit_assert_uint32(silence_ms, <=, 4000);
+
+	atomic_store(&f->console.silent, false);
+	sleep_ms(2500);
+	munit_assert_uint32(chiaki_stream_connection_get_silence_ms(stream_connection), <=, 1000);
+	atomic_store(&f->console.send_disconnect, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_assert_int(f->client.result, ==, CHIAKI_ERR_DISCONNECTED);
+	munit_assert_false(stream_connection->lost);
 	return MUNIT_OK;
 }
 
@@ -756,6 +836,7 @@ static MunitResult test_console_vanishes_before_streaminfo(const MunitParameter 
 	munit_assert_int(f->client.result, !=, CHIAKI_ERR_SUCCESS);
 	munit_assert_int(f->client.result, !=, CHIAKI_ERR_CANCELED);
 	munit_assert_uint64(f->client.done_ms - vanished_ms, <, 2000);
+	munit_assert_false(f->client.session.stream_connection.lost); // it never was a running stream
 	return MUNIT_OK;
 }
 
@@ -901,6 +982,9 @@ MunitTest tests_stream_connection[] = {
 	{ "/remote_disconnect", test_remote_disconnect, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_vanishes_while_streaming", test_console_vanishes_while_streaming, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_vanishes_before_streaminfo", test_console_vanishes_before_streaminfo, setup_until_bang, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/console_goes_silent", test_console_goes_silent, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/console_only_acks", test_console_only_acks, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/console_comes_back", test_console_comes_back, setup_lost_after_10s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_refuses_handshake", test_console_refuses_handshake, setup_refuse, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lost_data", test_lost_data, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lost_data_burst", test_lost_data_burst, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },

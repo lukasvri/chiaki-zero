@@ -131,6 +131,8 @@ static void fail_attempt(ChiakiSession *session)
 	session->stream_connection.remote_disconnected = true;
 	session->stream_connection.remote_disconnect_reason = strdup("old reason");
 	session->stream_connection.takion_disconnected = true;
+	session->stream_connection.lost = true;
+	session->stream_connection.silence_ms = 30000;
 	session->stream_connection.ecdh_secret = malloc(CHIAKI_ECDH_SECRET_SIZE);
 	uint8_t payload[4] = { 0 };
 	munit_assert_int(chiaki_ctrl_send_message(&session->ctrl, 0x1234, payload, sizeof(payload)), ==, CHIAKI_ERR_SUCCESS);
@@ -166,6 +168,8 @@ static MunitResult test_restart(const MunitParameter params[], void *data)
 	munit_assert_false(session->stream_connection.remote_disconnected);
 	munit_assert_null(session->stream_connection.remote_disconnect_reason);
 	munit_assert_false(session->stream_connection.takion_disconnected);
+	munit_assert_false(session->stream_connection.lost);
+	munit_assert_uint32(chiaki_stream_connection_get_silence_ms(&session->stream_connection), ==, 0);
 	munit_assert_null(session->stream_connection.ecdh_secret);
 	return MUNIT_OK;
 }
