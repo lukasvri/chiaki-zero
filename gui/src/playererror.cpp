@@ -14,7 +14,7 @@ static QString tr(const char *text)
 	return QCoreApplication::translate("PlayerError", text);
 }
 
-PlayerError PlayerErrorForQuit(ChiakiQuitReason reason, bool was_connected)
+PlayerError PlayerErrorForQuit(ChiakiQuitReason reason, bool was_connected, bool linking)
 {
 	const PlayerError lost = { tr("Connection lost"),
 		tr("The connection to the console was lost. Check the network or Wi-Fi, then connect again.") };
@@ -32,6 +32,9 @@ PlayerError PlayerErrorForQuit(ChiakiQuitReason reason, bool was_connected)
 		case CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH:
 			return { not_connected, tr("The console and this app do not understand each other. Update the console's system software and this app.") };
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
+			// Every session over PSN registers first, also with a console that has long been linked
+			if(!linking)
+				return { not_connected, tr("Connecting over PlayStation Network failed. Check the internet connection and try again.") };
 			return { not_connected, tr("Linking over PlayStation Network failed. Sign in again, or link with the 8-digit code.") };
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED:
 			return { tr("Remote Play ended"),
@@ -164,6 +167,13 @@ bool PlayerErrorSelfTest()
 	const PlayerError lost = PlayerErrorForQuit(CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN, true);
 	if(!lost.text.contains(QLatin1String("network")))
 		fail(QStringLiteral("lost connection"), lost);
+	const PlayerError psn = PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false);
+	if(psn.text.contains(QLatin1String("link"), Qt::CaseInsensitive) || psn.text.contains(QLatin1String("code"))
+		|| !psn.text.contains(QLatin1String("try again")))
+		fail(QStringLiteral("stream over PSN"), psn);
+	const PlayerError link = PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false, true);
+	if(!plain(link) || !link.text.contains(QLatin1String("8-digit code")))
+		fail(QStringLiteral("linking over PSN"), link);
 	// These two have a cause the player can act on
 	const PlayerError no_answer = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN, false);
 	for(auto reason : { CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE, CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH })
