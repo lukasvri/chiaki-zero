@@ -4510,8 +4510,11 @@ QVariantMap QmlBackend::caps() const
 
 QVariantMap QmlBackend::systemInfo()
 {
-    if (system_info.isEmpty())
-        refreshSystemInfo();
+    // Filled without emitting: a binding that reads this must not get a change signal mid-evaluation.
+    if (system_info.isEmpty()) {
+        const quint32 vk_vendor = window ? window->vulkanVendorId() : 0;
+        system_info = DetectSystemInfo(window, vk_vendor, vk_vendor ? window->vulkanDeviceName() : QString());
+    }
     return system_info;
 }
 

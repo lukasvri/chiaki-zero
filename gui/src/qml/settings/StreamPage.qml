@@ -47,8 +47,6 @@ SettingsPage {
     readonly property var profileAdvice: SystemAdvice.streamProfile(sys, loc)
     readonly property var pcPlan: SystemAdvice.plan(sys, {
         videoPreset: Chiaki.settings.videoPreset,
-        rendererBackend: Chiaki.settings.rendererBackend,
-        decoder: Chiaki.settings.decoder,
         d3d11VkBridge: Chiaki.caps.d3d11Bridge ? Chiaki.settings.d3d11VkBridge : undefined,
         vulkanDecodeMode: Chiaki.settings.intelGpu ? Chiaki.settings.vulkanDecodeMode : undefined,
         matchRefresh: Chiaki.caps.displayRefreshMatch ? Chiaki.settings.matchRefresh : undefined,
@@ -57,7 +55,6 @@ SettingsPage {
     })
     Component.onCompleted: Chiaki.refreshSystemInfo()
     function applyPcPlan() {
-        let restart = false;
         for (const c of page.pcPlan) {
             switch (c.key) {
             case "videoPreset":
@@ -66,8 +63,6 @@ SettingsPage {
                     : (c.value === 4 ? ChiakiWindow.VideoPreset.HighQualityAdvancedSpatial
                                      : ChiakiWindow.VideoPreset.HighQualitySpatial);
                 break;
-            case "rendererBackend": Chiaki.settings.rendererBackend = c.value; restart = true; break;
-            case "decoder": Chiaki.settings.decoder = c.value; break;
             case "d3d11VkBridge": Chiaki.settings.d3d11VkBridge = c.value; break;
             case "vulkanDecodeMode": Chiaki.settings.vulkanDecodeMode = c.value; break;
             case "matchRefresh": Chiaki.settings.matchRefresh = c.value; break;
@@ -75,8 +70,6 @@ SettingsPage {
             case "awayProfile": StreamProfiles.apply(Chiaki.settings, c.value, "away"); break;
             }
         }
-        if (restart && page.shell)
-            page.shell.confirmRestart(qsTr("The app switches to the Vulkan renderer after a restart."));
     }
     readonly property bool hasPs4Host: {
         const hosts = Chiaki.settings.registeredHosts;
@@ -301,9 +294,10 @@ SettingsPage {
             location: page.loc
             applies: "next"
             value: page.custom ? "custom" : page.profileBase
-            recommendedValue: page.profileAdvice.value
-            recommendedText: page.profileAdvice.text
-            recommendedReason: page.profileAdvice.reason
+            // No PC advice on "30 fps games": that profile is picked for a game, not for the PC.
+            recommendedValue: page.profileBase === "fps30" ? undefined : page.profileAdvice.value
+            recommendedText: page.profileBase === "fps30" ? "" : page.profileAdvice.text
+            recommendedReason: page.profileBase === "fps30" ? "" : page.profileAdvice.reason
             controlWidth: 480 * Theme.s
             ColumnLayout {
                 width: parent.width

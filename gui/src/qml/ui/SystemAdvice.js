@@ -82,7 +82,7 @@ function summary(sys) {
 // Settings > Picture > Upscaling (videoPreset: 0 Fast, 3 Balanced, 4 Best).
 function upscaling(sys) {
     var s = info(sys);
-    if (s.steamDeck)
+    if (s.steamDeck && !(s.displayHeight > 1080))
         return { value: 0, text: qsTranslate("SystemAdvice", "Fast"),
                  reason: qsTranslate("SystemAdvice", "Steam Deck: the screen is smaller than the 1080p stream, so Fast looks the same and saves battery.") };
     if (s.displayHeight >= 2160 && dedicatedGpu(s))
@@ -117,8 +117,8 @@ function bridge(sys) {
 }
 
 // Settings > Advanced > Vulkan video decoding (Intel) (vulkanDecodeMode: 0 Automatic, 1 Always, 2 Never).
-// Intel's Windows driver lost the GPU device on the first Vulkan-decoded frame on Lukas's laptop
-// (v2.1.1, 2026-12-21) although the 2026-12-04 fix had made it work elsewhere, so Never until that is solved.
+// Intel's Windows driver lost the GPU device on the first Vulkan-decoded frame on an Intel laptop
+// (v2.1.1 log, 2026-12-21) although the 2026-12-04 fix had made it work elsewhere, so Never until that is solved.
 function vulkanDecode(sys) {
     var s = info(sys);
     if (!isWindows(s) || s.gpuVendor !== "intel")
@@ -148,19 +148,25 @@ function matchRefresh(sys) {
     var s = info(sys);
     if (!isWindows(s))
         return null;
+    // Same rule as gui/src/displayrefresh.cpp for a 60 fps stream: keep a multiple of 60, else switch to
+    // the highest multiple of 60 that is not above the current rate.
     var hz = Math.round(s.displayHz || 0);
     var reason = "";
     if (hz > 0 && hz % 60 === 0)
         reason = qsTranslate("SystemAdvice", "%1 Hz already shows 30 and 60 fps evenly, so it rarely switches; leaving it on costs nothing.").arg(hz);
+    else if (hz >= 60)
+        reason = qsTranslate("SystemAdvice", "%1 Hz does not divide evenly by 60: while streaming the display switches to %2 Hz so every frame is shown equally long.")
+            .arg(hz).arg(Math.floor(hz / 60) * 60);
     else if (hz > 0)
-        reason = qsTranslate("SystemAdvice", "%1 Hz does not divide evenly by 60: switching to 120 Hz while streaming removes the judder.").arg(hz);
+        reason = qsTranslate("SystemAdvice", "%1 Hz is below 60, so there is no rate to switch to; it changes nothing here.").arg(hz);
     return { value: true, text: qsTranslate("SystemAdvice", "On"), reason: reason };
 }
 
 // What "Use recommended settings for this PC" changes, given the current values:
-//   current = { videoPreset, rendererBackend, decoder, d3d11VkBridge, vulkanDecodeMode, matchRefresh,
-//               homeProfile, awayProfile }   (a profile is "custom" when its values were changed;
-//               "fps30" is left alone because it is picked for a game, not for the PC)
+//   current = { videoPreset, d3d11VkBridge, vulkanDecodeMode, matchRefresh, homeProfile, awayProfile }
+// Left alone on purpose: the renderer (OpenGL may be the app's own fallback after a Vulkan crash, and
+// switching needs a restart), the decoder (a specific one is a deliberate choice), Custom and Best
+// upscaling, "30 fps games" (picked for a game) and customized profiles ("custom": hand-tuned values).
 // Returns [{ key, value, label }] for the settings that differ; the caller applies them.
 function plan(sys, current) {
     var out = [];
@@ -171,18 +177,14 @@ function plan(sys, current) {
         if (advice && c[key] !== undefined && c[key] !== advice.value)
             out.push({ key: key, value: advice.value, label: label + ": " + advice.text });
     }
-    if (c.videoPreset !== 5) // Custom renderer settings are hand-made: keep them
+    if (c.videoPreset !== 5 && c.videoPreset !== 4)
         add("videoPreset", upscaling(sys), qsTranslate("SystemAdvice", "Upscaling"));
-    add("rendererBackend", renderer(sys), qsTranslate("SystemAdvice", "Renderer"));
-    if (c.decoder !== undefined && c.decoder !== "auto")
-        out.push({ key: "decoder", value: "auto", label: qsTranslate("SystemAdvice", "Video decoder: Automatic") });
     add("d3d11VkBridge", bridge(sys), qsTranslate("SystemAdvice", "Direct3D 11 → Vulkan bridge"));
     add("vulkanDecodeMode", vulkanDecode(sys), qsTranslate("SystemAdvice", "Vulkan video decoding"));
     add("matchRefresh", matchRefresh(sys), qsTranslate("SystemAdvice", "Match display refresh rate"));
-    // "30 fps games" is chosen for a game, not for this PC: keep it.
-    if (c.homeProfile !== "fps30")
+    if (c.homeProfile !== "fps30" && c.homeProfile !== "custom")
         add("homeProfile", streamProfile(sys, "home"), qsTranslate("SystemAdvice", "Home profile"));
-    if (c.awayProfile !== "fps30")
+    if (c.awayProfile !== "fps30" && c.awayProfile !== "custom")
         add("awayProfile", streamProfile(sys, "away"), qsTranslate("SystemAdvice", "Away profile"));
     return out;
 }

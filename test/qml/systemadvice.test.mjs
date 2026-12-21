@@ -29,7 +29,7 @@ function test(name, fn) {
     catch (e) { failed++; console.log("FAIL " + name + "\n     " + e.message); }
 }
 
-// Lukas's laptop on 2026-12-21: Intel GPU, 2560x1440 at 120 Hz, Wi-Fi, Windows.
+// Intel laptop from the logs of 2026-12-21: 2560x1440 at 120 Hz, Wi-Fi, Windows.
 const laptop = { os: "windows", steamDeck: false, gpuVendor: "intel", gpuName: "Intel(R) Arc(TM) Graphics",
                  displayWidth: 2560, displayHeight: 1440, displayHz: 120, link: "wifi" };
 const desktop = { os: "windows", steamDeck: false, gpuVendor: "nvidia", gpuName: "NVIDIA GeForce RTX 4070",
@@ -52,6 +52,7 @@ test("Upscaling follows display and GPU", () => {
     assert.equal(A.upscaling(laptop).value, 3);   // Balanced for 1440p
     assert.equal(A.upscaling(desktop).value, 4);  // Best for 4K on a dedicated GPU
     assert.equal(A.upscaling(deck).value, 0);     // Fast on Steam Deck
+    assert.equal(A.upscaling({ ...deck, displayWidth: 3840, displayHeight: 2160 }).value, 4); // docked to a 4K TV
     assert.equal(A.upscaling({ ...laptop, displayWidth: 3840, displayHeight: 2160 }).value, 3); // 4K on Intel stays Balanced
     assert.match(A.upscaling(laptop).reason, /2560/);
 });
@@ -67,6 +68,12 @@ test("Match refresh: explains the display rate", () => {
     assert.equal(A.matchRefresh(laptop).value, true);
     assert.match(A.matchRefresh(laptop).reason, /120 Hz/);
     assert.match(A.matchRefresh(desktop).reason, /144 Hz/);
+    // Same rule as displayrefresh.cpp: highest multiple of 60 not above the current rate.
+    assert.match(A.matchRefresh(desktop).reason, /120 Hz/);
+    assert.match(A.matchRefresh({ ...laptop, displayHz: 75 }).reason, /60 Hz/);
+    assert.doesNotMatch(A.matchRefresh({ ...laptop, displayHz: 75 }).reason, /120/);
+    assert.match(A.matchRefresh({ ...laptop, displayHz: 100 }).reason, /60 Hz/);
+    assert.match(A.matchRefresh({ ...laptop, displayHz: 50 }).reason, /below 60/);
     assert.equal(A.matchRefresh(deck), null); // the switch exists on Windows only
 });
 
@@ -110,11 +117,18 @@ test("Plan keeps a deliberately chosen 30 fps profile", () => {
     assert.deepEqual(A.plan(laptop, current), []);
 });
 
-test("Plan replaces a customized profile and an OpenGL renderer", () => {
+test("Plan never switches the renderer, the decoder or hand-tuned profiles", () => {
+    // OpenGL may be the app's own fallback after a Vulkan crash; a chosen decoder and custom values are deliberate.
     const current = { videoPreset: 3, rendererBackend: 1, decoder: "d3d11va", d3d11VkBridge: false,
                       vulkanDecodeMode: 2, matchRefresh: false, homeProfile: "custom", awayProfile: "custom" };
     const keys = A.plan(laptop, current).map((c) => c.key).sort();
-    assert.deepEqual(keys, ["awayProfile", "d3d11VkBridge", "decoder", "homeProfile", "matchRefresh", "rendererBackend"]);
+    assert.deepEqual(keys, ["d3d11VkBridge", "matchRefresh"]);
+});
+
+test("Plan does not downgrade Best upscaling", () => {
+    const current = { videoPreset: 4, rendererBackend: 0, decoder: "auto", d3d11VkBridge: true,
+                      vulkanDecodeMode: 2, matchRefresh: true, homeProfile: "stable", awayProfile: "recommended" };
+    assert.deepEqual(A.plan(laptop, current), []);
 });
 
 test("Plan keeps hand-made Custom upscaling", () => {
