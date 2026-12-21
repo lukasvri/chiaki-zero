@@ -81,7 +81,7 @@ SettingsPage {
             rowId: "audioOutDevice"
             title: SettingText.title("outputDevice")
             help: SettingText.help("outputDevice")
-            applies: "next"
+            applies: "live"
             value: Chiaki.settings.audioOutDevice
             defaultValue: ""
             defaultText: qsTr("Automatic")

@@ -6,6 +6,7 @@ import QtQuick.Controls.Material
 import org.streetpea.chiaking
 
 import "ui"
+import "ui/Privacy.js" as Privacy
 import "controls" as C
 
 // "Sign in to PlayStation": one guided page.
@@ -504,9 +505,8 @@ DialogView {
                                     case "exchanging": return qsTr("Checking the sign-in…");
                                     case "fetchingAccount": return qsTr("Getting your account details…");
                                     case "done":
-                                        return Chiaki.psnOnlineId.length
-                                               ? qsTr("Signed in as %1").arg(dialog.streamer ? qsTr("(hidden)") : Chiaki.psnOnlineId)
-                                               : qsTr("Signed in");
+                                        const id = Privacy.onlineId(Chiaki.psnOnlineId, dialog.streamer);
+                                        return id.length ? qsTr("Signed in as %1").arg(id) : qsTr("Signed in");
                                     case "failed": return qsTr("Sign-in failed");
                                     default: return "";
                                     }

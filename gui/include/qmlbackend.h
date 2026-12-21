@@ -418,6 +418,7 @@ private:
     QList<DisplayServer> buildDisplayServers(QVariantList *entries) const;
     DisplayServer displayServerAt(int index) const;
     DisplayServer displayServerById(const QString &id) const;
+    QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
     void setupPsnTimers();

@@ -470,7 +470,8 @@ static bool session_check_state_pred_regist(void *user)
 	ChiakiSession *session = user;
 	return session->should_stop
 		|| session->ctrl_failed
-		|| session->psn_regist_succeeded;
+		|| session->psn_regist_succeeded
+		|| session->quit_reason == CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
 }
 
 #define ENABLE_SENKUSHA
@@ -522,9 +523,17 @@ static void *session_thread_func(void *arg)
 		info.target = session->connect_info.ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10;
 		chiaki_regist_start(&regist, session->log, &info, regist_cb, session);
 		chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, 10000, session_check_state_pred_regist, session);
+		// regist_cb, which this waits for, needs the lock when the time ran out or the session was stopped
+		chiaki_mutex_unlock(&session->state_mutex);
 		chiaki_regist_stop(&regist);
 		chiaki_regist_fini(&regist);
+		chiaki_mutex_lock(&session->state_mutex);
 		CHECK_STOP(quit);
+		if(!session->psn_regist_succeeded)
+		{
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
+		}
 	}
 	if(session->auto_regist)
 	{
@@ -1189,7 +1198,6 @@ static void regist_cb(ChiakiRegistEvent *event, void *user)
 			CHIAKI_LOGI(session->log, "PSN regist was canceled, exiting...");
 			chiaki_mutex_lock(&session->state_mutex);
 			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
-			session->should_stop = true;
 			chiaki_mutex_unlock(&session->state_mutex);
 			chiaki_cond_signal(&session->state_cond);
 			break;
@@ -1197,7 +1205,6 @@ static void regist_cb(ChiakiRegistEvent *event, void *user)
 			CHIAKI_LOGI(session->log, "PSN regist failed, exiting...");
 			chiaki_mutex_lock(&session->state_mutex);
 			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
-			session->should_stop = true;
 			chiaki_mutex_unlock(&session->state_mutex);
 			chiaki_cond_signal(&session->state_cond);
 		default:

@@ -34,6 +34,7 @@
 #include "exception.h"
 #include "sessionlog.h"
 #include "controllermanager.h"
+#include "deviceplan.h"
 #include "settings.h"
 #include "dualsensebthaptics.h"
 #include "kbminput.h"
@@ -65,7 +66,7 @@ class RawMouse;
 class ChiakiException: public Exception
 {
 	public:
-		explicit ChiakiException(const QString &msg) : Exception(msg) {};
+		explicit ChiakiException(const QString &msg, Kind kind = Kind::Other) : Exception(msg, kind) {};
 };
 
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
@@ -243,7 +244,10 @@ class StreamSession : public QObject
 		QList<double> packet_loss_history;
 		QAtomicInteger<quint64> decoder_flush_generation{0};
 		bool cant_display = false;
-		int haptics_handheld;
+		// Written by UpdateGamepads (GUI thread), read by PushHapticsFrame (network thread), which must not
+		// touch the controllers themselves
+		std::atomic<int> haptics_handheld;
+		std::atomic<bool> rumble_from_haptics_target{false}; // a controller here can rumble instead of playing haptics
 		float rumble_multiplier;
 		int ps5_rumble_intensity;
 		int ps5_trigger_intensity;
@@ -316,11 +320,20 @@ class StreamSession : public QObject
 		ChiakiPiDecoder *pi_decoder;
 #endif
 
-		QString audio_out_device_name;
+		QString audio_out_device_name; // the wanted one, empty for the system default
+		bool audio_out_on_fallback = false; // the wanted one was not there, the default is open
+		unsigned int audio_out_channels = 0; // from the audio header, 0 before the first one
+		QTimer *audio_out_reopen_timer = nullptr; // after the open device was removed
+		QTimer *audio_out_retry_timer = nullptr;  // after a device appeared
+		int audio_out_retry_attempt = 0;
 		QString audio_in_device_name;
 		SDL_AudioDeviceID audio_out;
-		// Set last by InitAudio (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
+		// Set last by OpenAudioOut (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
 		std::atomic<bool> audio_out_ready{false};
+		// Held by the GUI thread while it opens or closes audio_out and by PushAudioFrame while it uses it.
+		// PushAudioFrame only tries it, so the network thread never waits; the drain thread must not take it,
+		// because it is joined while the GUI thread holds it.
+		QMutex audio_out_mutex;
 		SDL_AudioDeviceID audio_in;
 		size_t audio_out_sample_size;
 		QMutex audio_out_ring_mutex;
@@ -392,13 +405,17 @@ class StreamSession : public QObject
 		QQueue<QByteArray> echo_to_cancel;
 #endif
 		SDL_AudioDeviceID haptics_output;
+		// Held while the GUI thread changes haptics_output and while PushHapticsFrame (network thread) uses it.
+		// The network thread only tries it. Opening and closing the device happen outside it.
+		QMutex haptics_output_mutex;
 		// A connected controller restarts the retries; older ones stop
 		quint64 haptics_retry_generation = 0;
 		size_t haptics_retry_attempt = 0;
 		SDL_AudioCVT haptics_cvt;
 		uint8_t *haptics_resampler_buf;
 		// DualSense over Bluetooth: haptics streamed in HID report 0x32 (dualsensebthaptics.h)
-		DualSenseBtHaptics *bt_haptics = nullptr;
+		// Created on the GUI thread, pushed to by the network thread, deleted after that has ended.
+		std::atomic<DualSenseBtHaptics *> bt_haptics{nullptr};
 		int bt_haptics_controller = -1;
 		std::atomic<float> bt_haptics_gain{1.0f};
 		bool bt_haptics_enabled = true;
@@ -440,6 +457,12 @@ class StreamSession : public QObject
 		void BuildAndSendState(bool from_dpad_timer);
 		void UpdateAudioStats();
 
+		// Opens the wanted output device, or the default if it is not there, and closes the one before.
+		// Changes nothing about the microphone.
+		void OpenAudioOut();
+		void WaitAudioOut();
+		void RetryAudioOut();
+		AudioOutState GetAudioOutState() const { return { audio_out_device_name, audio_out, audio_out_on_fallback }; }
 		void StartAudioOutDrainThread();
 		void StopAudioOutDrainThread();
 		void AudioOutDrainThreadMain();
@@ -504,6 +527,7 @@ class StreamSession : public QObject
 		bool GetMuted()	{ return muted; }
 		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
+		void SetAudioOutDevice(const QString &name);
 		bool GetCantDisplay()	{ return cant_display; }
 		ChiakiErrorCode ConnectPsnConnection(QString duid, bool ps5);
 		void CancelPsnConnection(bool stop_thread);

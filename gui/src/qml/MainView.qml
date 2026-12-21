@@ -6,6 +6,7 @@ import org.streetpea.chiaking
 
 import "ui"
 import "ui/StreamProfiles.js" as StreamProfiles
+import "ui/Privacy.js" as Privacy
 import "controls" as C
 
 // Home screen: header (app name + status, account, Add console, settings, quit), a compact row of
@@ -22,6 +23,7 @@ Pane {
     focusPolicy: Qt.NoFocus
 
     readonly property bool signedIn: Chiaki.psnSignedIn
+    readonly property string onlineId: Privacy.onlineId(Chiaki.psnOnlineId, Chiaki.settings.streamerMode)
     // product name from the build (CHIAKI_APP_DISPLAY_NAME via Chiaki.caps), never hard-coded
     readonly property string appName: Chiaki.caps.appName || Qt.application.displayName
     readonly property int readyCount: {
@@ -357,7 +359,7 @@ Pane {
                     text: {
                         const parts = [];
                         if (home.signedIn)
-                            parts.push(Chiaki.psnOnlineId ? qsTr("Signed in as %1").arg(Chiaki.psnOnlineId) : qsTr("Signed in to PlayStation"));
+                            parts.push(home.onlineId ? qsTr("Signed in as %1").arg(home.onlineId) : qsTr("Signed in to PlayStation"));
                         else
                             parts.push(qsTr("Not signed in"));
                         if (hostModel.count === 0)
@@ -376,7 +378,7 @@ Pane {
             id: accountButton
             kind: "secondary"
             icon.source: "qrc:/icons/account.svg"
-            text: home.signedIn ? (Chiaki.psnOnlineId || qsTr("Signed in")) : qsTr("Sign in")
+            text: home.signedIn ? (home.onlineId || qsTr("Signed in")) : qsTr("Sign in")
             Layout.maximumWidth: Math.round(260 * Theme.s)
             onClicked: root.showSettings("account")
             Keys.onLeftPressed: home.stepInRow(home.headerItems, accountButton, -1)

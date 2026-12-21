@@ -12,6 +12,8 @@
 #include "controllermanager.h"
 #include "psnaccountid.h"
 #include "psntoken.h"
+#include "playererror.h"
+#include "playertext.h"
 #include "systemdinhibit.h"
 #include "chiaki/remote/holepunch.h"
 #ifdef Q_OS_MACOS
@@ -373,6 +375,12 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
+    connect(settings_qml, &QmlSettings::audioOutDeviceChanged, this, [this]() {
+        if (session)
+            session->SetAudioOutDevice(this->settings->GetAudioOutDevice());
+    });
+    // Host names that are addresses follow streamer mode at once
+    connect(settings_qml, &QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged);
     connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
     // The render thread reads the Balanced scaler from a cache (C6); refresh it when these change live.
     connect(settings_qml, &QmlSettings::balancedUpscalerChanged, window, &QmlMainWindow::updatePlacebo);
@@ -1138,7 +1146,8 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
         if (entries) {
             QVariantMap m = entry_for(server);
             m["manual"] = true;
-            m["name"] = server.registered ? server.registered_host.GetServerNickname() : host.GetHost();
+            m["name"] = PlayerVisibleName(server.registered ? server.registered_host.GetServerNickname() : QString(),
+                                          host.GetHost(), settings->GetStreamerMode());
             m["address"] = host.GetHost();
             m["canWake"] = server.registered;
             m["canHide"] = false;
@@ -1564,12 +1573,13 @@ void QmlBackend::startSession(bool emit_session_changed)
             window->requestOverlayUpdate();
         }
         teardownSession();
-        const QString why = tr("Failed to start Stream Session: %1").arg(e.what());
+        qCWarning(chiakiGui).noquote() << "Failed to start Stream Session:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
         if (reconnecting_session)
             setReconnecting(false);
-        failConnect(why, true);
+        failConnect(why.text, true);
         emit sessionChanged(nullptr);
-        emit error(tr("Stream failed"), why);
+        emit error(why.title, why.text);
         return;
     }
     session_started = true;
@@ -2004,13 +2014,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     try {
         session = new StreamSession(session_info, this);
     } catch (const Exception &e) {
-        const QString why = tr("Failed to initialize Stream Session: %1").arg(e.what());
+        qCWarning(chiakiGui).noquote() << "Failed to initialize Stream Session:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
         if (reconnecting_session) {
-            reconnectFailed(why);
+            reconnectFailed(why.text);
         } else {
-            failConnect(why, true);
+            failConnect(why.text, true);
         }
-        emit error(tr("Stream failed"), why);
+        emit error(why.title, why.text);
         return;
     }
     // 2 ms precise controller poll and [input] statistics while the session exists (teardownSession undoes it).
@@ -2308,17 +2319,18 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             // reconnectSession(): this quit is ours, no error dialog
             qCInfo(chiakiGui) << "Session stopped for reconnect";
         } else if (chiaki_quit_reason_is_error(reason)) {
-            QString m = tr("%1 session has quit").arg(AppDisplayName()) + ":\n" + chiaki_quit_reason_string(reason);
-            if (!reason_str.isEmpty())
-                m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
-            emit sessionError(tr("Session has quit"), m);
-            QString plain = QString::fromUtf8(chiaki_quit_reason_string(reason));
-            if (!reason_str.isEmpty())
-                plain += QStringLiteral(" (%1)").arg(reason_str);
+            // The player gets plain text; the technical reason is only in the log
+            qCWarning(chiakiGui).noquote() << "Session quit:" << chiaki_quit_reason_string(reason)
+                                           << "reason from the console:" << (reason_str.isEmpty() ? QStringLiteral("none") : reason_str);
+            const PlayerError why = PlayerErrorForQuit(reason, !session->IsConnecting());
+            emit sessionError(why.title, why.text);
             if (reconnecting_session)
-                reconnectFailed(plain);
+                reconnectFailed(why.text);
             else
-                failConnect(plain, true);
+                failConnect(why.text, true);
+        } else if (auto_regist_pending) {
+            // Linking ended without a result. A player who cancels has cleared this already.
+            failConnect(PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false).text, true);
         } else if (!auto_regist_running && !reconnecting_session) {
             resetProgress();
         }
@@ -2540,7 +2552,7 @@ bool QmlBackend::wakeUpHostId(const QString &id)
         return false;
     }
     emit notice(QStringLiteral("info"), tr("Wake-up sent"),
-                tr("%1 is starting. This can take up to half a minute.").arg(nickname.isEmpty() ? server.GetHostAddr() : nickname), QString());
+                tr("%1 is starting. This can take up to half a minute.").arg(displayNameOf(server)), QString());
     return true;
 }
 
@@ -2669,29 +2681,6 @@ QVariantList QmlBackend::hiddenHosts() const
 
 // ---- Registration ---------------------------------------------------------------------------------------
 
-// Reason for a failed PIN registration, from the library's log lines (regist.c / session.c texts).
-static QString registReasonFromLog(const QString &msg)
-{
-    if (msg.contains(QLatin1String("probably invalid PIN")))
-        return QStringLiteral("wrongPin");
-    if (msg.contains(QLatin1String("Invalid PSN ID")))
-        return QStringLiteral("psnFailed");
-    if (msg.contains(QLatin1String("HTTP code 403")))
-        return QStringLiteral("wrongPin");
-    if (msg.contains(QLatin1String("refused the registration search"))
-        || msg.contains(QLatin1String("timed out waiting for search response")))
-        return QStringLiteral("notInLinkMode");
-    if (msg.contains(QLatin1String("failed to getaddrinfo"))
-        || msg.contains(QLatin1String("eventually failed to connect"))
-        || msg.contains(QLatin1String("tried all addresses"))
-        || msg.contains(QLatin1String("Regist connect failed"))
-        || msg.contains(QLatin1String("failed to send search")))
-        return QStringLiteral("unreachable");
-    if (msg.contains(QLatin1String("Remote is already in use")) || msg.contains(QLatin1String("RP-Version mismatch")))
-        return QStringLiteral("other");
-    return QString();
-}
-
 bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback)
 {
     ChiakiRegistInfo info = {};
@@ -2741,10 +2730,7 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
         if (cb.isCallable())
             cb.call({line, true, false});
         emit registrationLog(line);
-        const QString reason = registReasonFromLog(msg);
-        // The application reason line (wrong PIN, PSN id) is more specific than the HTTP code line before it.
-        if (!reason.isEmpty() && (regist_reason.isEmpty() || reason == QLatin1String("wrongPin") || reason == QLatin1String("psnFailed")))
-            regist_reason = reason;
+        regist_reason = RegistReasonFromLog(regist_reason, msg);
         if (level == CHIAKI_LOG_ERROR)
             regist_message = msg;
     });
@@ -2764,11 +2750,18 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
             message = tr("The console did not answer. Keep Settings → System → Remote Play → Link Device open on the console while linking.");
         else if (reason == QLatin1String("unreachable"))
             message = regist_broadcast ? tr("No console answered on the local network.")
-                                       : tr("Could not reach the console at %1.").arg(regist_address);
+                    : settings->GetStreamerMode() ? tr("Could not reach the console.")
+                                                  : tr("Could not reach the console at %1.").arg(regist_address);
         else if (reason == QLatin1String("psnFailed"))
             message = tr("The console rejected the PlayStation account. Sign in to PlayStation Network again and retry.");
+        else if (reason == QLatin1String("inUse"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE, false).text;
+        else if (reason == QLatin1String("crashed"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, false).text;
+        else if (reason == QLatin1String("versionMismatch"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH, false).text;
         else
-            message = regist_message.isEmpty() ? tr("Linking failed.") : tr("Linking failed: %1").arg(regist_message);
+            message = tr("Linking failed. Keep the Link Device screen open on the console, then try again with the code it shows.");
         if (reason == QLatin1String("other"))
             qCWarning(chiakiGui) << "Registration failed for an unclassified reason, last error:" << regist_message;
         finishRegistration(false, reason, message, QString());
@@ -2902,7 +2895,7 @@ void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_i
     }
     // D5: the address decides where the console is saved (LAN console: no manual entry), not a stale dialog state.
     regist_dialog_server = {};
-    QString name = address;
+    QString name;
     for (const auto &host : discovery_manager.GetHosts()) {
         if (host.host_addr == address) {
             name = host.host_name;
@@ -2910,7 +2903,8 @@ void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_i
         }
     }
     current_host_id.clear();
-    current_host_name = info.broadcast ? tr("PlayStation console") : name;
+    current_host_name = info.broadcast ? tr("PlayStation console")
+                                       : PlayerVisibleName(name, address, settings->GetStreamerMode());
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
     setProgress(QStringLiteral("registering"), {{"playAfter", playAfter}, {"attempt", 1}, {"maxAttempts", 1}});
     qCInfo(chiakiGui) << "Linking" << (info.broadcast ? QStringLiteral("(broadcast)") : address) << "target" << static_cast<int>(regist_target);
@@ -2947,8 +2941,7 @@ void QmlBackend::autoRegister()
                                      : (server.psn_only ? server.psn_host.GetTarget() : CHIAKI_TARGET_PS5_1);
     current_host_id = server.id;
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
-    current_host_name = server.discovered ? server.discovery_host.host_name
-                      : (server.psn_only ? server.psn_host.GetName() : server.GetHostAddr());
+    current_host_name = displayNameOf(server);
     last_connect_id = QStringLiteral("link:") + server.duid;
     auto_regist_pending = true;
     setProgress(QStringLiteral("registering"), {{"playAfter", auto_regist_play_after}, {"attempt", 1}, {"maxAttempts", 1}});
@@ -3126,16 +3119,14 @@ void QmlBackend::connectToHostId(const QString &id)
     connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
 }
 
-static QString displayNameOf(const QmlBackend *, const QString &discovered_name, const QString &registered_name,
-                             const QString &psn_name, const QString &address)
+QString QmlBackend::displayNameOf(const DisplayServer &server) const
 {
-    if (!discovered_name.isEmpty())
-        return discovered_name;
-    if (!registered_name.isEmpty())
-        return registered_name;
-    if (!psn_name.isEmpty())
-        return psn_name;
-    return address;
+    QString name = server.discovered ? server.discovery_host.host_name : QString();
+    if (name.isEmpty() && server.registered)
+        name = server.registered_host.GetServerNickname();
+    if (name.isEmpty() && server.psn_only)
+        name = server.psn_host.GetName();
+    return PlayerVisibleName(name, server.GetHostAddr(), settings->GetStreamerMode());
 }
 
 void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
@@ -3154,9 +3145,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
     last_connect_id = server.id;
     current_host_id = server.id;
     current_host_ps5 = server.IsPS5();
-    current_host_name = displayNameOf(this, server.discovered ? server.discovery_host.host_name : QString(),
-                                      server.registered ? server.registered_host.GetServerNickname() : QString(),
-                                      server.psn_only ? server.psn_host.GetName() : QString(), server.GetHostAddr());
+    current_host_name = displayNameOf(server);
     qCInfo(chiakiGui).noquote() << "Connect to" << current_host_name << "(" + server.id + ")"
                                 << (server.psn_only ? "via PSN" : server.GetHostAddr());
     if (server.registered && !server.psn_only && !server.discovered && server.GetHostAddr().isEmpty()) {
@@ -3493,7 +3482,9 @@ bool QmlBackend::sendWakeup(const QString &host, const QByteArray &regist_key, b
         discovery_manager.SendWakeup(host, regist_key, ps5);
         return true;
     } catch (const Exception &e) {
-        emit error(tr("Wakeup failed"), tr("Failed to send Wakeup packet:\n%1").arg(e.what()));
+        qCWarning(chiakiGui) << "Failed to send Wakeup packet:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
+        emit error(why.title, why.text);
         return false;
     }
 }
@@ -5069,7 +5060,7 @@ void QmlBackend::snapshotSessionStartSettings()
         const QByteArray codec_name = QByteArray("codec") + where + "PS5";
         m[QString::fromLatin1(codec_name)] = settings_qml->property(codec_name.constData());
     }
-    for (const char *name : {"audioOutDevice", "audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
+    for (const char *name : {"audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
                              "intelSharpen", "smoothFrames", "framePacing", "pacerHoldUs", "videoPreset",
                              "vulkanDecodeMode", "d3d11VkBridge", "autoBitrateLocal", "autoBitrateRemote",
                              "iDROnFECFailureEnabled", "packetLossReportedMax", "btHaptics", "ps5KeyboardTyping",
@@ -5091,7 +5082,7 @@ void QmlBackend::setLastVideoPipeline(const QString &text)
 bool QmlBackend::isLiveSetting(const QString &name) const
 {
     static const QSet<QString> live = {
-        QStringLiteral("audioVolume"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
+        QStringLiteral("audioVolume"), QStringLiteral("audioOutDevice"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
         QStringLiteral("vSync"), QStringLiteral("balancedUpscaler"), QStringLiteral("balancedChromaLanczos"),
         QStringLiteral("balancedDeband"), QStringLiteral("upscaleSharpness"),
         QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"), QStringLiteral("showStreamStats"),
@@ -5104,7 +5095,7 @@ bool QmlBackend::isLiveSetting(const QString &name) const
     for (const char *prefix : {"placebo", "kbm", "mouse", "streamMenu"})
         if (name.startsWith(QLatin1String(prefix)))
             return true;
-    // Intel VPP, Smooth frames, pacing, audio, resolution / fps / bitrate / codec, decoder: next session (A4)
+    // Intel VPP, Smooth frames, pacing, other audio, resolution / fps / bitrate / codec, decoder: next session (A4)
     return false;
 }
 

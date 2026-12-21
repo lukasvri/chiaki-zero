@@ -82,7 +82,6 @@ FocusScope {
             add("btHaptics", qsTr("Bluetooth haptics"));
         add("ps5KeyboardTyping", qsTr("PS5 text typing"));
         add("startMicUnmuted", qsTr("mic at start"));
-        add("audioOutDevice", qsTr("audio device"));
         add("audioLowLatency", qsTr("low-latency audio"));
         if (!Chiaki.settings.audioLowLatency)
             add("audioBufferSize", qsTr("audio buffer"));
@@ -1398,9 +1397,7 @@ FocusScope {
 
                         PanelRow {
                             title: SettingText.title("outputDevice")
-                            applies: "next"
                             wide: true
-                            pending: panel.isPending("audioOutDevice")
                             value: Chiaki.settings.audioOutDevice
                             defaultValue: ""
                             onResetRequested: Chiaki.settings.audioOutDevice = ""

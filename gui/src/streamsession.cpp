@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 #include <cstring>
 
@@ -53,6 +54,7 @@
 #define SESSION_RETRY_SECONDS 20
 #define SESSION_RETRY_DELAY_MS 3000
 #define HAPTIC_RUMBLE_MIN_STRENGTH 100
+#define BT_HAPTICS_START_DELAY_MS 1200
 
 #define MICROPHONE_SAMPLES 480
 #ifdef Q_OS_LINUX
@@ -542,7 +544,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	{
 		pi_decoder = CHIAKI_NEW(ChiakiPiDecoder);
 		if(chiaki_pi_decoder_init(pi_decoder, log.GetChiakiLog()) != CHIAKI_ERR_SUCCESS)
-			throw ChiakiException("Failed to initialize Raspberry Pi Decoder");
+			throw ChiakiException("Failed to initialize Raspberry Pi Decoder", Exception::Kind::Decoder);
 	}
 	else
 	{
@@ -560,7 +562,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		{
 			QString log = QString::fromUtf8(chiaki_log_sniffer_get_buffer(&sniffer));
 			chiaki_log_sniffer_fini(&sniffer);
-			throw ChiakiException("Failed to initialize FFMPEG Decoder:\n" + log);
+			throw ChiakiException("Failed to initialize FFMPEG Decoder:\n" + log, Exception::Kind::Decoder);
 		}
 		chiaki_log_sniffer_fini(&sniffer);
 		ffmpeg_decoder->log = GetChiakiLog();
@@ -632,11 +634,11 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	if(connect_info.duid.isEmpty())
 	{
 		if(connect_info.regist_key.size() != sizeof(chiaki_connect_info.regist_key))
-			throw ChiakiException("RegistKey invalid");
+			throw ChiakiException("RegistKey invalid", Exception::Kind::SavedLink);
 		memcpy(chiaki_connect_info.regist_key, connect_info.regist_key.constData(), sizeof(chiaki_connect_info.regist_key));
 
 		if(connect_info.morning.size() != sizeof(chiaki_connect_info.morning))
-			throw ChiakiException("Morning invalid");
+			throw ChiakiException("Morning invalid", Exception::Kind::SavedLink);
 		memcpy(chiaki_connect_info.morning, connect_info.morning.constData(), sizeof(chiaki_connect_info.morning));
 	}
 
@@ -679,17 +681,18 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	{
 		err = InitiatePsnConnection(connect_info.psn_token);
 		if (err != CHIAKI_ERR_SUCCESS)
-			throw ChiakiException("Psn Connection Failed " + QString::fromLocal8Bit(chiaki_error_string(err)));
+			throw ChiakiException("Psn Connection Failed " + QString::fromLocal8Bit(chiaki_error_string(err)), Exception::Kind::PsnConnection);
 		chiaki_connect_info.holepunch_session = holepunch_session;
         QByteArray psn_account_id = QByteArray::fromBase64(connect_info.psn_account_id.toUtf8());
         if (psn_account_id.size() != CHIAKI_PSN_ACCOUNT_ID_SIZE) {
-            throw ChiakiException((tr("Invalid Account-ID"), tr("The PSN Account-ID must be exactly %1 bytes encoded as base64.")).arg(CHIAKI_PSN_ACCOUNT_ID_SIZE));
+            throw ChiakiException(QStringLiteral("The PSN Account-ID must be exactly %1 bytes encoded as base64").arg(CHIAKI_PSN_ACCOUNT_ID_SIZE), Exception::Kind::PsnAccount);
         }
         memcpy(chiaki_connect_info.psn_account_id, psn_account_id.constData(), CHIAKI_PSN_ACCOUNT_ID_SIZE);
 	}
 	err = chiaki_session_init(&session, &chiaki_connect_info, GetChiakiLog());
 	if(err != CHIAKI_ERR_SUCCESS)
-		throw ChiakiException("Chiaki Session Init failed: " + QString::fromLocal8Bit(chiaki_error_string(err)));
+		throw ChiakiException("Chiaki Session Init failed: " + QString::fromLocal8Bit(chiaki_error_string(err)),
+			err == CHIAKI_ERR_PARSE_ADDR ? Exception::Kind::Address : Exception::Kind::Other);
 	ChiakiCtrlDisplaySink display_sink;
 	display_sink.user = this;
 	display_sink.cantdisplay_cb = CantDisplayCb;
@@ -728,9 +731,20 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 	chiaki_session_set_event_cb(&session, EventCb, this);
 
+	audio_out_reopen_timer = new QTimer(this);
+	audio_out_reopen_timer->setSingleShot(true);
+	connect(audio_out_reopen_timer, &QTimer::timeout, this, &StreamSession::OpenAudioOut);
+	audio_out_retry_timer = new QTimer(this);
+	audio_out_retry_timer->setSingleShot(true);
+	connect(audio_out_retry_timer, &QTimer::timeout, this, &StreamSession::RetryAudioOut);
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &StreamSession::UpdateGamepads);
 	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceAdded, this, [this](const QString &name) {
+		if(audio_out_channels && ReopenForAddedDevice(GetAudioOutState(), name))
+		{
+			audio_out_retry_attempt = 0;
+			WaitAudioOut();
+		}
 		// haptics_resampler_buf is only allocated when DualSense features are on
 		if(haptics_output > 0 || !haptics_resampler_buf || !name.contains(DUALSENSE_AUDIO_DEVICE_NEEDLE))
 			return;
@@ -744,6 +758,20 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 				return;
 			}
 		}
+	});
+	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceRemoved, this, [this](quint32 id) {
+		if(ReopenForRemovedDevice(GetAudioOutState(), id))
+		{
+			CHIAKI_LOGW(log.GetChiakiLog(), "The audio output device is gone, switching to the default");
+			// A Bluetooth headset sends several of these at once
+			audio_out_reopen_timer->start(200);
+		}
+		if(id != haptics_output)
+			return;
+		// With two wired pads it is not known which one the device belonged to, so look for the other's.
+		// The retries stop by themselves when no wired pad is left.
+		DisconnectHaptics();
+		WaitHaptics();
 	});
 	connect(this, &StreamSession::DualSenseIntensityChanged, ControllerManager::GetInstance(), &ControllerManager::SetDualSenseIntensity);
 	if(connect_info.buttons_by_pos)
@@ -910,9 +938,15 @@ StreamSession::~StreamSession()
 		raw_mouse->Detach();	// ClipCursor(nullptr), raw input off, window procedure restored
 #endif
 	mic_active.storeRelaxed(false);
-	StopAudioOutDrainThread();
-	if(audio_out)
-		SDL_CloseAudioDevice(audio_out);
+	{
+		// The audio receive thread runs until chiaki_session_join below
+		audio_out_ready.store(false);
+		QMutexLocker audio_out_locker(&audio_out_mutex);
+		StopAudioOutDrainThread();
+		if(audio_out)
+			SDL_CloseAudioDevice(audio_out);
+		audio_out = 0;
+	}
 	{
 		QMutexLocker locker(&audio_out_ring_mutex);
 		audio_out_ring_buf.clear();
@@ -928,8 +962,8 @@ StreamSession::~StreamSession()
 	StopSdeckHaptics();
 #endif
 	// Stop the sender now (it logs); it is deleted once the session threads that push into it are joined
-	if(bt_haptics)
-		bt_haptics->Stop();
+	if(auto bt = bt_haptics.load())
+		bt->Stop();
 
 	// Prepare log for shutdown BEFORE joining session threads
 	// This prevents crashes from log callbacks during shutdown
@@ -943,8 +977,7 @@ StreamSession::~StreamSession()
 		chiaki_session_join(&session);
 	}
 	chiaki_session_fini(&session);
-	delete bt_haptics;
-	bt_haptics = nullptr;
+	delete bt_haptics.exchange(nullptr);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
 #if CHIAKI_GUI_ENABLE_SPEEX
@@ -1438,6 +1471,7 @@ void StreamSession::HandleDpadTouchEvent(ChiakiControllerState *state, bool plac
 void StreamSession::UpdateGamepads()
 {
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	bool controller_left = false;
 	for(auto controller_id : controllers.keys())
 	{
 		auto controller = controllers[controller_id];
@@ -1445,18 +1479,27 @@ void StreamSession::UpdateGamepads()
 		{
 			CHIAKI_LOGI(log.GetChiakiLog(), "Controller %d disconnected", controller->GetDeviceID());
 			controllers.remove(controller_id);
-			if(controller_id == bt_haptics_controller)
-				StopBtHaptics();
-			if (controller->IsDualSense() || controller->IsDualSenseEdge())
-			{
-				DisconnectHaptics();
-			}
+			controller_left = true;
 			if (!controller->IsHandheld() && !controller->IsSteamVirtualUnmasked())
 			{
 				haptics_handheld++;
 			}
 			controller->Unref();
 		}
+	}
+	if(controller_left)
+	{
+		// A DualSense that stays keeps its haptics, or takes them over
+		std::vector<HapticsPad> pads;
+		for(auto controller : controllers)
+			pads.push_back({ controller->GetDeviceID(), controller->IsDualSense() || controller->IsDualSenseEdge(), controller->IsBluetoothDualSense() });
+		const HapticsPlan plan = PlanHaptics(pads, bt_haptics_controller);
+		if(plan.stop_bt)
+			StopBtHaptics();
+		if(!plan.keep_wired)
+			DisconnectHaptics();
+		if(plan.start_bt_id >= 0)
+			QTimer::singleShot(BT_HAPTICS_START_DELAY_MS, this, [this, controller_id = plan.start_bt_id] { StartBtHaptics(controller_id); });
 	}
 
 	const auto available_controllers = ControllerManager::GetInstance()->GetAvailableControllers();
@@ -1505,7 +1548,7 @@ void StreamSession::UpdateGamepads()
 				if(controller->IsBluetoothDualSense())
 				{
 					// Let SDL finish the Bluetooth enhanced-report handshake first
-					QTimer::singleShot(1200, this, [this, controller_id] { StartBtHaptics(controller_id); });
+					QTimer::singleShot(BT_HAPTICS_START_DELAY_MS, this, [this, controller_id] { StartBtHaptics(controller_id); });
 					continue;
 				}
 				if(this->haptics_output > 0)
@@ -1515,6 +1558,18 @@ void StreamSession::UpdateGamepads()
 			}
 		}
 	}
+	bool rumble_target = false;
+	for(auto controller : controllers)
+	{
+#if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
+		if(haptics_handheld < 1 && (controller->IsHandheld() || (sdeck && controller->IsSteamVirtualUnmasked())))
+#else
+		if(haptics_handheld < 1 && controller->IsHandheld())
+#endif
+			continue;
+		rumble_target = true;
+	}
+	rumble_from_haptics_target = rumble_target;
 	UpdateClickToCapture();
 	SendFeedbackState();
 #endif
@@ -1522,7 +1577,8 @@ void StreamSession::UpdateGamepads()
 
 void StreamSession::StartBtHaptics(int controller_id)
 {
-	if(bt_haptics && bt_haptics->IsRunning())
+	DualSenseBtHaptics *bt = bt_haptics.load();
+	if(bt && bt->IsRunning())
 		return;
 	auto controller = controllers.value(controller_id);
 	if(!controller || !controller->IsBluetoothDualSense())
@@ -1539,10 +1595,10 @@ void StreamSession::StartBtHaptics(int controller_id)
 		CHIAKI_LOGW(log.GetChiakiLog(), "[bt-haptics] the DualSense has no HID path, using rumble from haptics");
 		return;
 	}
-	if(!bt_haptics)
+	if(!bt)
 	{
 		ChiakiLog *clog = log.GetChiakiLog();
-		bt_haptics = new DualSenseBtHaptics([clog](int level, const std::string &msg) {
+		bt = new DualSenseBtHaptics([clog](int level, const std::string &msg) {
 			if(level >= 2)
 				CHIAKI_LOGE(clog, "%s", msg.c_str());
 			else if(level == 1)
@@ -1550,9 +1606,10 @@ void StreamSession::StartBtHaptics(int controller_id)
 			else
 				CHIAKI_LOGI(clog, "%s", msg.c_str());
 		});
+		bt_haptics = bt;
 	}
 	controller->SetDualSenseAudioHaptics(muted);
-	if(bt_haptics->Start(path.toStdString()))
+	if(bt->Start(path.toStdString()))
 	{
 		bt_haptics_controller = controller_id;
 		CHIAKI_LOGI(log.GetChiakiLog(), "[bt-haptics] controller %d, gain %.2f x intensity %.2f", controller_id, (double)bt_haptics_gain.load(), (double)haptic_override.load());
@@ -1561,8 +1618,8 @@ void StreamSession::StartBtHaptics(int controller_id)
 
 void StreamSession::StopBtHaptics()
 {
-	if(bt_haptics)
-		bt_haptics->Stop();
+	if(auto bt = bt_haptics.load())
+		bt->Stop();
 	bt_haptics_controller = -1;
 }
 
@@ -1682,11 +1739,70 @@ void StreamSession::BuildAndSendState(bool from_dpad_timer)
 
 void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
-	audio_out_ready.store(false);
-	StopAudioOutDrainThread();
+	{
+		audio_out_ready.store(false);
+		QMutexLocker locker(&audio_out_mutex);
+		audio_out_channels = channels;
+		audio_out_rate = rate;
+	}
+	// Only the first connection applies "mic on at start". A later audio header must keep what the player
+	// chose since: toggling again could open a microphone that was muted.
+	const bool first_connection = !allow_unmute;
 	allow_unmute = true;
-	if(start_mic_unmuted)
+	if(first_connection && start_mic_unmuted)
 		ToggleMute();
+	OpenAudioOut();
+}
+
+void StreamSession::SetAudioOutDevice(const QString &name)
+{
+	const bool reopen = ReopenForSetting(GetAudioOutState(), name);
+	audio_out_device_name = name;
+	if(reopen && audio_out_channels)
+		OpenAudioOut();
+}
+
+void StreamSession::WaitAudioOut()
+{
+	const int delay_ms = AudioOutRetryDelayMs(GetAudioOutState(), audio_out_retry_attempt++);
+	if(delay_ms >= 0)
+		audio_out_retry_timer->start(delay_ms);
+}
+
+void StreamSession::RetryAudioOut()
+{
+	if(audio_out && !audio_out_on_fallback)
+		return; // opened in the meantime
+	bool open = true;
+	if(audio_out)
+	{
+		// The default plays meanwhile. Try the wanted device beside it: closing the default for a device that
+		// does not open yet would make a gap each time.
+		SDL_AudioSpec spec = {0};
+		spec.freq = audio_out_rate;
+		spec.channels = audio_out_channels;
+		spec.format = AUDIO_S16SYS;
+		spec.samples = 1024;
+		const SDL_AudioDeviceID probe = SDL_OpenAudioDevice(qUtf8Printable(audio_out_device_name), false, &spec, nullptr, 0);
+		open = probe != 0;
+		if(probe)
+			SDL_CloseAudioDevice(probe);
+		else
+			CHIAKI_LOGW(log.GetChiakiLog(), "Audio Output Device '%s' is back but does not open yet: %s", qPrintable(audio_out_device_name), SDL_GetError());
+	}
+	if(open)
+		OpenAudioOut();
+	WaitAudioOut();
+}
+
+void StreamSession::OpenAudioOut()
+{
+	const unsigned int channels = audio_out_channels, rate = audio_out_rate;
+	audio_out_reopen_timer->stop();
+	audio_out_ready.store(false);
+	audio_out_on_fallback = false;
+	QMutexLocker audio_out_locker(&audio_out_mutex);
+	StopAudioOutDrainThread();
 	if(audio_out)
 	{
 		SDL_CloseAudioDevice(audio_out);
@@ -1703,7 +1819,6 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 
 	SDL_AudioSpec spec = {0};
 	spec.freq = rate;
-	audio_out_rate = rate;
 	spec.channels = channels;
 	spec.format = AUDIO_S16SYS;
 	audio_out_sample_size = sizeof(int16_t) * channels;
@@ -1735,6 +1850,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	}
 	else
 		spec.samples = audio_buffer_size / audio_out_sample_size;
+	audio_stat_last_push_us = 0; // the time this takes is not a network gap
 	audio_out_device_bytes = (size_t)spec.samples * audio_out_sample_size;
 	audio_out_target_bytes = (size_t)(audio_target_ms * rate / 1000.0) * audio_out_sample_size;
 
@@ -1745,7 +1861,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open Audio Output Device '%s': %s", qPrintable(audio_out_device_name), SDL_GetError());
 		if(audio_out_device_name.isEmpty())
 			return;
-		audio_out_device_name.clear();
+		audio_out_on_fallback = true;
 		audio_out = SDL_OpenAudioDevice(nullptr, false, &spec, &obtained, allowed_changes);
 		if(!audio_out)
 		{
@@ -1753,8 +1869,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 			return;
 		}
 	}
-	if(audio_out_device_name.isEmpty())
-		audio_out_device_name = "Auto";
+	const QString opened_name = audio_out_on_fallback || audio_out_device_name.isEmpty() ? QStringLiteral("Auto") : audio_out_device_name;
 	if(allowed_changes & SDL_AUDIO_ALLOW_SAMPLES_CHANGE)
 	{
 		if(obtained.samples)
@@ -1765,7 +1880,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	if(obtained.format != spec.format || obtained.channels != spec.channels || obtained.freq != spec.freq)
 		CHIAKI_LOGW(log.GetChiakiLog(),
 			"Audio output '%s' opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
-			qPrintable(audio_out_device_name), obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
+			qPrintable(opened_name), obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
 
 	{
 		QMutexLocker locker(&audio_out_ring_mutex);
@@ -1781,7 +1896,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	audio_out_ready.store(true);
 
 	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u (%s)",
-				qPrintable(audio_out_device_name), obtained.channels, obtained.freq, obtained.size,
+				qPrintable(opened_name), obtained.channels, obtained.freq, obtained.size,
 				audio_lowlat ? "low latency: 10 ms device buffer, adaptive queue" : "fixed queue");
 }
 
@@ -2144,11 +2259,13 @@ void StreamSession::InitHaptics()
 void StreamSession::DisconnectHaptics()
 {
 	haptics_retry_generation++;
-	if (this->haptics_output > 0)
+	SDL_AudioDeviceID device;
 	{
-		SDL_CloseAudioDevice(haptics_output);
-		this->haptics_output = 0;
+		QMutexLocker locker(&haptics_output_mutex);
+		device = std::exchange(haptics_output, 0);
 	}
+	if(device > 0)
+		SDL_CloseAudioDevice(device);
 }
 
 void StreamSession::ConnectRumbleHaptics()
@@ -2253,13 +2370,17 @@ void StreamSession::ConnectHaptics()
 		{
 			continue;
 		}
-		haptics_output = SDL_OpenAudioDevice(device_name, 0, &want, &have, 0);
-		if (haptics_output == 0)
+		const SDL_AudioDeviceID device = SDL_OpenAudioDevice(device_name, 0, &want, &have, 0);
+		if (device == 0)
 		{
 			CHIAKI_LOGE(log.GetChiakiLog(), "Could not open SDL Audio Device %s for haptics output: %s", device_name, SDL_GetError());
 			continue;
 		}
-		SDL_PauseAudioDevice(haptics_output, 0);
+		SDL_PauseAudioDevice(device, 0);
+		{
+			QMutexLocker locker(&haptics_output_mutex);
+			haptics_output = device;
+		}
 		CHIAKI_LOGI(log.GetChiakiLog(), "Haptics Audio Device '%s' opened with %d channels @ %d Hz, buffer size %u (driver=%s)", device_name, have.channels, have.freq, have.size, SDL_GetCurrentAudioDriver());
 		QMetaObject::invokeMethod(this, [this]() {
 			const uint8_t clear_effect[10] = { 0 };
@@ -2327,7 +2448,8 @@ void StreamSession::StopSdeckHaptics()
 
 void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
-	if(!audio_out_ready.load())
+	std::unique_lock<QMutex> audio_out_lock(audio_out_mutex, std::try_to_lock);
+	if(!audio_out_lock.owns_lock() || !audio_out_ready.load())
 		return;
 	if(!audio_volume)
 	{
@@ -2873,7 +2995,8 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		return;
 	}
 #endif
-	if(bt_haptics && bt_haptics->IsRunning())
+	DualSenseBtHaptics *bt = bt_haptics.load();
+	if(bt && bt->IsRunning())
 	{
 		if(ps5_rumble_intensity < 0)
 			return;
@@ -2886,13 +3009,16 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 			});
 		}
 		stat_haptic_pkts++;
-		if(bt_haptics->Push(reinterpret_cast<const int16_t *>(buf), buf_size / (2 * sizeof(int16_t)), bt_haptics_gain.load(std::memory_order_relaxed) * haptic_override))
+		if(bt->Push(reinterpret_cast<const int16_t *>(buf), buf_size / (2 * sizeof(int16_t)), bt_haptics_gain.load(std::memory_order_relaxed) * haptic_override))
 		{
 			stat_haptic_passed++;
 			bt_haptics_last_signal_ms = static_cast<qint64>(chiaki_time_now_monotonic_ms());
 		}
 		return;
 	}
+	std::unique_lock<QMutex> haptics_output_lock(haptics_output_mutex, std::try_to_lock);
+	if(!haptics_output_lock.owns_lock())
+		return; // the device is being changed: drop these 10 ms
 	if((rumble_haptics_intensity != RumbleHapticsIntensity::Off) && haptics_output == 0)
 	{
 		int16_t amplitudel = 0, amplituder = 0;
@@ -2966,18 +3092,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		left = ((left > 0 && left < (1 << 9)) ? (1 << 9) : left);
 		right = ((right > 0 && right < (1 << 9)) ? (1 << 9) : right);
 		uint16_t strength = (left > right) ? left : right;
-		bool send_rumble_haptics = false;
-		for(auto controller : controllers)
-		{
-#if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
-			if(haptics_handheld < 1 && (controller->IsHandheld() || (sdeck && controller->IsSteamVirtualUnmasked())))
-#else
-			if(haptics_handheld < 1 && controller->IsHandheld())
-#endif
-				continue;
-			send_rumble_haptics = true;
-		}
-		if(send_rumble_haptics)
+		if(rumble_from_haptics_target)
 			emit RumbleHapticPushed(strength);
 		return;
 	}
@@ -3123,7 +3238,8 @@ void StreamSession::Event(ChiakiEvent *event)
 					if(haptics_handheld < 1 && controller->IsHandheld())
 #endif
 						continue;
-					if(bt_haptics && bt_haptics->IsRunning() && controller == controllers.value(bt_haptics_controller))
+					DualSenseBtHaptics *bt = bt_haptics.load();
+					if(bt && bt->IsRunning() && controller == controllers.value(bt_haptics_controller))
 					{
 						// While the waveform plays the actuators belong to it: a rumble report would
 						// switch them out of audio mode. Without haptics (PS4 games) rumble is used and

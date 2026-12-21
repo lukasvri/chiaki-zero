@@ -18,11 +18,12 @@ On other systems the upstream code path is used unless stated otherwise.
 | Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
 | Intel extras (off by default) | `gui/src/intelvpp.cpp`, `gui/src/frameinterp.cpp` and headers | - |
 | Bitrate / Home-Away | `gui/src/adaptivebitrate.cpp`, `gui/src/qml/ui/StreamProfiles.js` | `gui/src/settings.cpp` |
-| Audio | - | `gui/src/streamsession.cpp` (`PushAudioFrame`) |
+| Audio | `gui/src/deviceplan.cpp` | `gui/src/streamsession.cpp` (`PushAudioFrame`, `OpenAudioOut`) |
 | Input | `gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`, `gui/src/dualsensebthaptics.cpp` | `gui/src/controllermanager.cpp`, `lib/src/feedback.c` |
 | Network library | `lib/src/takionvideoqueue.c`, `lib/include/chiaki/takionvideoqueue.h`, `lib/src/qpdiag.c/.h`, `test/takionvideoqueue.c` | `lib/src/takion.c`, `lib/src/packetstats.c`, `lib/src/congestioncontrol.c`, `lib/src/videoreceiver.c`, `lib/src/frameprocessor.c`, `lib/src/session.c`, `lib/src/remote/holepunch.c`, `lib/src/ctrl.c`, `lib/src/launchspec.c` |
 | Experiments | - | `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h` (`chiaki_exp_*`) |
 | UI | `gui/src/qml/settings/*`, `gui/src/qml/stream/*`, `gui/src/qml/ui/*`, `OnboardingView.qml`, `AddConsoleWizard.qml`, `StreamOverlayHost.qml`, icons in `gui/res/` | `SettingsDialog.qml`, `StreamView.qml`, `Main.qml`. Deleted: `ManualHostDialog.qml`, `PSNLoginDialog.qml`, `RegistDialog.qml` |
+| Text for the player | `gui/src/playererror.cpp`, `gui/src/playertext.cpp`, `gui/src/qml/ui/Privacy.js` | `gui/src/qmlbackend.cpp` |
 | Process | - | `gui/src/main.cpp` (timer resolution, priorities), `gui/CMakeLists.txt` |
 | Stub | `gui/src/psnwebview2_win.cpp` (`PsnWebView2Available()` returns false; the WebView2 build option was removed) | - |
 
@@ -245,6 +246,17 @@ The renderer re-applies the preset after a profile switch or import.
   40 ms or more.
 - **Log every 5 s:** `[audio] frames= frame_ms= queued_ms avg/min/max arrival_gap_ms p50/p95/max starved=
   cleared= trimmed= caught_up_ms= safety_ms= device_buffer_ms= queue_target_ms= gap_floor_ms=`.
+- **Opening the device:** `InitAudio` runs for an audio header from the console; only the first one of a
+  session applies "mic on at start". `OpenAudioOut` opens the device, also for a changed setting or a lost
+  device, and never touches the microphone. `audio_out_device_name` stays the wanted device while the
+  system default stands in for it. When to reopen is decided in `gui/src/deviceplan.cpp`. A device that
+  comes back is tried for about 14 s, beside the default, which plays until it opens.
+- **Threads:** the GUI thread opens and closes the device under `audio_out_mutex`. `PushAudioFrame` runs on
+  the network thread, only tries that mutex and drops the frame if it is taken. The drain thread must never
+  take it, because the GUI thread waits for the drain thread while holding it.
+- **Haptics device:** the same pattern with `haptics_output_mutex`. `PushHapticsFrame` must not touch the
+  `controllers` map (GUI thread); it reads `rumble_from_haptics_target`, set by `UpdateGamepads`. When a
+  controller leaves, `PlanHaptics` decides which haptics stay. Only one pad plays them at a time.
 - **Haptics:** `[haptics]` log. `settings/haptic_gate` (default 3000, `CHIAKI_EXP_HAPTIC_GATE`) and
   `settings/rumble_events` (default true, `CHIAKI_EXP_RUMBLE_EVENTS`).
 
@@ -435,8 +447,14 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **In-stream** (`gui/src/qml/stream/`): `StreamPanel.qml` (F1: Stream / Picture / Sound / Controls /
   Session, with a "More" fold), `StatsOverlay.qml` (F2: levels 0/1/2 with a "Picture" row), TopHoverBar,
   StreamToast, Ps5TextInput, Sparkline.
-- **Live vs reconnect:** picture, audio and keyboard/mouse settings apply live. Codec, bitrate,
-  resolution and fps need "Reconnect to apply".
+- **Live vs reconnect:** picture, volume, output device and keyboard/mouse settings apply live. The other
+  audio settings, codec, bitrate, resolution and fps need "Reconnect to apply". `QmlBackend::isLiveSetting`
+  has the list.
+- **Errors:** what the player reads when a stream fails comes from `gui/src/playererror.cpp`, by quit reason
+  or `Exception::Kind`. The technical reason and the console's own text go to the log only.
+- **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
+  `Privacy.onlineId()`, and a console name through `PlayerVisibleName()`, because a console without a name
+  is shown by its address.
 - **Onboarding:** `OnboardingView.qml` and `AddConsoleWizard.qml` replace the deleted dialogs. PSN sign-in
   is in `PSNTokenDialog.qml`.
 
@@ -487,10 +505,11 @@ longer has.
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, and the updater's file swap (in temporary folders and a settings store of its own) | `main.cpp`, `settings.cpp`, `adaptivebitrate.cpp`, `updateinstall.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
+| `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
-| Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
+| Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 
 Session logs are written as `chiaki_session_*.log` in the `log` folder of the app's data directory
 (`%APPDATA%\Chiaki\Chiaki\log` on Windows); only the last 6 are kept.
@@ -552,7 +571,7 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
   checks; output `build/gui/chiaki.exe`. The packages are listed in `.github/workflows/ci.yaml`.
 - QML lint: `qmllint <file>` from `gui/src/qml` (warnings about unqualified access are expected).
 - CI: `.github/workflows/ci.yaml` builds Windows x64 (MSYS2), runs `chiaki-unit`, the app's self-test
-  and start check on the package,
+  and start check on the package, the node tests,
   `qmllint` and a qrc consistency check.
 
 ## 13. Design decisions

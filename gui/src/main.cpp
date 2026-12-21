@@ -19,6 +19,9 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <framepacer.h>
 #include <picturelogic.h>
 #include <host.h>
+#include <deviceplan.h>
+#include <playererror.h>
+#include <playertext.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
@@ -165,6 +168,9 @@ int real_main(int argc, char *argv[])
 		ok &= Settings::ImportSelfTest();
 		ok &= SessionLogSelfTest();
 		ok &= UpdateInstallSelfTest();
+		ok &= PlayerTextSelfTest();
+		ok &= PlayerErrorSelfTest();
+		ok &= DevicePlanSelfTest();
 		return ok ? 0 : 1;
 	}
 	if(argc == 2 && QByteArray(argv[1]) == "--check-start")

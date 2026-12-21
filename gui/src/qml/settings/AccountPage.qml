@@ -6,6 +6,7 @@ import QtQuick.Controls.Material
 import org.streetpea.chiaking
 
 import "../ui"
+import "../ui/Privacy.js" as Privacy
 import "../controls" as C
 
 // Settings > PlayStation Network: sign-in status, the consoles on the account, what signing in is good
@@ -17,6 +18,7 @@ SettingsPage {
     readonly property bool signedIn: Chiaki.psnSignedIn
     readonly property string accountId: Chiaki.settings.psnAccountId || ""
     readonly property bool streamer: Chiaki.settings.streamerMode
+    readonly property string onlineId: Privacy.onlineId(Chiaki.psnOnlineId, streamer)
     property date now: new Date()
 
     function parseExpiry(text) {
@@ -142,7 +144,7 @@ SettingsPage {
                     Label {
                         visible: page.signedIn
                         anchors.centerIn: parent
-                        text: (!page.streamer && Chiaki.psnOnlineId.length) ? Chiaki.psnOnlineId.charAt(0).toUpperCase() : "✓"
+                        text: page.onlineId.length ? page.onlineId.charAt(0).toUpperCase() : "✓"
                         font.pixelSize: Theme.fontHeadline
                         font.bold: true
                         color: Theme.text
@@ -166,9 +168,9 @@ SettingsPage {
                         text: {
                             if (!page.signedIn)
                                 return qsTr("Not signed in");
-                            if (Chiaki.psnOnlineId.length)
-                                return page.streamer ? qsTr("Signed in (name hidden)") : Chiaki.psnOnlineId;
-                            return qsTr("Signed in");
+                            if (page.onlineId.length)
+                                return page.onlineId;
+                            return page.streamer ? qsTr("Signed in (name hidden)") : qsTr("Signed in");
                         }
                         font.pixelSize: Theme.fontTitle
                         font.bold: true
@@ -393,7 +395,7 @@ SettingsPage {
         SettingRow {
             rowId: "streamerMode"
             title: qsTr("Streamer mode")
-            help: qsTr("Hides your network addresses and PlayStation account IDs on screen.")
+            help: qsTr("Hides your PSN name, network addresses and PlayStation account IDs on screen. Console names stay visible.")
             applies: "live"
             value: Chiaki.settings.streamerMode
             defaultValue: false
