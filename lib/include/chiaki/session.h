@@ -132,13 +132,13 @@ typedef enum {
 #define CHIAKI_CONNECT_WINDOW_MS 20000
 // The same after a lost connection: time for a router to restart its Wi-Fi
 #define CHIAKI_RECONNECT_WINDOW_MS 45000
-// A connection that held this long was good, so its loss starts a new window. Shorter ones share it.
+// A connection that brought data for this long was good, so its loss starts a new window. Shorter ones share it.
 #define CHIAKI_RECONNECT_STABLE_MS 60000
 
 /**
  * Whether another attempt to connect should follow after a session has ended.
  * @param can_restart false for sessions over PSN, see chiaki_session_restart()
- * @param elapsed_ms since the first attempt to connect or, once a connection was lost, since that loss
+ * @param elapsed_ms since the first attempt to connect or, once a connection was lost, chiaki_reconnect_window_used_ms()
  */
 static inline bool chiaki_session_should_retry(ChiakiConnectPhase phase, ChiakiQuitReason reason, bool can_restart, uint64_t elapsed_ms)
 {
@@ -152,12 +152,37 @@ static inline bool chiaki_session_should_retry(ChiakiConnectPhase phase, ChiakiQ
 }
 
 /**
- * Whether a loss starts a new window, or belongs to the one of an earlier loss.
- * @param connected_ms how long the lost connection had held
+ * The time spent on connecting again, for chiaki_session_should_retry(). Losses soon after each other share one window,
+ * so that a stream that comes and goes ends after a while. While a connection holds, the window stands still. That
+ * includes the silence before a loss is reported, which is most of the window's length.
+ * Starts zeroed. now_ms: chiaki_time_now_monotonic_ms()
  */
-static inline bool chiaki_session_starts_reconnect_window(bool lost_before, uint64_t connected_ms)
+typedef struct chiaki_reconnect_window_t
 {
-	return !lost_before || connected_ms > CHIAKI_RECONNECT_STABLE_MS;
+	uint64_t used_ms; // up to changed_ms
+	uint64_t changed_ms; // when the connection was made, or reported as lost
+	bool lost;
+} ChiakiReconnectWindow;
+
+static inline uint64_t chiaki_reconnect_window_used_ms(const ChiakiReconnectWindow *window, uint64_t now_ms)
+{
+	return window->used_ms + (window->lost ? now_ms - window->changed_ms : 0);
+}
+
+static inline void chiaki_reconnect_window_connected(ChiakiReconnectWindow *window, uint64_t now_ms)
+{
+	window->used_ms = chiaki_reconnect_window_used_ms(window, now_ms);
+	window->changed_ms = now_ms;
+	window->lost = false;
+}
+
+/** @param silence_ms how long nothing had come when the loss was reported, see chiaki_stream_connection_get_silence_ms() */
+static inline void chiaki_reconnect_window_lost(ChiakiReconnectWindow *window, uint64_t now_ms, uint64_t silence_ms)
+{
+	if(now_ms - window->changed_ms > silence_ms + CHIAKI_RECONNECT_STABLE_MS)
+		window->used_ms = 0;
+	window->changed_ms = now_ms;
+	window->lost = true;
 }
 
 typedef struct chiaki_quit_event_t

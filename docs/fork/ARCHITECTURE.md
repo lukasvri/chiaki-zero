@@ -343,8 +343,9 @@ The renderer re-applies the preset after a profile switch or import.
   3 s for 45 s (`chiaki_session_should_retry` in `session.h` decides, also for the first connection, which gets 20 s).
   Never after the console ended the stream itself, and never over PSN, where hole punching would have to start anew.
   - A connection that breaks again within 60 s shares the window of the loss before it, so a stream that comes and
-    goes ends after a while. When the window is over, the session quits with `STREAM_CONNECTION_LOST`; what the last
-    attempt failed with is in the log.
+    goes ends after a while. Only the time without a connection uses up the window (`ChiakiReconnectWindow`), not the
+    30 s of silence before a loss is reported. When the window is over, the session quits with
+    `STREAM_CONNECTION_LOST`; what the last attempt failed with is in the log.
   - `StreamSession` stays the same object: window, decoder, last picture and session log are kept. `connected` is
     false and `reconnecting` true meanwhile. Connecting, quitting and the PIN are handled on the GUI thread, in the
     order of the library's events, so Cancel, closing the window and sleep only need `Stop()`.

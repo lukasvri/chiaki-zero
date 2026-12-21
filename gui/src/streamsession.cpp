@@ -1072,7 +1072,9 @@ void StreamSession::Stop()
 void StreamSession::HandleConnected()
 {
 	connect_timer.invalidate();
-	connected_timer.start();
+	const uint64_t now_ms = chiaki_time_now_monotonic_ms();
+	const uint64_t lost_ms = now_ms - reconnect_window.changed_ms; // if there was a connection before
+	chiaki_reconnect_window_connected(&reconnect_window, now_ms);
 	if(!login_pin_sent.isEmpty())
 		login_pin = std::exchange(login_pin_sent, QString());
 	if(mic.offline)
@@ -1085,7 +1087,7 @@ void StreamSession::HandleConnected()
 	emit ConnectedChanged();
 	if(reconnecting)
 	{
-		CHIAKI_LOGI(log.GetChiakiLog(), "Connected again %lld ms after the connection was lost", (long long)reconnect_timer.elapsed());
+		CHIAKI_LOGI(log.GetChiakiLog(), "Connected again %lld ms after the connection was lost", (long long)lost_ms);
 		reconnecting = false;
 		emit ReconnectingChanged();
 	}
@@ -1093,11 +1095,13 @@ void StreamSession::HandleConnected()
 
 void StreamSession::HandleQuit(ChiakiQuitReason reason, const QString &reason_str)
 {
-	if(connected && chiaki_session_starts_reconnect_window(reconnect_timer.isValid(), connected_timer.elapsed()))
-		reconnect_timer.start();
+	const uint64_t now_ms = chiaki_time_now_monotonic_ms();
+	if(connected)
+		chiaki_reconnect_window_lost(&reconnect_window, now_ms, chiaki_stream_connection_get_silence_ms(&session.stream_connection));
 	const ChiakiConnectPhase phase = connected ? CHIAKI_CONNECT_PHASE_RUNNING
 		: reconnecting ? CHIAKI_CONNECT_PHASE_AGAIN : CHIAKI_CONNECT_PHASE_FIRST;
-	const qint64 elapsed_ms = phase == CHIAKI_CONNECT_PHASE_FIRST ? connect_timer.elapsed() : reconnect_timer.elapsed();
+	const uint64_t elapsed_ms = phase == CHIAKI_CONNECT_PHASE_FIRST ? (uint64_t)connect_timer.elapsed()
+		: chiaki_reconnect_window_used_ms(&reconnect_window, now_ms);
 	const bool retry = chiaki_session_should_retry(phase, reason, !holepunch_session, elapsed_ms);
 	if(stop_requested && (retry || reconnecting))
 	{
