@@ -83,17 +83,56 @@ vec4 hook()
 {
 	vec2 pc = HOOKED_pos * HOOKED_size - 0.5 + vec2(CSHIFT_X, CSHIFT_Y);
 	vec2 f = floor(pc), fr = pc - f;
+	vec2 C[12]; float L[12];
+#if defined(HOOKED_gather) && defined(LUMA_LR_gather)
+	// Four 2x2 textureGather quads cover the exact 12-tap cross in 12 texture ops instead of 24.
+	vec2 base = (f + 0.5) * HOOKED_pt;
+	vec2 qTL = base + vec2(-0.5, -0.5) * HOOKED_pt;
+	vec2 qTR = base + vec2( 1.5, -0.5) * HOOKED_pt;
+	vec2 qBL = base + vec2(-0.5,  1.5) * HOOKED_pt;
+	vec2 qBR = base + vec2( 1.5,  1.5) * HOOKED_pt;
+
+	vec4 tlU = HOOKED_gather(qTL, 0), tlV = HOOKED_gather(qTL, 1), tlL = LUMA_LR_gather(qTL, 0);
+	vec4 trU = HOOKED_gather(qTR, 0), trV = HOOKED_gather(qTR, 1), trL = LUMA_LR_gather(qTR, 0);
+	vec4 blU = HOOKED_gather(qBL, 0), blV = HOOKED_gather(qBL, 1), blL = LUMA_LR_gather(qBL, 0);
+	vec4 brU = HOOKED_gather(qBR, 0), brV = HOOKED_gather(qBR, 1), brL = LUMA_LR_gather(qBR, 0);
+
+	// Quad layout: .w=(x0,y0) .z=(x1,y0) .x=(x0,y1) .y=(x1,y1)
+	C[0]  = vec2(tlU.z, tlV.z); L[0]  = tlL.z; // ( 0,-1)
+	C[1]  = vec2(trU.w, trV.w); L[1]  = trL.w; // ( 1,-1)
+	C[2]  = vec2(tlU.x, tlV.x); L[2]  = tlL.x; // (-1, 0)
+	C[3]  = vec2(tlU.y, tlV.y); L[3]  = tlL.y; // ( 0, 0)
+	C[4]  = vec2(trU.x, trV.x); L[4]  = trL.x; // ( 1, 0)
+	C[5]  = vec2(trU.y, trV.y); L[5]  = trL.y; // ( 2, 0)
+	C[6]  = vec2(blU.w, blV.w); L[6]  = blL.w; // (-1, 1)
+	C[7]  = vec2(blU.z, blV.z); L[7]  = blL.z; // ( 0, 1)
+	C[8]  = vec2(brU.w, brV.w); L[8]  = brL.w; // ( 1, 1)
+	C[9]  = vec2(brU.z, brV.z); L[9]  = brL.z; // ( 2, 1)
+	C[10] = vec2(blU.y, blV.y); L[10] = blL.y; // ( 0, 2)
+	C[11] = vec2(brU.x, brV.x); L[11] = brL.x; // ( 1, 2)
+#else
 	const ivec2 O[12] = ivec2[12](ivec2(0,-1), ivec2(1,-1), ivec2(-1,0), ivec2(0,0), ivec2(1,0), ivec2(2,0),
 	                              ivec2(-1,1), ivec2(0,1), ivec2(1,1), ivec2(2,1), ivec2(0,2), ivec2(1,2));
-	vec2 C[12]; float L[12];
-	vec2 S = vec2(0.0); float wsum = 0.0;
-	vec2 mC = vec2(0.0); float mL = 0.0, minL = 1e9, maxL = -1e9;
 	for (int k = 0; k < 12; k++) {
 		vec2 q = (f + vec2(O[k]) + 0.5) * HOOKED_pt;
 		C[k] = HOOKED_tex(q).xy;
 		L[k] = LUMA_LR_tex(q).x;
-		float w = keys(min(length(vec2(O[k]) - fr), 2.0));
-		S += w * C[k]; wsum += w;
+	}
+#endif
+	// Separable Keys cubic weights (avoids 12 sqrt() calls per pixel).
+	float wx0 = keys(-1.0 - fr.x), wx1 = keys(-fr.x), wx2 = keys(1.0 - fr.x), wx3 = keys(2.0 - fr.x);
+	float wy0 = keys(-1.0 - fr.y), wy1 = keys(-fr.y), wy2 = keys(1.0 - fr.y), wy3 = keys(2.0 - fr.y);
+	float W[12] = float[12](
+		wx1 * wy0, wx2 * wy0,
+		wx0 * wy1, wx1 * wy1, wx2 * wy1, wx3 * wy1,
+		wx0 * wy2, wx1 * wy2, wx2 * wy2, wx3 * wy2,
+		wx1 * wy3, wx2 * wy3
+	);
+
+	vec2 S = vec2(0.0); float wsum = 0.0;
+	vec2 mC = vec2(0.0); float mL = 0.0, minL = 1e9, maxL = -1e9;
+	for (int k = 0; k < 12; k++) {
+		S += W[k] * C[k]; wsum += W[k];
 		mC += C[k]; mL += L[k];
 		minL = min(minL, L[k]); maxL = max(maxL, L[k]);
 	}
