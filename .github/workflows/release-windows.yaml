@@ -147,6 +147,11 @@ jobs:
         run: |
           build/test/chiaki-unit.exe
 
+      - name: Test the stream view and the notification cards
+        env:
+          QT_FORCE_STDERR_LOGGING: 1
+        run: qmltestrunner -platform offscreen -import test/qml/mock -input test/qml
+
       - name: Package complete portable Windows app
         run: bash scripts/package-windows-x64.sh
 
@@ -154,6 +159,8 @@ jobs:
         shell: pwsh
         run: |
           node test/qml/systemadvice.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          node test/qml/privacy.test.mjs
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # Without the build tools in PATH, so that a library missing from the package is noticed
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
