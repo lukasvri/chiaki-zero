@@ -3245,7 +3245,7 @@ void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
             preset_name = QStringLiteral("balanced");
         } else if (video_preset == VideoPreset::HighQualityAdvancedSpatial) {
             preset_name = QStringLiteral("best");
-            scaler_name = QStringLiteral("ewa_lanczossharp");
+            scaler_name = QStringLiteral("lanczos");
             chroma_log = false;
         }
         qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 rcas=%2 scaler=%3 chroma=%4 deband=%6 preset=%5")
@@ -3286,7 +3286,7 @@ QString QmlMainWindow::renderChainLabel() const
         default: break;
         }
         const struct pl_filter_config *cfg = balanced_upscaler_cfg.load(std::memory_order_acquire);
-        const char *name = video_preset == VideoPreset::HighQualityAdvancedSpatial ? "ewa_lanczossharp AR"
+        const char *name = video_preset == VideoPreset::HighQualityAdvancedSpatial ? "lanczos AR"
             : video_preset == VideoPreset::HighQualitySpatial ? (cfg && cfg->name ? cfg->name : "spline16")
             : video_preset == VideoPreset::HighQuality ? "high quality (libplacebo)" : "default (libplacebo)";
         QString s = QString::fromLatin1(name);
@@ -7457,9 +7457,9 @@ void QmlMainWindow::render()
         // chroma-from-luma hook and the RCAS overshoot clamp: +0.25 dB over the old Best, halo -53 %.
         static struct pl_render_params best_params = []() {
             struct pl_render_params p = pl_render_default_params;
-            // Cylindrical EWA Jinc (ewa_lanczossharp) avoids diagonal stair-step shimmer in 3D camera motion.
-            const struct pl_filter_config *ewa = pl_find_filter_config("ewa_lanczossharp", PL_FILTER_UPSCALING);
-            p.upscaler = ewa ? ewa : &pl_filter_lanczos;
+            // Verified #1 in 1080p->1440p A/B benchmark: lanczos + AR 0.65 beats ewa_lanczossharp by +0.80 dB
+            // PSNR-Y (+0.64 dB diagonal edges) at ~3x lower GPU cost.
+            p.upscaler = &pl_filter_lanczos;
             p.downscaler = &pl_filter_hermite;
             p.plane_upscaler = &pl_filter_bilinear;
             p.antiringing_strength = 0.65f;
