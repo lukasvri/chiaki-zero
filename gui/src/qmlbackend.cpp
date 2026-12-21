@@ -2655,31 +2655,6 @@ QVariantList QmlBackend::hiddenHosts() const
 
 // ---- Registration ---------------------------------------------------------------------------------------
 
-// Reason for a failed PIN registration, from the library's log lines (regist.c / session.c texts).
-static QString registReasonFromLog(const QString &msg)
-{
-    if (msg.contains(QLatin1String("probably invalid PIN")))
-        return QStringLiteral("wrongPin");
-    if (msg.contains(QLatin1String("Invalid PSN ID")))
-        return QStringLiteral("psnFailed");
-    if (msg.contains(QLatin1String("HTTP code 403")))
-        return QStringLiteral("wrongPin");
-    if (msg.contains(QLatin1String("refused the registration search"))
-        || msg.contains(QLatin1String("timed out waiting for search response")))
-        return QStringLiteral("notInLinkMode");
-    if (msg.contains(QLatin1String("failed to getaddrinfo"))
-        || msg.contains(QLatin1String("eventually failed to connect"))
-        || msg.contains(QLatin1String("tried all addresses"))
-        || msg.contains(QLatin1String("Regist connect failed"))
-        || msg.contains(QLatin1String("failed to send search")))
-        return QStringLiteral("unreachable");
-    if (msg.contains(QLatin1String("Remote is already in use")))
-        return QStringLiteral("inUse");
-    if (msg.contains(QLatin1String("RP-Version mismatch")))
-        return QStringLiteral("versionMismatch");
-    return QString();
-}
-
 bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback)
 {
     ChiakiRegistInfo info = {};
@@ -2729,10 +2704,7 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
         if (cb.isCallable())
             cb.call({line, true, false});
         emit registrationLog(line);
-        const QString reason = registReasonFromLog(msg);
-        // The application reason line (wrong PIN, PSN id, in use, version) is more specific than the HTTP code line before it.
-        if (!reason.isEmpty() && (regist_reason.isEmpty() || msg.contains(QLatin1String("Application Reason")) || reason == QLatin1String("wrongPin") || reason == QLatin1String("psnFailed")))
-            regist_reason = reason;
+        regist_reason = RegistReasonFromLog(regist_reason, msg);
         if (level == CHIAKI_LOG_ERROR)
             regist_message = msg;
     });
@@ -2758,6 +2730,8 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
             message = tr("The console rejected the PlayStation account. Sign in to PlayStation Network again and retry.");
         else if (reason == QLatin1String("inUse"))
             message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE, false).text;
+        else if (reason == QLatin1String("crashed"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, false).text;
         else if (reason == QLatin1String("versionMismatch"))
             message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH, false).text;
         else

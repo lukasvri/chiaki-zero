@@ -21,6 +21,10 @@ struct PlayerError
 PlayerError PlayerErrorForQuit(ChiakiQuitReason reason, bool was_connected);
 PlayerError PlayerErrorForStartFailure(Exception::Kind kind);
 
+// Why linking with a code fails, for QmlBackend::registrationFinished. Call it for each log line of the
+// library (regist.c / session.c texts) with the reason so far; returns the reason from then on.
+QString RegistReasonFromLog(const QString &reason, const QString &line);
+
 // Runs in chiaki.exe --test-stream-profiles
 bool PlayerErrorSelfTest();
 

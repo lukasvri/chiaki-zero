@@ -424,7 +424,7 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `chiaki.exe --test-stream-profiles` | All self-tests of the app's C++ code, without a window or the real settings: also `PlayerErrorSelfTest`, `PlayerTextSelfTest` and `DevicePlanSelfTest` | the list is in `main.cpp` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
-| Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
+| Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 
 Session logs are written as `chiaki_session_*.log` in the `log` folder of the app's data directory
 (`%APPDATA%\Chiaki\Chiaki\log` on Windows); only the last 6 are kept.

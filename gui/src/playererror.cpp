@@ -55,7 +55,7 @@ PlayerError PlayerErrorForQuit(ChiakiQuitReason reason, bool was_connected)
 	if(was_connected)
 		return lost;
 	// These reasons cover many causes, so this is a list of things to check
-	return { not_connected, tr("The console did not answer. Check that it is on or in rest mode, that Remote Play is enabled on it and that this PC can reach it, then try again.") };
+	return { not_connected, tr("The console did not answer, or it refused the connection. Check that it is on or in rest mode, that Remote Play is enabled on it and that this PC can reach it, then try again. If it is on, link the console again.") };
 }
 
 PlayerError PlayerErrorForStartFailure(Exception::Kind kind)
@@ -79,6 +79,42 @@ PlayerError PlayerErrorForStartFailure(Exception::Kind kind)
 			break;
 	}
 	return { title, tr("Something went wrong in the app. Restart it and try again.") };
+}
+
+static QString RegistReasonInLine(const QString &line)
+{
+	const struct { const char *text, *reason; } reasons[] = {
+		{ "probably invalid PIN", "wrongPin" },
+		{ "Invalid PSN ID", "psnFailed" },
+		{ "HTTP code 403", "wrongPin" },
+		{ "refused the registration search", "notInLinkMode" },
+		{ "timed out waiting for search response", "notInLinkMode" },
+		{ "failed to getaddrinfo", "unreachable" },
+		{ "eventually failed to connect", "unreachable" },
+		{ "tried all addresses", "unreachable" },
+		{ "Regist connect failed", "unreachable" },
+		{ "failed to send search", "unreachable" },
+		{ "Remote is already in use", "inUse" },
+		{ "Remote Play on Console crashed", "crashed" },
+		{ "RP-Version mismatch", "versionMismatch" },
+	};
+	for(const auto &r : reasons)
+		if(line.contains(QLatin1String(r.text)))
+			return QLatin1String(r.reason);
+	return QString();
+}
+
+QString RegistReasonFromLog(const QString &reason, const QString &line)
+{
+	const QString found = RegistReasonInLine(line);
+	if(found.isEmpty())
+		return reason;
+	// The application reason line (wrong PIN, PSN id, in use, crash, version) is more specific than the HTTP
+	// code line before it
+	if(reason.isEmpty() || line.contains(QLatin1String("Application Reason"))
+		|| found == QLatin1String("wrongPin") || found == QLatin1String("psnFailed"))
+		return found;
+	return reason;
 }
 
 bool PlayerErrorSelfTest()
@@ -133,6 +169,31 @@ bool PlayerErrorSelfTest()
 		const PlayerError e = PlayerErrorForQuit(reason, false);
 		if(e.text == no_answer.text)
 			fail(QStringLiteral("quit reason %1 has the general text").arg(reason), e);
+	}
+	// The library also uses this reason when a console that no longer knows this PC refuses the request
+	if(!no_answer.text.contains(QLatin1String("refused")) || !no_answer.text.contains(QLatin1String("link the console again")))
+		fail(QStringLiteral("refused request"), no_answer);
+
+	// Linking with a code: the console answers HTTP 403 for all of these, its own reason comes after it
+	const struct { uint32_t code; const char *want; } regist[] = {
+		{ CHIAKI_RP_APPLICATION_REASON_REGIST_FAILED, "wrongPin" },
+		{ CHIAKI_RP_APPLICATION_REASON_INVALID_PSN_ID, "psnFailed" },
+		{ CHIAKI_RP_APPLICATION_REASON_IN_USE, "inUse" },
+		{ CHIAKI_RP_APPLICATION_REASON_CRASH, "crashed" },
+		{ CHIAKI_RP_APPLICATION_REASON_RP_VERSION, "versionMismatch" },
+		{ CHIAKI_RP_APPLICATION_REASON_UNKNOWN, "wrongPin" },
+	};
+	for(const auto &c : regist)
+	{
+		QString got = RegistReasonFromLog(QString(), QStringLiteral("Regist received HTTP code 403"));
+		got = RegistReasonFromLog(got, QStringLiteral("Reported Application Reason: 0x%1 (%2)").arg(c.code, 0, 16)
+			.arg(QLatin1String(chiaki_rp_application_reason_string(c.code))));
+		got = RegistReasonFromLog(got, QStringLiteral("Regist eventually failed"));
+		if(got == QLatin1String(c.want))
+			continue;
+		all = false;
+		qCWarning(chiakiGui).noquote() << "Player error selftest FAIL: linking, application reason" << Qt::hex << c.code
+			<< "->" << got << "want" << c.want;
 	}
 	qCInfo(chiakiGui) << "Player error selftest:" << (all ? "PASS" : "FAIL");
 	return all;
