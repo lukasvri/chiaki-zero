@@ -2302,6 +2302,9 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 reconnectFailed(why.text);
             else
                 failConnect(why.text, true);
+        } else if (auto_regist_pending) {
+            // Linking ended without a result. A player who cancels has cleared this already.
+            failConnect(PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false).text, true);
         } else if (!auto_regist_running && !reconnecting_session) {
             resetProgress();
         }

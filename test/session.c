@@ -2,13 +2,15 @@
 
 /*
  * Session life cycle without a console, on loopback and on every platform: a new
- * attempt after a failed one, cancelling while connecting, leftovers on a hole
- * punching socket, and what is reported when a video frame cannot be rebuilt.
+ * attempt after a failed one, cancelling while connecting, linking over PSN with a
+ * console that does not answer, leftovers on a hole punching socket, and what is
+ * reported when a video frame cannot be rebuilt.
  */
 
 #include <munit.h>
 
 #include <chiaki/session.h>
+#include <chiaki/remote/holepunch.h>
 #include <chiaki/senkusha.h>
 #include <chiaki/streamconnection.h>
 #include <chiaki/videoreceiver.h>
@@ -61,7 +63,7 @@ static void event_cb(ChiakiEvent *event, void *user)
 
 static void *setup(const MunitParameter params[], void *user_data)
 {
-	(void)params; (void)user_data;
+	(void)params;
 	Fixture *f = calloc(1, sizeof(Fixture));
 	munit_assert_not_null(f);
 	chiaki_mutex_init(&f->mutex, false);
@@ -75,6 +77,8 @@ static void *setup(const MunitParameter params[], void *user_data)
 	info.video_profile.max_fps = 60;
 	info.video_profile.bitrate = 10000;
 	info.video_profile.codec = CHIAKI_CODEC_H264;
+	info.holepunch_session = user_data; // only set by the PSN tests
+	info.auto_regist = info.holepunch_session != NULL;
 	munit_assert_int(chiaki_session_init(&f->session, &info, get_test_log()), ==, CHIAKI_ERR_SUCCESS);
 	chiaki_session_set_event_cb(&f->session, event_cb, f);
 	return f;
@@ -182,6 +186,49 @@ static MunitResult test_restart_after_stop(const MunitParameter params[], void *
 	munit_assert_int(chiaki_session_restart(&f->session), ==, CHIAKI_ERR_SUCCESS);
 	munit_assert_int(wait_quit(f), ==, CHIAKI_QUIT_REASON_STOPPED);
 	munit_assert_int(chiaki_session_join(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	return MUNIT_OK;
+}
+
+// Links over PSN with a console that never answers. cancel: the player gives up while it runs.
+static ChiakiQuitReason link_over_psn(bool cancel)
+{
+	struct sockaddr_in client_addr, console_addr;
+	chiaki_socket_t sock = udp_loopback_socket(&client_addr);
+	chiaki_socket_t console = udp_loopback_socket(&console_addr);
+	munit_assert_int(connect(sock, (struct sockaddr *)&console_addr, sizeof(console_addr)), ==, 0);
+	ChiakiHolepunchSession holepunch = chiaki_holepunch_session_init("test", get_test_log());
+	munit_assert_not_null(holepunch);
+	*chiaki_get_holepunch_sock(holepunch, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL) = sock;
+
+	Fixture *f = setup(NULL, holepunch);
+	munit_assert_int(chiaki_session_start(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	if(cancel)
+	{
+		chiaki_mutex_lock(&f->mutex);
+		munit_assert_int(chiaki_cond_timedwait_pred(&f->cond, &f->mutex, 300, pred_quit, f), ==, CHIAKI_ERR_TIMEOUT);
+		chiaki_mutex_unlock(&f->mutex);
+		munit_assert_int(chiaki_session_stop(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	}
+	const ChiakiQuitReason reason = wait_quit(f);
+	munit_assert_int(chiaki_session_join(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	tear_down(f);
+	CHIAKI_SOCKET_CLOSE(console);
+	return reason;
+}
+
+// The app only tells the player about reasons that are errors
+static MunitResult test_psn_regist_failed(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	munit_assert_int(link_over_psn(false), ==, CHIAKI_QUIT_REASON_PSN_REGIST_FAILED);
+	return MUNIT_OK;
+}
+
+// The session must still end, and as "stopped": the player knows why
+static MunitResult test_psn_regist_cancel(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	munit_assert_int(link_over_psn(true), ==, CHIAKI_QUIT_REASON_STOPPED);
 	return MUNIT_OK;
 }
 
@@ -399,6 +446,8 @@ static MunitResult test_fec_failure_reported(const MunitParameter params[], void
 MunitTest tests_session[] = {
 	{ "/restart", test_restart, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/restart_after_stop", test_restart_after_stop, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/psn_regist_failed", test_psn_regist_failed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/psn_regist_cancel", test_psn_regist_cancel, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_network_test", test_cancel_network_test, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/takion_socket_leftovers", test_takion_socket_leftovers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
