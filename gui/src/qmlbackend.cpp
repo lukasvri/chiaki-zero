@@ -345,6 +345,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     , window(window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
+    updater->setBusyCheck([this]() { return streamRunningOrStarting(); });
 
     const char *uri = "org.streetpea.chiaking";
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);

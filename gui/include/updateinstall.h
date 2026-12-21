@@ -129,6 +129,12 @@ class UpdateTrial : public QObject
 QString AppExePath();
 #endif
 
+/**
+ * What the app is started with after an update, from its arguments without the exe. The `stream` command is left out:
+ * the player pressed a button on the home screen and did not ask for another stream.
+ */
+QStringList UpdateRestartArguments(const QStringList &arguments);
+
 /** Environment variables between the old and the new version. Each applies to one run and is removed when read. */
 extern const char *const UPDATE_TRIAL_ENV;  // the old version waits for StartedFile()
 extern const char *const UPDATE_NOTICE_ENV; // text to show after the start
@@ -138,6 +144,8 @@ extern const char *const UPDATE_NOTICE_ENV; // text to show after the start
  * @return true if this process has to exit now, because the restored version was started or another copy is updating
  */
 bool RecoverInterruptedUpdate(int argc, char *argv[]);
+/** Whether the old version waits for WatchUpdateStart(). Call once, before the window: processes started later must not see it. */
+bool TakeUpdateTrial();
 /** Reports to the old version once the window is up, then cleans up after the update. */
 void WatchUpdateStart(QWindow *window, bool trial);
 /** To call before this process replaces itself with another one, so that the old version does not go back meanwhile. */

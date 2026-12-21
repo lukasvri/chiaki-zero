@@ -8,6 +8,8 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
+
 class Settings;
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -47,7 +49,10 @@ public:
 	int downloadProgress() const { return m_download_progress; }
 	bool canInstallInPlace() const;
 
+	/** Whether a session exists. One that starts ends a running download, which would take its bandwidth. */
 	void setStreamActive(bool active);
+	/** busy: whether a stream runs or is on its way, also before there is a session. The files are not replaced then. */
+	void setBusyCheck(std::function<bool()> busy) { m_busy = std::move(busy); }
 
 	Q_INVOKABLE virtual void checkForUpdates(); // virtual for UpdateNoticeSelfTest
 	Q_INVOKABLE void downloadAndInstall();
@@ -55,6 +60,8 @@ public:
 
 	static QString normalizeRepo(const QString &raw);
 	static bool isNewerVersion(const QString &latest, const QString &current);
+	// Runs in chiaki.exe --test-stream-profiles
+	static bool SelfTest();
 
 signals:
 	void repoChanged();
@@ -100,4 +107,5 @@ private:
 	QString m_install_blocked; // why the player has to download by hand
 	int m_download_progress = 0;
 	bool m_stream_active = false;
+	std::function<bool()> m_busy;
 };

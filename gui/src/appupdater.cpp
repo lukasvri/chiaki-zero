@@ -20,6 +20,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStorageInfo>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <QWindow>
@@ -190,6 +191,13 @@ void AppUpdater::setStreamActive(bool active)
 	if(m_stream_active == active)
 		return;
 	m_stream_active = active;
+	if(active && m_state == QLatin1String("downloading"))
+	{
+		cancel();
+		setState(QStringLiteral("available"),
+			tr("The download of version %1 was stopped because a stream started. You can install it after the stream.").arg(m_latest_version));
+		return;
+	}
 	if(!active && !m_package_dir.isEmpty() && m_state == QLatin1String("available"))
 		m_status_text = tr("Version %1 is downloaded and ready to install.").arg(m_latest_version);
 	emit stateChanged();
@@ -559,9 +567,11 @@ void AppUpdater::install()
 			return;
 		}
 	}
-	if(m_stream_active)
+	if(m_stream_active || (m_busy && m_busy()))
 	{
-		setState(QStringLiteral("available"), tr("Version %1 is downloaded. Stop the stream to install it.").arg(m_latest_version));
+		setState(QStringLiteral("available"), m_stream_active
+			? tr("Version %1 is downloaded. Stop the stream to install it.").arg(m_latest_version)
+			: tr("Version %1 is downloaded. Install it when no stream is starting.").arg(m_latest_version));
 		return;
 	}
 
@@ -572,7 +582,7 @@ void AppUpdater::install()
 
 void AppUpdater::replaceFiles()
 {
-	if(m_stream_active)
+	if(m_stream_active || (m_busy && m_busy()))
 	{
 		install(); // says why it waits
 		return;
@@ -644,11 +654,49 @@ bool AppUpdater::restart(const QString &exe, const char *env_name, const QString
 	}
 	QProcess process;
 	process.setProgram(exe);
-	process.setArguments(QCoreApplication::arguments().mid(1));
+	process.setArguments(UpdateRestartArguments(QCoreApplication::arguments().mid(1)));
 	QProcessEnvironment env = RestartEnvironment();
 	env.insert(QLatin1String(env_name), env_value);
 	process.setProcessEnvironment(env);
 	return trial ? trial->Start(&process, kTrialTimeoutMs) : process.startDetached();
+}
+
+bool AppUpdater::SelfTest()
+{
+	bool all = true;
+	auto report = [&all](const char *name, bool ok) {
+		all = all && ok;
+		qCInfo(chiakiGui).noquote() << "Updater selftest" << name << (ok ? "PASS" : "FAIL");
+	};
+	QTemporaryDir dir;
+	if(!dir.isValid())
+		return false;
+	bool busy = false;
+	AppUpdater updater(nullptr);
+	updater.m_folder = UpdateFolder(dir.path());
+	updater.setBusyCheck([&busy]() { return busy; });
+	updater.m_latest_version = QStringLiteral("v9.0.0");
+	updater.m_asset.url = QUrl(QStringLiteral("https://github.com/o/r/releases/download/v9/x.zip"));
+
+	updater.m_folder.CreateStaging();
+	updater.setState(QStringLiteral("downloading"), QString());
+	updater.setStreamActive(true);
+	report("a stream ends the download", updater.state() == QLatin1String("available") && !updater.canInstallInPlace()
+		&& !QFileInfo::exists(updater.m_folder.StagingDir()));
+	updater.setStreamActive(false);
+	report("the update can be installed after the stream", updater.state() == QLatin1String("available") && updater.canInstallInPlace());
+
+	// The package is checked, or already waits for its text to be drawn, when a stream is on its way
+	for(void (AppUpdater::*step)() : { &AppUpdater::install, &AppUpdater::replaceFiles })
+	{
+		busy = true;
+		updater.m_package_dir = dir.path();
+		updater.setState(QStringLiteral("installing"), QString());
+		(updater.*step)();
+		report("a stream that is starting goes before the update", updater.state() == QLatin1String("available")
+			&& updater.m_package_dir == dir.path());
+	}
+	return all;
 }
 
 void AppUpdater::showWindows(bool show)

@@ -565,6 +565,9 @@ notice per version. It never downloads.
   fails, only the log and the About page say so.
 - `settings/update_check_on_start` (default on) switches it off.
 
+**Streams come first:** a stream that starts ends a running download, and the files are not replaced while one runs or
+is starting. The app restarts without the `stream` command it may have been started with (`UpdateRestartArguments`).
+
 ---
 
 ## 10. Self-tests

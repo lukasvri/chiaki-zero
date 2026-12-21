@@ -26,6 +26,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
 #include <qmlbackend.h>
+#include <appupdater.h>
 #include <updateinstall.h>
 #include <updatenotice.h>
 #include <QApplication>
@@ -170,6 +171,7 @@ int real_main(int argc, char *argv[])
 		ok &= SessionLogSelfTest();
 		ok &= UpdateInstallSelfTest();
 		ok &= UpdateNoticeSelfTest();
+		ok &= AppUpdater::SelfTest();
 		ok &= PlayerTextSelfTest();
 		ok &= PlayerErrorSelfTest();
 		ok &= DevicePlanSelfTest();
@@ -564,8 +566,7 @@ void InstallInputSourceFilter(QGuiApplication &app, QmlMainWindow &window)
 
 int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_exit)
 {
-	const bool update_trial = qEnvironmentVariableIsSet(UPDATE_TRIAL_ENV);
-	qunsetenv(UPDATE_TRIAL_ENV); // not for processes this one starts
+	const bool update_trial = TakeUpdateTrial();
 	QmlMainWindow main_window(settings, exit_app_on_stream_exit);
 	InstallInputSourceFilter(app, main_window);
 	main_window.show();
@@ -575,8 +576,11 @@ int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_ex
 
 int RunStream(QGuiApplication &app, const StreamSessionConnectInfo &connect_info)
 {
+	// An update restarts the app without this command; reporting here too keeps it from being undone for no reason
+	const bool update_trial = TakeUpdateTrial();
 	QmlMainWindow main_window(connect_info);
 	InstallInputSourceFilter(app, main_window);
 	main_window.show();
+	WatchUpdateStart(&main_window, update_trial);
 	return app.exec();
 }

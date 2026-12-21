@@ -766,6 +766,35 @@ class ExposeWatch : public QObject
 }
 #endif
 
+QStringList UpdateRestartArguments(const QStringList &arguments)
+{
+	// As main() reads them: options first, then the command with what belongs to it
+	QStringList profile;
+	for(int i = 0; i < arguments.size(); i++)
+	{
+		const QString &a = arguments[i];
+		if(!a.startsWith(QLatin1Char('-')))
+			return a == QLatin1String("stream") ? profile : arguments;
+		if(a.startsWith(QLatin1String("--profile=")))
+			profile = QStringList { a };
+		if(a == QLatin1String("--profile") || a == QLatin1String("--registkey") || a == QLatin1String("--morning")
+			|| a == QLatin1String("--passcode"))
+		{
+			i++; // the value
+			if(a == QLatin1String("--profile"))
+				profile = arguments.mid(i - 1, 2);
+		}
+	}
+	return arguments;
+}
+
+bool TakeUpdateTrial()
+{
+	const bool trial = qEnvironmentVariableIsSet(UPDATE_TRIAL_ENV);
+	qunsetenv(UPDATE_TRIAL_ENV);
+	return trial;
+}
+
 void WatchUpdateStart(QWindow *window, bool trial)
 {
 #ifdef Q_OS_WIN
@@ -821,6 +850,15 @@ bool UpdateInstallSelfTest()
 		all = all && ok;
 		CHIAKI_LOGI(NULL, "Update selftest %s: %s %s", name, ok ? "PASS" : "FAIL", ok ? "" : qPrintable(details));
 	};
+
+	report("restart keeps the arguments", UpdateRestartArguments({}).isEmpty()
+		&& UpdateRestartArguments({ "--profile", "Couch", "--opengl" }) == QStringList({ "--profile", "Couch", "--opengl" }));
+	report("restart does not start a stream", UpdateRestartArguments({ "stream", "PS5", "192.0.2.1" }).isEmpty()
+		&& UpdateRestartArguments({ "--registkey", "stream", "--morning=x", "--fullscreen", "stream", "--profile", "x" }).isEmpty()
+		&& UpdateRestartArguments({ "--profile", "stream", "--passcode", "1234", "stream", "PS5", "192.0.2.1" }) == QStringList({ "--profile", "stream" })
+		&& UpdateRestartArguments({ "--profile=Couch", "stream", "PS5", "192.0.2.1" }) == QStringList({ "--profile=Couch" }));
+	qputenv(UPDATE_TRIAL_ENV, "1");
+	report("trial is noticed once", TakeUpdateTrial() && !TakeUpdateTrial() && !qEnvironmentVariableIsSet(UPDATE_TRIAL_ENV));
 
 	// Which file of a release is taken
 	{
