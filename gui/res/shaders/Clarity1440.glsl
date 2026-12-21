@@ -16,7 +16,7 @@
 //!BIND HOOKED
 //!DESC Clarity1440 adaptive detail (output, clamped)
 
-#define OVERSHOOT 0.04
+#define OVERSHOOT 0.02
 #define SHARPNESS 0.0 // 0.0 = strongest (100 %), each +1.0 halves strength (replaced at load time)
 
 float c1440_luma(vec3 c)
@@ -35,39 +35,37 @@ vec4 hook()
 	vec3 f  = HOOKED_texOff(vec2( 1.0,  0.0)).rgb;
 	vec3 h  = HOOKED_texOff(vec2( 0.0,  1.0)).rgb;
 
-	// Hardware-bilinear outer diagonal taps (+-1.5 output px = ~1.125 source pixels):
-	// replaces 8 outer scalar taps with 4 bilinear taps for ~30% lower bandwidth and isotropic mid-frequency blur.
-	vec3 q0 = HOOKED_texOff(vec2(-1.5, -1.5)).rgb;
-	vec3 q1 = HOOKED_texOff(vec2( 1.5, -1.5)).rgb;
-	vec3 q2 = HOOKED_texOff(vec2(-1.5,  1.5)).rgb;
-	vec3 q3 = HOOKED_texOff(vec2( 1.5,  1.5)).rgb;
+	// Hardware-bilinear outer diagonal taps (+-1.25 output px):
+	// forms a smooth 1.333x MTF-matched Gaussian blur proxy in 9 total taps.
+	vec3 q0 = HOOKED_texOff(vec2(-1.25, -1.25)).rgb;
+	vec3 q1 = HOOKED_texOff(vec2( 1.25, -1.25)).rgb;
+	vec3 q2 = HOOKED_texOff(vec2(-1.25,  1.25)).rgb;
+	vec3 q3 = HOOKED_texOff(vec2( 1.25,  1.25)).rgb;
 
 	float eL  = c1440_luma(e);
 	float bL  = c1440_luma(b),  dL  = c1440_luma(d),  fL  = c1440_luma(f),  hL  = c1440_luma(h);
 	float q0L = c1440_luma(q0), q1L = c1440_luma(q1), q2L = c1440_luma(q2), q3L = c1440_luma(q3);
 
-	// Dual-scale high-pass: fine edge crispness + 1080p-scale texture clarity
-	float d_fine = eL - 0.25 * (bL + dL + fL + hL);
-	float d_mid  = eL - 0.25 * (q0L + q1L + q2L + q3L);
-	float detail = 0.45 * d_fine + 0.55 * d_mid;
+	// 1.333x MTF-matched Gaussian unsharp detail (inverts 1080p -> 1440p optical rolloff cleanly)
+	float gauss  = 0.24 * eL + 0.12 * (bL + dL + fL + hL) + 0.07 * (q0L + q1L + q2L + q3L);
+	float detail = eL - gauss;
 
 	// Inverse-sharpness curve: back off on already-sharp high-contrast edges (HUD/text),
-	// focus boost on soft/blurry 1080p textures.
+	// focus recovery on soft/blurry 1080p game textures.
 	float edge_grad = max(max(abs(bL - hL), abs(dL - fL)), max(abs(q0L - q3L), abs(q1L - q2L)));
-	float soft_weight = 1.0 / (1.0 + edge_grad * 4.5);
+	float soft_weight = 1.0 / (1.0 + edge_grad * 3.0);
 
 	// Flat-area noise gate + dark-luma rolloff (keeps 8-bit dark skies and shadows clean)
 	float mnL = min(eL, min(min(bL, dL), min(fL, hL)));
 	float mxL = max(eL, max(max(bL, dL), max(fL, hL)));
-	float gate = smoothstep(0.015, 0.055, mxL - mnL) * smoothstep(0.02, 0.12, eL);
+	float gate = smoothstep(0.014, 0.048, mxL - mnL) * smoothstep(0.02, 0.12, eL);
 
-	// Slider-controlled strength: 50 % (SHARPNESS=1.0) -> 0.45, 100 % (SHARPNESS=0.0) -> 0.90
-	// Apply as luma-preserving scale to avoid hue/saturation shifts on vivid colors.
-	float strength = 0.90 * exp2(-SHARPNESS);
+	// Slider-controlled strength with luma-preserving scaling to avoid hue/saturation shifts.
+	float strength = 1.15 * exp2(-SHARPNESS);
 	float delta = detail * strength * soft_weight * gate;
 	vec3 pix = e * (1.0 + delta / max(eL, 0.10));
 
-	// Strict local RGB overshoot clamp to prevent halos next to hard edges
+	// Tight local RGB overshoot clamp (0.02) prevents halos and motion shimmer next to hard edges.
 	vec3 mn = min(e, min(min(min(b, d), min(f, h)), min(min(q0, q1), min(q2, q3))));
 	vec3 mx = max(e, max(max(max(b, d), max(f, h)), max(max(q0, q1), max(q2, q3))));
 	vec3 m = OVERSHOOT * (mx - mn);

@@ -74,10 +74,13 @@ vec4 hook()
 	float aniso = clamp((gMax - gMin) / max(gMax, 1e-4), 0.0, 1.0);
 
 	float strength = 0.85 * exp2(-SHARPNESS);
-	// Sharpen across the edge + lightly smooth stair-steps along directional edges
+	// Sharpen across the edge + lightly smooth stair-steps along directional edges,
+	// with dark-luma rolloff and luma-preserving scaling to prevent color shifts in motion.
+	float dark_gate = smoothstep(0.02, 0.12, eL);
 	float sharpen_delta = (eL - acrossL) * strength;
 	float smooth_delta  = (alongL - eL) * (0.18 * aniso * strength);
-	vec3 pix = e + vec3((sharpen_delta + smooth_delta) * gate);
+	float delta = (sharpen_delta + smooth_delta) * gate * dark_gate;
+	vec3 pix = e * (1.0 + delta / max(eL, 0.10));
 
 	vec3 mn = min(e, min(min(min(b, d), min(f, h)), min(min(a, c), min(g, i))));
 	vec3 mx = max(e, max(max(max(b, d), max(f, h)), max(max(a, c), max(g, i))));
