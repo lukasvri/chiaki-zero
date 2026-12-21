@@ -1,28 +1,38 @@
 name: Release Chiaki-Zero (Windows)
 
-# Builds a complete portable Chiaki-Zero Windows package + standalone chiaki.exe
-# and publishes a GitHub Release so the in-app updater works with one click.
+# Builds the complete portable Chiaki-Zero Windows package, tests it, and publishes it as a GitHub Release.
+# The release stays a draft until the package is complete, and a published one is never changed: the app offers
+# it to players the moment it is public.
+#
+# Only the zip is published, never the bare chiaki.exe. Versions up to v2.2.0 install any .exe they find over
+# the old one, while the libraries next to it change with every build. Without an .exe they open the download page.
 
 on:
   push:
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.0.0)'
+        description: 'New release tag, such as v1.2.3'
         required: true
-        default: 'v2.0.0'
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   release-windows:
-    name: Build & Publish Windows chiaki.exe
+    name: Build & Publish Windows package
     runs-on: windows-latest
     env:
       sdl2_compat_tag: 2.32.74
+      # The scripts use this variable, because text from outside inside ${{ }} would run as part of the script
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      PACKAGE: Chiaki-Zero-Windows-x64.zip
     defaults:
       run:
         shell: msys2 {0}
@@ -36,6 +46,28 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+
+      - name: Check that this is a new release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The release tag must look like v1.2.3"
+            exit 1
+          fi
+          draft=$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.tagName == env.TAG) | .isDraft')
+          if [ -n "$draft" ] && [ "$draft" != "true" ]; then
+            echo "::error::$TAG is already published. Use a new version number."
+            exit 1
+          fi
+          # An annotated tag has a second line, with the commit it points to
+          commit=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | tail -n 1 | cut -f 1)
+          if [ -n "$commit" ] && [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $TAG already exists on commit $commit, but this run builds $GITHUB_SHA."
+            exit 1
+          fi
 
       - uses: msys2/setup-msys2@v2
         with:
@@ -101,17 +133,11 @@ jobs:
 
       - name: Configure
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          VER="${TAG#v}"
           cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release \
             -DCHIAKI_ENABLE_CLI=OFF \
             -DCHIAKI_ENABLE_TESTS=ON \
-            -DCHIAKI_VERSION_OVERRIDE="${VER}" \
-            -DCHIAKI_FORK_SOURCE_URL="https://github.com/${{ github.repository }}"
+            -DCHIAKI_VERSION_OVERRIDE="${TAG#v}" \
+            -DCHIAKI_FORK_SOURCE_URL="https://github.com/$GITHUB_REPOSITORY"
 
       - name: Build chiaki and chiaki-unit
         run: |
@@ -124,15 +150,45 @@ jobs:
       - name: Package complete portable Windows app
         run: bash scripts/package-windows-x64.sh
 
-      - name: Publish GitHub Release
+      - name: Test the packaged app
         shell: pwsh
+        run: |
+          node test/qml/systemadvice.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Without the build tools in PATH, so that a library missing from the package is noticed
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $exe = Get-Item 'Chiaki-Zero-Windows-x64\chiaki.exe'
+          $test = Start-Process $exe.FullName -ArgumentList '--test-stream-profiles' -NoNewWindow -Wait -PassThru
+          if ($test.ExitCode -ne 0) {
+            Write-Output "::error::The packaged chiaki.exe failed its self-test with exit code $($test.ExitCode)"
+            exit 1
+          }
+          $expected = $env:TAG.Substring(1) + '.0'
+          if ($exe.VersionInfo.FileVersion -ne $expected) {
+            Write-Output "::error::chiaki.exe has version $($exe.VersionInfo.FileVersion), expected $expected"
+            exit 1
+          }
+
+      - name: Publish GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            **Updating from 2.2.0 or older needs one full download:** get `Chiaki-Zero-Windows-x64.zip` below and unzip it to a new folder. Your settings and consoles are kept.
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag Chiaki-Zero-Windows-x64.zip build/gui/chiaki.exe --clobber
-          } else {
-            gh release create $tag Chiaki-Zero-Windows-x64.zip build/gui/chiaki.exe --title "Chiaki-Zero $tag" --generate-notes
-          }
+          set -euo pipefail
+          draft=$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.tagName == env.TAG) | .isDraft')
+          case "$draft" in
+            '') gh release create "$TAG" "$PACKAGE" --draft --target "$GITHUB_SHA" --title "Chiaki-Zero $TAG" --notes "$NOTES" --generate-notes ;;
+            true) # left by a run that failed, or prepared by hand
+              gh release edit "$TAG" --target "$GITHUB_SHA"
+              gh release upload "$TAG" "$PACKAGE" --clobber ;;
+            *) echo "::error::$TAG was published in the meantime"; exit 1 ;;
+          esac
+          expected="true $PACKAGE:$(stat -c %s "$PACKAGE")"
+          actual=$(gh release view "$TAG" --json isDraft,assets --jq '"\(.isDraft) \([.assets[] | "\(.name):\(.size)"] | join(" "))"')
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::The draft has '$actual', expected '$expected'. It was not published."
+            exit 1
+          fi
+          gh release edit "$TAG" --draft=false
