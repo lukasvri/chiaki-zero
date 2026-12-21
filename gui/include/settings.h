@@ -409,7 +409,7 @@ class Settings : public QObject
 		static QByteArray UpscaleSharpnessToRcasDefine(int pct);	// "0.00" .. "2.00"
 		QString GetSharpenMode() const;
 		void SetSharpenMode(const QString &mode);
-		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("clarity" or "rcas")
+		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("zerowave" or "rcas")
 
 		// Keyboard & mouse play
 		QString GetKbmBindingsJson() const		{ return settings.value("settings/kbm_bindings", QString()).toString(); }
@@ -619,6 +619,14 @@ class Settings : public QObject
 		{
 			if(!rendererRestarted)
 				settings.setValue("settings/vulkan_startup_pending", pending);
+		}
+		// Launches that found the marker above still set since a stream last ran well. Vulkan gets a second try, then OpenGL is saved
+		// (PlanVulkanStartup in picturelogic.h).
+		int GetVulkanStartupFailures() const { return settings.value("settings/vulkan_startup_failures", 0).toInt(); }
+		void SetVulkanStartupFailures(int failures)
+		{
+			if(!rendererRestarted && failures != GetVulkanStartupFailures())
+				settings.setValue("settings/vulkan_startup_failures", failures);
 		}
 		void Sync();
 

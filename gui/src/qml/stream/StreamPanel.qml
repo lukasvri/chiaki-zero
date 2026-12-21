@@ -1174,7 +1174,7 @@ FocusScope {
                             title: qsTr("More picture settings")
 
                             PanelRow {
-                                visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
+                                visible: [3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0 // Fast always uses Classic
                                 title: qsTr("Detail filter")
                                 wide: true
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5

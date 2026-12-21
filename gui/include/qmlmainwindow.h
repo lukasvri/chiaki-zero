@@ -3,6 +3,7 @@
 #include "streamsession.h"
 #include "settings.h"
 #include "displayrefresh.h"
+#include "picturelogic.h"
 
 #include <QMutex>
 #include <QAtomicInteger>
@@ -311,6 +312,9 @@ private:
     void drainRenderThread();
     void sync();
     void beginFrame();
+    void handleQuickHoldFailure(VkResult result, bool submitted, qint64 begin_us);
+    void retryQuickHold();
+    void endProcessSoon();
     void endFrame();
     void render();
     // Clears the Vulkan startup marker once Vulkan has presented a frame; callable from any thread
@@ -379,10 +383,12 @@ private:
     // Percent of the RCAS hook actually in use (set by render() only after a successful rebuild), for the
     // stats overlay label, so a failed parse never shows a percent that is not applied.
     std::atomic<int> balanced_rcas_applied_pct{100};
-    // Published by render() for every frame with a picture: RenderFlag bits + the upscaler it used.
+    // The filter of that hook. Not always the one from the settings, see DetailFilterFor in picturelogic.h.
+    std::atomic<DetailFilter> applied_detail_filter{DetailFilter::ZeroWave};
+    // Published by render() for every frame with a picture: RenderFlag bits + the main scaler it used.
     enum RenderFlag { RenderValid = 1, RenderCfl = 2, RenderDeband = 4, RenderRcas = 8, RenderOtherHook = 16, RenderAntiring = 32 };
     std::atomic<int> render_flags{0};
-    std::atomic<const char *> render_upscaler_name{nullptr};
+    std::atomic<const char *> render_scaler_name{nullptr};
     QTimer *upscale_sharpness_debounce = nullptr;
     bool event(QEvent *event) override;
     QObject *focusObject() const override;
@@ -554,6 +560,9 @@ private:
     QOpenGLFramebufferObject *quick_fbo = {};
     VkSemaphore quick_sem = VK_NULL_HANDLE;
     uint64_t quick_sem_value = 0;
+    QAtomicInteger<int> quick_hold_timed_out = 0; // the GPU has not finished the hand-over that signals quick_sem_value
+    int quick_hold_failures = 0; // in a row, render thread only (beginFrame)
+    qint64 quick_hold_failure_first_us = 0;
     VkImage quick_vk_image = VK_NULL_HANDLE;
     bool quick_frame = false;
     QAtomicInteger<int> quick_need_sync = 0;
@@ -585,7 +594,9 @@ private:
     qint64 next_buffered_update_us = 0;
     qint64 last_buffered_interval_us = 0;
     QString renderer_fallback_reason;
+    QString startup_notice; // Vulkan is tried again after an unclean exit, shown by show()
     QTimer *vulkan_video_startup_timer = nullptr;
+    QTimer *vulkan_video_proven_timer = nullptr; // runs from the first picture of a stream
     QAtomicInteger<int> vulkan_startup_confirmed = 0;
     VkPhysicalDeviceProperties vk_device_props = {};
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
@@ -596,12 +607,12 @@ private:
     const struct pl_hook *cfl_hook = nullptr;
     // Optional user-supplied mpv/libplacebo .glsl hook (CHIAKI_EXP_EXTRA_HOOK, e.g. SSimSuperRes.glsl).
     const struct pl_hook *extra_post_hook = nullptr;
-    // 0 = ZeroWave-43, 1 = RCAS
+    // Detail filter setting: 0 = ZeroWave-43, 1 = RCAS
     std::atomic<int> sharpen_mode_idx{0};
     // Balanced-only sharpen hook with substituted SHARPNESS (render thread only).
     const struct pl_hook *balanced_rcas_hook = nullptr;
     int balanced_rcas_built_pct = 100;
-    int balanced_rcas_built_mode = 0;
+    DetailFilter detail_filter_built = DetailFilter::ZeroWave;
 
     struct {
         PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;

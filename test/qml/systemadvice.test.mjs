@@ -74,6 +74,10 @@ test("Match refresh: explains the display rate", () => {
     assert.doesNotMatch(A.matchRefresh({ ...laptop, displayHz: 75 }).reason, /120/);
     assert.match(A.matchRefresh({ ...laptop, displayHz: 100 }).reason, /60 Hz/);
     assert.match(A.matchRefresh({ ...laptop, displayHz: 50 }).reason, /below 60/);
+    // Windows reports 239.76, 119.88 and 59.94 Hz as 239, 119 and 59: these fit too
+    for (const hz of [239, 119, 59])
+        assert.match(A.matchRefresh({ ...laptop, displayHz: hz }).reason, new RegExp(`^${hz} Hz already shows`));
+    assert.match(A.matchRefresh({ ...laptop, displayHz: 143 }).reason, /switches to 120 Hz/);
     assert.equal(A.matchRefresh(deck), null); // the switch exists on Windows only
 });
 

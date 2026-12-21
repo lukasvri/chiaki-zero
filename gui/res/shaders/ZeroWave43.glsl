@@ -8,7 +8,8 @@
 // 3. Two Edge-Width-Gated Monotonic Shock passes between IBP stages: measures 2-pixel edge span along
 //    the Scharr normal so blurred 1080p edges sharpen cleanly while crisp 1-pixel anti-aliased PS5
 //    HUD text and icons stay smooth and natural.
-// 4. Final OUTPUT fallback pass (only when not upscaling): lightweight 1:1 MTF detail pass.
+// 4. Final OUTPUT fallback pass (only when not upscaling): lightweight 1:1 MTF detail pass. It must stay the last
+//    pass: ZeroWaveNativeShader() (gui/src/picturelogic.cpp) cuts it out to run it alone at 1:1.
 //
 // The SHARPNESS define is replaced at load time from the Sharpness slider (0 % loads no hook).
 

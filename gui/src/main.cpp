@@ -16,6 +16,8 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <streamsession.h>
 #include <settings.h>
 #include <adaptivebitrate.h>
+#include <framepacer.h>
+#include <picturelogic.h>
 #include <host.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
@@ -117,6 +119,8 @@ int real_main(int argc, char *argv[])
 		bool ok = true;
 		ok &= Settings::HomeAwaySelfTest();
 		ok &= AbrSelfTest();
+		ok &= FramePacerSelfTest();
+		ok &= PictureSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
 		ok &= SessionLogSelfTest();
@@ -288,6 +292,7 @@ int real_main(int argc, char *argv[])
 		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
 		active_settings->SetRenderBackend(RenderBackend::OpenGL);
 		active_settings->SetVulkanStartupPending(false);
+		active_settings->SetVulkanStartupFailures(0);
 		active_settings->Sync();
 	}
 

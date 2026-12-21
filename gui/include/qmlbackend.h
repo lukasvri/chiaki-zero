@@ -8,6 +8,7 @@
 #include "intelvpp.h"
 #include "frameinterp.h"
 #include "framepacer.h"
+#include "picturelogic.h"
 #include "adaptivebitrate.h"
 #include "appupdater.h"
 
@@ -458,6 +459,8 @@ private:
     QmlSettings *settings_qml = {};
     AppUpdater *updater = {};
     QmlMainWindow *window = {};
+    enum class FrameFilter { None, Smooth, IntelVpp };
+    FrameFilter frame_filter = FrameFilter::None; // what the last frame came out of, frame thread only
     bool original_view_last = false; // decoder side: Smooth / Intel VPP skipped while Original view is on
     StreamSession *session = {};
     QThread *frame_thread = {};
@@ -516,6 +519,7 @@ private:
     QAtomicInteger<int> zc_new_session = 0;     // main thread -> frame thread: a new session started
     std::shared_ptr<D3D11VkBridge> zc_bridge;
     bool zc_path_logged = false;
+    QString zc_cpu_reason;                      // why the last d3d11 frame did not go over the bridge
     QString zc_off_reason;                      // why zc_bridge_wanted is 0 (set with it)
 #endif
     QMutex hw_transfer_state_mutex;
@@ -583,6 +587,7 @@ private:
     QString play_after_id;                      // connect to this host once it is resolvable
     QTimer *play_after_timer = {};
     QString last_video_pipeline, video_path_detail;
+    VideoPathState video_path; // plan of this session, main thread; the counters are added per window
     QVariantMap session_start_settings;
     int fec_failures = 0;
     bool last_input_from_controller = false;

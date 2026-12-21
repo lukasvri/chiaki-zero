@@ -148,11 +148,11 @@ function matchRefresh(sys) {
     var s = info(sys);
     if (!isWindows(s))
         return null;
-    // Same rule as gui/src/displayrefresh.cpp for a 60 fps stream: keep a multiple of 60, else switch to
-    // the highest multiple of 60 that is not above the current rate.
+    // Same rule as RefreshFits in gui/src/picturelogic.cpp for a 60 fps stream: keep a multiple of 60 (Windows
+    // reports 59.94 Hz as 59, 119.88 as 119), else switch to the highest one that is not above the current rate.
     var hz = Math.round(s.displayHz || 0);
     var reason = "";
-    if (hz > 0 && hz % 60 === 0)
+    if (hz > 0 && (hz % 60 === 0 || (hz + 1) % 60 === 0))
         reason = qsTranslate("SystemAdvice", "%1 Hz already shows 30 and 60 fps evenly, so it rarely switches; leaving it on costs nothing.").arg(hz);
     else if (hz >= 60)
         reason = qsTranslate("SystemAdvice", "%1 Hz does not divide evenly by 60: while streaming the display switches to %2 Hz so every frame is shown equally long.")

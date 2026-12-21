@@ -520,11 +520,13 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
 
     if (frame.frame->format == AV_PIX_FMT_NONE)
         return false;
+    frame_filter = FrameFilter::None;
 
 #ifdef Q_OS_WIN
     if (zc_new_session.fetchAndStoreRelaxed(0) != 0) {
         // First frame of a session: pick up the zero-copy bridge, restart its self-check
         zc_path_logged = false;
+        zc_cpu_reason.clear();
         zc_bridge = zc_bridge_wanted.loadRelaxed() ? window->d3d11VkBridge() : nullptr;
         if (zc_bridge)
             zc_bridge->BeginSession();
@@ -551,6 +553,7 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
         AVFrame *processed = nullptr;
         if (frame_interp->Process(frame.frame, &processed)) {
+            frame_filter = FrameFilter::Smooth;
             av_frame_free(&frame.frame);
             frame.frame = processed;
             zeroCopyLogPathOnce(QStringLiteral("path=Smooth 30->60 (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
@@ -566,6 +569,7 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11) {
         AVFrame *processed = nullptr;
         if (intel_vpp->Process(frame.frame, &processed)) {
+            frame_filter = FrameFilter::IntelVpp;
             av_frame_free(&frame.frame);
             frame.frame = processed;
             zeroCopyLogPathOnce(QStringLiteral("path=Intel VPP (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
@@ -659,19 +663,22 @@ bool QmlBackend::tryD3D11VkBridge(ChiakiFfmpegFrame &frame)
             why = zc_off_reason;
         else
             why = QStringLiteral("bridge unavailable");
+        zc_cpu_reason = why;
         zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge off: %1)").arg(why));
         return false;
     }
     if (!zc_bridge->Active()) {
+        zc_cpu_reason = QString::fromStdString(zc_bridge->DisabledReason());
         zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge disabled: %1)")
-                                .arg(QString::fromStdString(zc_bridge->DisabledReason())));
+                                .arg(zc_cpu_reason));
         return false;
     }
     std::string why_not;
     AVFrame *ticket = zc_bridge->Submit(frame.frame, &why_not);
     if (!ticket) {
+        zc_cpu_reason = QString::fromStdString(why_not);
         zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge: %1)")
-                                .arg(QString::fromStdString(why_not)));
+                                .arg(zc_cpu_reason));
         return false;
     }
 
@@ -1976,30 +1983,19 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #endif
     active_decoder = session_info.hw_decoder.isEmpty() ? QStringLiteral("software") : session_info.hw_decoder;
     {
-        // Human-readable decode / present path for the settings and stream panels.
-        QString text;
-        const QString dec = session_info.hw_decoder;
-        if (dec.isEmpty())
-            text = tr("Software decode");
-        else if (dec == QLatin1String("vulkan"))
-            text = tr("Vulkan video decode, zero copy");
+        // Decode / present path for the settings and stream panels: the plan until frames are counted
+        video_path = {};
+        video_path.decoder = session_info.hw_decoder;
+        video_path.hdr = chiaki_codec_is_hdr(session_info.video_profile.codec);
+        video_path.zero_copy = !disable_zero_copy;
 #ifdef Q_OS_WIN
-        else if (dec == QLatin1String("d3d11va")) {
-            if (smooth_frames_wanted)
-                text = tr("Direct3D 11 + Smooth 30→60 (own GPU copy)");
-            else if (intel_vpp->Enabled())
-                text = tr("Direct3D 11 + Intel VSR / noise reduction (own GPU copy)");
-            else if (zc_bridge_wanted.loadRelaxed() && session_info.hw_device_ctx)
-                text = tr("Direct3D 11 + D3D11→Vulkan bridge (zero copy)");
-            else
-                text = tr("Direct3D 11, CPU copy (%1)").arg(zc_off_reason.isEmpty() ? tr("bridge not available") : zc_off_reason);
-        }
+        video_path.smooth = smooth_frames_wanted;
+        video_path.vpp = intel_vpp->Enabled();
+        if (video_path.decoder == QLatin1String("d3d11va"))
+            video_path.zero_copy = zc_bridge_wanted.loadRelaxed() && session_info.hw_device_ctx;
+        video_path.cpu_reason = zc_off_reason;
 #endif
-        else if (dec == QLatin1String("cuda"))
-            text = tr("NVIDIA CUDA decode");
-        else
-            text = tr("Hardware decode (%1)").arg(dec);
-        setLastVideoPipeline(text);
+        setLastVideoPipeline(VideoPathText(video_path));
     }
     stream_stats.clear();
     emit streamStatsChanged();
@@ -2022,7 +2018,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         updater->setStreamActive(true);
     connect(session, &StreamSession::FecFailure, this, [this]() { fec_failures++; });
 
-    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer]() {
+    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, path_counts = VideoPathState()]() mutable {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {
             qCCritical(chiakiGui) << "Session has no FFmpeg decoder";
@@ -2141,6 +2137,15 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             if (!win_start_us)
                 win_start_us = prepare_end_us;
             const qint64 prep_us = prepare_end_us - prepare_begin_us;
+            // Counted per session, unlike the statics above, so the last frames of the session before do not
+            // decide the first video path text of this one.
+            path_counts.frames++;
+            if (D3D11VkBridge::IsTicket(frame.frame) || frame.frame->hw_frames_ctx)
+                path_counts.gpu_frames++;
+            if (frame_filter == FrameFilter::Smooth)
+                path_counts.smooth_frames++;
+            else if (frame_filter == FrameFilter::IntelVpp)
+                path_counts.vpp_frames++;
             if (D3D11VkBridge::IsTicket(frame.frame)) {
                 sum_zc_prep_us += prep_us;
                 n_zc++;
@@ -2190,9 +2195,21 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #endif
                 stats["width"] = frame.frame->width;
                 stats["height"] = frame.frame->height;
-                QMetaObject::invokeMethod(this, [this, stats, log_now]() mutable {
+                QString cpu_reason;
+#ifdef Q_OS_WIN
+                cpu_reason = zc_cpu_reason;
+#endif
+                QMetaObject::invokeMethod(this, [this, stats, log_now, path_counts, cpu_reason]() mutable {
                     // Network numbers live on the main thread with the session object.
                     if (session) {
+                        VideoPathState path = video_path;
+                        path.frames = path_counts.frames;
+                        path.gpu_frames = path_counts.gpu_frames;
+                        path.smooth_frames = path_counts.smooth_frames;
+                        path.vpp_frames = path_counts.vpp_frames;
+                        if (!cpu_reason.isEmpty())
+                            path.cpu_reason = cpu_reason;
+                        setLastVideoPipeline(VideoPathText(path));
                         stats["mbps"] = session->GetMeasuredBitrate();
                         stats["packetLoss"] = session->GetAveragePacketLoss();
                         stats["rttMs"] = session->GetRttMs();
@@ -2256,6 +2273,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 sum_decode_us = max_decode_us = sum_prep_us = max_prep_us = 0;
                 sum_zc_prep_us = sum_other_prep_us = 0;
                 n = lost = n_zc = 0;
+                path_counts = {};
             }
         }
         if (prepare_end_us >= prepare_begin_us && prepare_end_us - prepare_begin_us >= 5000) {
@@ -2268,14 +2286,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             frame.recovered = true;
         }
 
-        if (frame_pacer && !frame.recovered) {
-            frame_pacer->Push({frame, frames_lost});
-            return;
-        }
-        const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        // Recovered frames too: sent directly, they would overtake an older frame that still waits in the pacer
+        // and the picture would step back.
         QmlMainWindow *target_window = window;
-        QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
-            target_window->presentFrame(frame, frames_lost, delivery_us);
+        FramePacer::Deliver(frame_pacer.get(), {frame, frames_lost}, [target_window](FramePacer::Item &item) {
+            const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            QMetaObject::invokeMethod(target_window, [target_window, frame = item.frame, frames_lost = item.frames_lost, delivery_us]() mutable {
+                target_window->presentFrame(frame, frames_lost, delivery_us);
+            });
         });
     }, Qt::QueuedConnection); // queued also from the frame thread itself, so frames held by the decoder keep their order
 
