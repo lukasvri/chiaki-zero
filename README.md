@@ -1,103 +1,77 @@
 <p align="center">
-  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero: Low-Latency PS5 Remote Play with ZeroWave-43 1440p" width="100%" />
+  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero: Low-Latency PS5 Remote Play" width="100%" />
 </p>
 
 <p align="center">
-  <a href="https://github.com/lukasvri/chiaki-zero/releases"><img src="https://img.shields.io/github/v/release/lukasvri/chiaki-zero?style=flat-square&color=0070D1&label=Release" alt="Latest Release" /></a>
-  <a href="https://github.com/lukasvri/chiaki-zero/actions/workflows/release-windows.yaml"><img src="https://img.shields.io/github/actions/workflow/status/lukasvri/chiaki-zero/release-windows.yaml?style=flat-square&label=Windows%20Build" alt="Windows Build" /></a>
-  <a href="COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" /></a>
-  <a href="https://github.com/streetpea/chiaki-ng"><img src="https://img.shields.io/badge/Fork%20of-chiaki--ng-38BDF8?style=flat-square" alt="Fork of chiaki-ng" /></a>
+  <a href="https://github.com/lukasvri/chiaki-zero/releases/latest"><img src="https://img.shields.io/github/v/release/lukasvri/chiaki-zero?style=flat-square&color=0070D1&label=Download" alt="Latest Release" /></a>
+  <a href="https://github.com/lukasvri/chiaki-zero/actions/workflows/ci.yaml"><img src="https://img.shields.io/github/actions/workflow/status/lukasvri/chiaki-zero/ci.yaml?branch=main&style=flat-square&label=Windows%20Build" alt="Windows Build" /></a>
+  <a href="https://github.com/lukasvri/chiaki-zero/releases/latest"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-38BDF8?style=flat-square" alt="Windows 10 / 11" /></a>
+  <a href="COPYING"><img src="https://img.shields.io/badge/Price-Free%20%26%20Open%20Source-16A34A?style=flat-square" alt="Free and Open Source" /></a>
 </p>
 
-**Chiaki-Zero** is a fast, low-latency, plug-and-play Windows fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) built for razor-sharp **1080p to 1440p** PS5 Remote Play on **any modern GPU** (Intel, AMD, or NVIDIA). It ships with our custom real-time **ZeroWave-43** super-resolution shader, zero-copy Vulkan rendering (including a stable D3D11-to-Vulkan bridge on Intel), Bluetooth DualSense haptics, 50 Mbps Tailscale fiber support, per-PC hardware recommendations, and 1-click GitHub auto-updates.
+### Play your PS5 on Windows with a sharper picture, lower lag, and zero setup headaches.
 
-No manual config files required: every setting is built directly into the app UI and the live in-game `F1` panel.
+**Chiaki-Zero** is a free, plug-and-play PS5 Remote Play app for Windows laptops and desktops (works on **Intel, AMD, and NVIDIA**). Just download, unzip, sign in to your PlayStation, and start playing. Every setting lives inside the app and the in-game `F1` menu, with smart recommendations tailored to your PC.
 
 ---
 
-## Why Chiaki-Zero? (vs `chiaki-ng` & PXPlay)
+## How Chiaki-Zero Compares
 
-| Area | Standard `chiaki-ng` | PXPlay (PC) | **Chiaki-Zero** |
+| What matters when playing | **Chiaki-Zero** | Standard `chiaki-ng` | **PXPlay (PC)** |
 |---|---|---|---|
-| **Price & license** | Free, open source (AGPL-3.0) | Paid (€12.99 one-time, closed source) | **Free, open source (AGPL-3.0)** |
-| **1080p -> 1440p clarity** | Standard scaling / legacy FSR | Built-in FSR 1.0 + sharpening | **ZeroWave-43 AA-Safe** exact 4:3 back-projection + CfL v2 + Deband (~0.9 ms GPU) |
-| **Picture controls** | Technical shader names | Post-processing sliders | **2 clean detail filters** (`ZeroWave` / `Classic`) + plain scaling styles (`Smooth` / `Crisp` / `Soft`) |
-| **Decode & render** | Copy/readback or Intel Vulkan decode crashes | Vulkan / D3D11 / D3D12 hardware decode | **Zero-copy Vulkan** + automatic **D3D11-to-Vulkan bridge** on Intel GPUs (zero `DEVICE_LOST`) |
-| **Frame pacing & display** | Fixed refresh, extra GUI queue hops | Frame pacing options | **Direct present dispatch**, **0.6 ms** calm-LAN FramePacer, automatic **144 -> 120 Hz** refresh match |
-| **Packet loss & jitter** | Single lost packet stalls 12-14 ms; 16-bit wrap bug | Standard UDP recovery | **FEC-aware reorder queue** with zero stall + 16-bit sequence wrap fix |
-| **Audio** | 30-40 ms behind video, drops on PSN bursts | Standard audio queue | **Low-latency adaptive queue** (12-24 ms target) + smooth 1-2 % catch-up |
-| **DualSense haptics** | Full haptics over USB, basic rumble over BT | Full haptics over USB, basic rumble over BT | **DualSense Bluetooth haptics** (HID 0x32), 2 ms poll, touchpad clicks-only |
-| **Remote play (Away)** | ~37 s PSN connect, manual bitrate/MTU | Port forwarding or PSN relay | **1-3 s over Tailscale**, **50 Mbps** fiber cap with ABR, automatic **MTU 1280** negotiation |
-| **Setup & updates** | Manual tuning & manual downloads | Multi-platform (Win/Linux/macOS) | **"This PC" hardware advisor**, `F1` live panel, `F2` latency stats, **1-click GitHub updater** |
+| **Price** | **Free** (open source) | Free (open source) | Paid (€12.99 one-time) |
+| **Picture sharpness on 1440p / 4K screens** | **Best** (built-in **ZeroWave-43** keeps games sharp and menus clean) | Basic scaling | Good (FSR 1.0) |
+| **Ease of use** | **Plug & play** with simple choices + automatic "This PC" tips | Technical menus and jargon | Clean, manual tweaks |
+| **Input lag & smoothness** | **Ultra-low delay**, smooth 60 fps pacing, auto 120 Hz screen match | Occasional micro-stutter on 144 Hz screens | Smooth pacing |
+| **Sound sync** | **Tightly synced** with video, no sudden cutouts | Can lag slightly behind video | Good |
+| **Intel laptops & GPUs** | **Works smoothly out of the box** (no driver crashes) | Can crash with Intel Vulkan decode | Works well |
+| **Wireless DualSense haptics** | **Full Bluetooth haptics** + clean touchpad clicks | Basic rumble over Bluetooth (USB for full) | Basic rumble over Bluetooth (USB for full) |
+| **Playing away from home** | **Connects in 1-3 sec** with Tailscale, up to **50 Mbps**, auto-adjusts to your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
+| **Updates** | **1-click update** inside the app | Manual download each time | Built-in updater |
 
 ---
 
-## ZeroWave-43 Super-Resolution (1080p -> 1440p)
+## See the Difference: ZeroWave-43
 
-**ZeroWave-43 AA-Safe** is a pure-math real-time GLSL super-resolution shader built specifically for PS5 1080p streams on 1440p displays. Instead of naive edge sharpening, it compares the upscaled frame directly against the original 1080p linear-light source using exact 4:3 area-overlap back-projection and 2-pixel edge-width gating, restoring real texture detail while keeping anti-aliased PS5 HUDs clean and dark skies noise-free.
-
-| Test Scene (1080p -> 1440p) | Lanczos AR 0.65 | **ZeroWave-43 AA-Safe** | Gain |
-|---|---:|---:|---:|
-| **Realistic 4x-MSAA PS5 Stream (50 Mbps HEVC)** | 28.70 dB | **33.13 dB** | **+4.43 dB** |
-| **Open-World 3D Game** | 46.48 dB | **50.24 dB** | **+3.76 dB** |
-| **Architecture + HUD** | 30.82 dB | **36.18 dB** | **+5.36 dB** |
-| **Real Artwork / Detailed Graphics** | 33.54 dB | **36.63 dB** | **+3.09 dB** |
-| **Dark Sky Noise (8-bit RMSE, lower = cleaner)** | 0.298 | **0.298** | **0.000 (clean)** |
+PS5 Remote Play streams at 1080p, which often looks soft or blurry on modern 1440p and 4K monitors. **ZeroWave-43** restores fine textures like grass, foliage, and sharp edges in real time while keeping PS5 text, menus, and dark night skies clean and natural.
 
 <p align="center">
-  <img src="docs/assets/zerowave43-comparison.png" alt="4x zoomed pixel comparison: Native 1440p vs Lanczos AR 0.65 vs ZeroWave-43" width="100%" />
+  <img src="docs/assets/zerowave43-comparison.png" alt="4x zoomed comparison: Native 1440p vs Standard Scaling vs ZeroWave-43" width="100%" />
 </p>
 
----
-
-## Video & Render Pipeline
-
-```mermaid
-flowchart LR
-    PS5["PS5 / PS5 Pro<br/>1080p HEVC"] --> NET["Takion UDP<br/>FEC-Aware Reorder + MTU 1280"]
-    NET --> DEC["Zero-Copy Decode<br/>D3D11-to-Vulkan / Vulkan Video"]
-    DEC --> PACE["Adaptive Frame Pacer<br/>0.6 ms Floor · Direct Present"]
-    PACE --> PL["libplacebo GPU Chain<br/>Deband + CfL v2 + ZeroWave-43"]
-    PL --> DISP["Display Output<br/>Auto 120 Hz Refresh Match"]
-```
+*Left: Native 1440p · Middle: Standard scaling (blurry edges and menus) · Right: **ZeroWave-43** from a 1080p stream.*
 
 ---
 
-## Quickstart (Windows)
+## Get Started in 60 Seconds
 
-1. **Download `Chiaki-Zero-Windows-x64.zip`** from [**Releases**](https://github.com/lukasvri/chiaki-zero/releases), unzip it anywhere, and launch **`chiaki.exe`**. All required DLLs are bundled.
-2. **Sign in & add your PS5** using the built-in onboarding wizard.
-3. **Apply "This PC" recommendations** (optional): open **Settings -> Stream** to see settings tailored to your GPU, monitor, and network.
-4. **Tune picture live while playing:** Press **`F1`** -> **Picture** to switch between **ZeroWave** and **Classic**, pick a scaling style (**Smooth / Crisp / Soft**), and adjust sharpness live.
-5. **Stay up to date with 1 click:** Open **Settings -> About -> Updates** and click **Check for updates** -> **Install & restart**. Chiaki-Zero backs up your previous `.exe` automatically before restarting.
+1. **Download [`Chiaki-Zero-Windows-x64.zip`](https://github.com/lukasvri/chiaki-zero/releases/latest)** from Releases.
+2. **Unzip anywhere** and double-click **`chiaki.exe`** (everything needed is already included).
+3. **Sign in & pick your PS5** with the guided setup.
+4. **Optional:** Open **Settings -> Stream** to apply the automatic **"This PC"** recommendations for your laptop or desktop.
 
-### In-Game Shortcuts
-- **`F1`**: Quick in-game settings panel (Picture, Sound, Controls, Session)
-- **`F2`**: Live pipeline & latency statistics overlay
-- **`Ctrl+R`**: Instant A/B picture mode toggle (*Normal* / *No filter* / *Original 1:1*)
+### Handy In-Game Shortcuts
+- **`F1`**: Open quick settings while playing (switch **ZeroWave / Classic**, adjust sharpness, sound, or controls live)
+- **`F2`**: Show live connection speed, delay, and smoothness
+- **`Ctrl + R`**: Instantly compare **Enhanced** vs **Original** picture while playing
 - **`F11`**: Toggle fullscreen
 
----
-
-## Ultra-Fast Remote Play with Tailscale (1-3 s connect)
-
-Instead of waiting ~25 seconds for PSN hole punching, you can connect directly to your PS5's local IP over **Tailscale** at up to **50 Mbps**:
-
-1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on an always-on PC in the same home network as your PS5 (it discovers the PS5 passively without waking it, advertises a `/32` route, and checks direct UDP vs DERP relay).
-2. Approve the `/32` route in your Tailscale admin console.
-3. Add your PS5's LAN IP as a manual console in **Chiaki-Zero**.
-4. Chiaki-Zero automatically detects Tailscale routes, requests tunnel-safe **MTU 1280** from the PS5, and keeps your Away profile (up to **50 Mbps** with Adaptive Bitrate) active.
+### Easy Updates
+Open **Settings -> About -> Updates** and click **Check for updates -> Install & restart**. Chiaki-Zero updates itself and keeps a backup of your previous version automatically.
 
 ---
 
-## Staying in Sync with `chiaki-ng`
+## Fast Remote Play Away From Home (Optional)
 
-Chiaki-Zero is a direct fork of [`streetpea/chiaki-ng`](https://github.com/streetpea/chiaki-ng) and includes an automated weekly GitHub Action (`.github/workflows/sync-upstream.yaml`) that checks upstream `chiaki-ng` and opens a Pull Request whenever new upstream commits are available.
+Want to play your PS5 from another house or on the road without waiting ~30 seconds for PlayStation Network? Use **Tailscale** for a direct 1-3 second connection at up to **50 Mbps**:
+
+1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on a PC at home on the same network as your PS5.
+2. Approve the route in your Tailscale dashboard.
+3. Add your PS5's home IP in **Chiaki-Zero** once.
+4. Chiaki-Zero automatically recognizes your Tailscale connection, optimizes packet sizes for VPNs, and adjusts video quality smoothly if your internet slows down.
 
 ---
 
-## Licence & Attribution
+## Credits & Open Source
 
-Chiaki-Zero is free software distributed under the **GNU Affero General Public License v3.0 only**, with the OpenSSL exception (see [`COPYING`](COPYING), [`CHANGES-FORK.md`](CHANGES-FORK.md), and [`THIRD-PARTY.md`](THIRD-PARTY.md)).
-
-Based on [chiaki-ng](https://github.com/streetpea/chiaki-ng) by Street Pea and [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki) by Florian Märkl. Not affiliated with or endorsed by Sony Interactive Entertainment.
+Chiaki-Zero is built on top of [`streetpea/chiaki-ng`](https://github.com/streetpea/chiaki-ng) (automatically checked for upstream updates every week) and the original [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki) by Florian Märkl. Distributed free under the **AGPL-3.0** license (see [`COPYING`](COPYING) and [`THIRD-PARTY.md`](THIRD-PARTY.md)). Not affiliated with or endorsed by Sony Interactive Entertainment.
