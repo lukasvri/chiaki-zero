@@ -335,7 +335,7 @@ SettingsPage {
         Repeater {
             model: [
                 { icon: "network", title: qsTr("Play over the internet"),
-                  text: qsTr("Stream from your console when you are away from home, without port forwarding.") },
+                  text: qsTr("Play your console from anywhere over the internet with no router setup required.") },
                 { icon: "power-rest", title: qsTr("Wake over the internet"),
                   text: qsTr("Start the console from rest mode from anywhere.") },
                 { icon: "consoles", title: qsTr("Link without a code"),
@@ -379,7 +379,7 @@ SettingsPage {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.space3
             Layout.topMargin: Theme.space2
-            text: qsTr("Your password is only typed on Sony's own sign-in page. This app keeps a sign-in token on %1, which Sign out removes.").arg(Chiaki.caps.deviceNoun)
+            text: qsTr("Your password is only entered on Sony's official sign-in page. Chiaki-Zero saves only a secure login key on %1, which Sign out deletes.").arg(Chiaki.caps.deviceNoun)
             font.pixelSize: Theme.fontSmall
             color: Theme.textDisabled
             wrapMode: Text.WordWrap
@@ -393,7 +393,7 @@ SettingsPage {
         SettingRow {
             rowId: "streamerMode"
             title: qsTr("Streamer mode")
-            help: qsTr("Hides IP addresses and account IDs on screen.")
+            help: qsTr("Hides your network addresses and PlayStation account IDs on screen.")
             applies: "live"
             value: Chiaki.settings.streamerMode
             defaultValue: false

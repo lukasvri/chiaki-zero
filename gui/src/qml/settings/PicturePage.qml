@@ -87,7 +87,15 @@ SettingsPage {
         SettingRow {
             rowId: "upscaling"
             title: SettingText.title("upscaling")
-            help: SettingText.help("upscaling")
+            help: {
+                switch (Chiaki.settings.videoPreset) {
+                case 0: return qsTr("Fast: lightest on your GPU and battery. Keeps laptops cool and quiet with a slightly softer picture.");
+                case 3: return qsTr("Balanced: sharp 1440p picture with ZeroWave-43, clean colours, and smooth dark skies while staying cool and quiet.");
+                case 4: return qsTr("Best: uses a sharper base filter before ZeroWave-43 for maximum fine detail (grass, textures, text) on 1440p and 4K screens, at slightly higher GPU load.");
+                case 5: return qsTr("Custom: full manual renderer controls for advanced users.");
+                default: return SettingText.help("upscaling");
+                }
+            }
             note: Chiaki.settings.videoPreset === 1 ? qsTr("Currently: Standard (older choice).")
                 : (Chiaki.settings.videoPreset === 2 ? qsTr("Currently: High quality (older choice).") : "")
             applies: "live"
@@ -112,13 +120,13 @@ SettingsPage {
         SettingRow {
             rowId: "customRenderer"
             visible: Chiaki.settings.videoPreset === 5
-            title: qsTr("Custom renderer settings")
-            help: qsTr("Every libplacebo option for Custom upscaling.")
+            title: qsTr("Custom picture settings")
+            help: qsTr("Fine-tune every advanced scaling and colour option manually.")
             applies: "live"
             AppButton {
                 anchors.right: parent.right
                 kind: "secondary"
-                text: qsTr("Custom renderer…")
+                text: qsTr("Open custom settings…")
                 onClicked: root.showPlaceboSettingsDialog()
             }
         }
@@ -212,7 +220,7 @@ SettingsPage {
         SettingRow {
             rowId: "statsLevel"
             title: qsTr("Stream statistics")
-            help: qsTr("Shows bitrate, delay and packet loss on top of the picture (F2 cycles it).")
+            help: qsTr("Shows speed, lag, and connection health on top of the game (F2 cycles it).")
             applies: "live"
             value: Chiaki.settings.statsLevel
             defaultValue: 0
@@ -312,7 +320,7 @@ SettingsPage {
             SettingRow {
                 rowId: "intelVsrMode"
                 title: qsTr("Intel Super Resolution")
-                help: qsTr("Intel driver AI upscaling; costs GPU, adds delay and forces Direct3D 11 decoding.")
+                help: qsTr("Intel driver AI upscaling. Uses more GPU power and adds a little input delay.")
                 applies: "next"
                 value: Chiaki.settings.intelVsrMode
                 defaultValue: 0
@@ -332,7 +340,7 @@ SettingsPage {
             SettingRow {
                 rowId: "intelDenoise"
                 title: qsTr("Intel noise reduction")
-                help: qsTr("Smooths compression noise; costs GPU, adds delay and forces Direct3D 11 decoding.")
+                help: qsTr("Smooths out video noise. Uses more GPU power and adds a little input delay.")
                 applies: "next"
                 value: Chiaki.settings.intelDenoise
                 defaultValue: 0
@@ -353,7 +361,7 @@ SettingsPage {
             SettingRow {
                 rowId: "intelSharpen"
                 title: qsTr("Intel sharpening")
-                help: qsTr("Sharpens before scaling (the upscaler already sharpens); costs GPU, adds delay and forces Direct3D 11 decoding.")
+                help: qsTr("Extra driver sharpening (usually not needed with ZeroWave). Uses more GPU power and adds delay.")
                 applies: "next"
                 value: Chiaki.settings.intelSharpen
                 defaultValue: 0
@@ -380,7 +388,7 @@ SettingsPage {
                 rowId: "smoothFrames"
                 visible: Chiaki.caps.frameInterpolation
                 title: qsTr("Smooth 30 → 60 fps (experimental)")
-                help: qsTr("Draws in-between pictures so 30 fps games move like 60 fps; costs GPU, adds delay and forces Direct3D 11 decoding.")
+                help: qsTr("Makes 30 fps games look closer to 60 fps by generating extra frames. Uses more GPU power and adds input delay.")
                 applies: "next"
                 value: Chiaki.settings.smoothFrames
                 defaultValue: false
@@ -448,7 +456,7 @@ SettingsPage {
                 rowId: "framePacing"
                 visible: Chiaki.caps.framePacer
                 title: qsTr("Frame pacing")
-                help: qsTr("Shows frames at an even rhythm, which removes micro-stutter from network jitter.")
+                help: qsTr("Displays frames at an even rhythm to remove micro-stutter from network jitter.")
                 applies: "next"
                 overrideKey: "CHIAKI_EXP_PACING"
                 value: Chiaki.settings.framePacing
@@ -468,7 +476,7 @@ SettingsPage {
                 rowId: "pacerHoldUs"
                 visible: Chiaki.caps.framePacer && Chiaki.settings.framePacing
                 title: qsTr("Pacer hold time")
-                help: qsTr("How long the pacer may hold a frame; Auto adapts to the measured jitter.")
+                help: qsTr("Maximum time a frame may be held to smooth out jitter. Auto adapts to your connection.")
                 applies: "next"
                 overrideKey: "CHIAKI_EXP_PACER_HOLD_US"
                 value: Chiaki.settings.pacerHoldUs

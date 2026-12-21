@@ -853,7 +853,7 @@ FocusScope {
 
                         ActionButton {
                             Layout.topMargin: Theme.space2
-                            text: streamTab.idrRequested ? qsTr("Requested a fresh picture") : qsTr("Refresh picture (request keyframe)")
+                            text: streamTab.idrRequested ? qsTr("Requested a fresh picture") : qsTr("Refresh picture")
                             enabled: Chiaki.session && Chiaki.session.connected
                             onClicked: {
                                 if (Chiaki.session && Chiaki.session.RequestIDR()) {
@@ -863,7 +863,7 @@ FocusScope {
                             }
                         }
                         InfoLabel {
-                            text: qsTr("Helps when the picture shows smeared blocks after packet loss.")
+                            text: qsTr("Helps clear blurry or blocky video after a brief connection hiccup.")
                         }
                     }
 
@@ -1049,7 +1049,7 @@ FocusScope {
                         PanelRow {
                             title: qsTr("Filters")
                             wide: true
-                            help: Chiaki.window.pictureMode === 1 ? qsTr("No filter: full screen, plain scaling only, no sharpening or deband. %1+R").arg(panel.mod)
+                            help: Chiaki.window.pictureMode === 1 ? qsTr("No filter: full screen with plain scaling only. %1+R").arg(panel.mod)
                                 : Chiaki.window.pictureMode === 2 ? qsTr("Original: the console picture pixel for pixel (1:1), nothing added. %1+R").arg(panel.mod)
                                 : qsTr("Normal: upscaling and sharpening below. %1+R switches").arg(panel.mod)
                             value: Chiaki.window.pictureMode
@@ -1076,10 +1076,10 @@ FocusScope {
                                 if (Chiaki.window.pictureMode !== 0)
                                     return qsTr("Paused in No filter / Original (%1+R)").arg(panel.mod);
                                 switch (Chiaki.settings.videoPreset) {
-                                case 0: return qsTr("Fast: least GPU work (bilinear + sharpening)");
-                                case 3: return qsTr("Balanced: Spline16 + colour edges + ZeroWave-43, recommended");
-                                case 4: return qsTr("Best: lanczos (anti-ringing) + sharp colour edges + sharpening, a little more GPU work");
-                                case 5: return qsTr("Custom: your renderer settings");
+                                case 0: return qsTr("Fast: lightest on your GPU and battery, slightly softer picture");
+                                case 3: return qsTr("Balanced: sharp ZeroWave-43 picture, clean colours, cool and quiet (recommended)");
+                                case 4: return qsTr("Best: sharper base filter + ZeroWave-43 for maximum fine detail, slightly more GPU load");
+                                case 5: return qsTr("Custom: your manual renderer settings");
                                 case 1: return qsTr("Currently: Standard (older choice)");
                                 case 2: return qsTr("Currently: High quality (older choice)");
                                 default: return "";
@@ -1156,7 +1156,7 @@ FocusScope {
                             visible: Chiaki.settings.videoPreset === 5 || (Chiaki.streamStats && Chiaki.streamStats.hdr === true)
                             ActionButton {
                                 visible: Chiaki.settings.videoPreset === 5
-                                text: qsTr("Renderer settings…")
+                                text: qsTr("Open custom settings…")
                                 onClicked: panel.call("openPlaceboSettings")
                             }
                             ActionButton {
@@ -1234,7 +1234,7 @@ FocusScope {
                             PanelRow {
                                 title: SettingText.title("vsync")
                                 help: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("OpenGL: applies after a restart")
-                                      : (Chiaki.caps.framePacer ? qsTr("Off is recommended: frame pacing keeps it smooth")
+                                      : (Chiaki.caps.framePacer ? qsTr("Off is recommended: smooth frame timing already prevents stutter")
                                                                 : qsTr("On avoids tearing; Off gives the lowest delay"))
                                 applies: Chiaki.window.runtimeRendererBackend === 1 ? "restart" : ""
                                 value: Chiaki.settings.vSyncEnabled

@@ -255,7 +255,7 @@ SettingsPage {
             SettingRow {
                 rowId: "rumbleEvents"
                 title: qsTr("Game rumble events")
-                help: qsTr("Also uses the rumble commands the game sends, not only haptics turned into rumble.")
+                help: qsTr("Also plays standard controller rumble from the game, not only converted DualSense haptics.")
                 applies: "live"
                 overrideKey: "CHIAKI_EXP_RUMBLE_EVENTS"
                 value: Chiaki.settings.rumbleEvents
@@ -295,7 +295,7 @@ SettingsPage {
             SettingRow {
                 rowId: "dpadTouchEnabled"
                 title: qsTr("D-pad touchpad emulation")
-                help: qsTr("Only needed for controllers without a touchpad.")
+                help: qsTr("Only needed for controllers without a built-in touchpad.")
                 applies: "next"
                 value: Chiaki.settings.dpadTouchEnabled
                 defaultValue: true

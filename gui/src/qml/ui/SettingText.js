@@ -8,7 +8,7 @@ function entry(key, loc) {
     switch (key) {
     case "streamProfile":
         return { title: qsTranslate("SettingText", "Stream profile"),
-                 help: qsTranslate("SettingText", "Sets resolution, frame rate, bitrate, codec and adaptive bitrate together. Picture and audio settings stay separate."),
+                 help: qsTranslate("SettingText", "A ready-made set of resolution, smoothness, and video quality for this location. Picture and sound settings stay separate."),
                  recommended: qsTranslate("SettingText", "Recommended") };
     case "fps":
         return { title: qsTranslate("SettingText", "Frame rate"),
@@ -16,36 +16,36 @@ function entry(key, loc) {
                  recommended: qsTranslate("SettingText", "60 (30 for 30 fps games)") };
     case "bitrate":
         return { title: qsTranslate("SettingText", "Maximum bitrate"),
-                 help: qsTranslate("SettingText", "A lower maximum leaves room for other traffic and helps prevent packet loss."),
-                 recommended: loc === "away" ? qsTranslate("SettingText", "12 Mbps") : qsTranslate("SettingText", "120 Mbps") };
+                 help: qsTranslate("SettingText", "Higher gives a cleaner picture on fast internet. Lower leaves room for other devices and prevents stutter."),
+                 recommended: loc === "away" ? qsTranslate("SettingText", "50 Mbps") : qsTranslate("SettingText", "120 Mbps") };
     case "codec":
         return { title: qsTranslate("SettingText", "Video codec"),
-                 help: qsTranslate("SettingText", "H.265 gives the same picture for far fewer bits and decodes most efficiently on most current GPUs."),
+                 help: qsTranslate("SettingText", "H.265 gives a much sharper picture at the same bitrate and decodes efficiently on modern GPUs."),
                  recommended: "H.265" };
     case "autoBitrate":
         return { title: qsTranslate("SettingText", "Adaptive bitrate"),
-                 help: qsTranslate("SettingText", "If a stream had repeated packet loss while it was busy, the next stream asks for less; clean streams restore the maximum."),
+                 help: qsTranslate("SettingText", "Automatically lowers bitrate if your connection drops packets, and raises it back up when the network is steady."),
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
     case "upscaling":
         return { title: qsTranslate("SettingText", "Upscaling"),
-                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to your screen. Fast: lightest GPU load. Balanced: sharp 1440p picture with clean colours (recommended). Best: maximum detail for 1440p and 4K screens."),
+                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to fit your screen. Fast: lightest and coolest. Balanced: sharp ZeroWave-43 picture with low GPU load (recommended). Best: extra fine texture detail on 1440p and 4K screens for slightly more GPU use."),
                  recommended: qsTranslate("SettingText", "Balanced") };
     // Fast, Balanced and Best. The default lives only in gui/src/settings.cpp (kUpscaleSharpnessDefault);
     // the UI shows it via Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.
     case "upscaleSharpness":
         return { title: qsTranslate("SettingText", "Sharpness"),
-                 help: qsTranslate("SettingText", "How much fine detail is restored after upscaling. Lower looks softer and more natural; higher looks crisper. 0 % turns it off.") };
+                 help: qsTranslate("SettingText", "Controls how strongly ZeroWave-43 restores fine detail. Lower looks softer and more natural; higher looks crisper. 0 % turns it off.") };
     case "deband":
         return { title: qsTranslate("SettingText", "Remove banding"),
                  help: qsTranslate("SettingText", "Smooths visible colour stripes in dark skies and shadows with almost zero GPU cost."),
                  recommended: qsTranslate("SettingText", "On") };
     case "scalingFilter":
         return { title: qsTranslate("SettingText", "Scaling style"),
-                 help: qsTranslate("SettingText", "Smooth (Spline16) is light and clean. Crisp (Lanczos) gives the sharpest 1440p detail. Soft (EWA) smooths diagonal edges at higher GPU cost."),
+                 help: qsTranslate("SettingText", "Smooth is light and clean (recommended). Crisp brings out the finest 1440p details. Soft smooths angled lines at higher GPU cost."),
                  recommended: qsTranslate("SettingText", "Smooth") };
     case "vsync":
         return { title: qsTranslate("SettingText", "VSync"),
-                 help: qsTranslate("SettingText", "Prevents tearing at the cost of a little delay; the app's frame pacing usually makes it unnecessary."),
+                 help: qsTranslate("SettingText", "Stops screen tearing at the cost of a little delay. Usually not needed because frame pacing already keeps motion smooth."),
                  recommended: qsTranslate("SettingText", "Off") };
     case "matchRefresh":
         return { title: qsTranslate("SettingText", "Match display refresh rate"),
@@ -61,7 +61,7 @@ function entry(key, loc) {
                  recommended: qsTranslate("SettingText", "Automatic") };
     case "lowLatencyAudio":
         return { title: qsTranslate("SettingText", "Low-latency audio"),
-                 help: qsTranslate("SettingText", "Keeps the sound buffer small and adapts it to the network."),
+                 help: qsTranslate("SettingText", "Keeps the audio buffer small and adapts automatically to your network."),
                  recommended: qsTranslate("SettingText", "On") };
     default:
         return { title: key, help: "", recommended: "" };

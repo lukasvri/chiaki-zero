@@ -283,14 +283,14 @@ SettingsPage {
         SettingRow {
             rowId: "restoreDefaults"
             title: qsTr("Restore all defaults")
-            help: qsTr("Sets every setting on these pages back to its default; kept: PSN sign-in, your consoles, settings sets, key and controller mappings, custom renderer settings.")
+            help: qsTr("Resets all settings back to default. Your PlayStation sign-in, consoles, profiles, and button mappings are kept.")
             AppButton {
                 anchors.right: parent.right
                 kind: "danger"
                 text: qsTr("Restore defaults…")
                 // destructive: danger styling, Cancel focused (same as deleting a console on the home screen)
                 onClicked: root.showConfirmDialog(qsTr("Restore all defaults?"),
-                    qsTr("All settings go back to their defaults.\nKept: PSN sign-in, your consoles, settings sets,\nkeyboard and controller mappings, custom renderer settings."),
+                    qsTr("All settings go back to their defaults.\nKept: PlayStation sign-in, your consoles, profiles,\nkeyboard and controller mappings, and custom picture settings."),
                     () => page.restoreDefaults(), null,
                     { acceptText: qsTr("Restore defaults"), rejectText: qsTr("Cancel"), danger: true })
             }
@@ -314,7 +314,7 @@ SettingsPage {
             SettingRow {
                 rowId: "logVerbose"
                 title: qsTr("Verbose logging")
-                help: qsTr("Writes much more detail to the log. Use it only while chasing a problem: it costs a little performance.")
+                help: qsTr("Writes extra technical details to the log for troubleshooting. Leave off for normal play.")
                 applies: "next"
                 value: Chiaki.settings.logVerbose
                 defaultValue: false
@@ -329,7 +329,7 @@ SettingsPage {
             SettingRow {
                 rowId: "logSanitize"
                 title: qsTr("Sanitize logs")
-                help: qsTr("Removes account IDs, keys and addresses from log files, so they are safe to share.")
+                help: qsTr("Removes account IDs, keys, and network addresses from log files so they are safe to share.")
                 applies: "next"
                 value: Chiaki.settings.logSanitize
                 defaultValue: true

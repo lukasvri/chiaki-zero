@@ -104,8 +104,8 @@ function renderer(sys) {
         return null;
     return { value: 0, text: "Vulkan",
              reason: isWindows(s)
-                 ? qsTranslate("SystemAdvice", "Vulkan keeps decoded frames on the GPU (no copy through memory) and supports HDR. OpenGL copies every frame.")
-                 : qsTranslate("SystemAdvice", "Vulkan supports HDR and direct frame delivery.") };
+                 ? qsTranslate("SystemAdvice", "Vulkan runs directly on your GPU for lowest lag and full HDR support. OpenGL is slower.")
+                 : qsTranslate("SystemAdvice", "Vulkan supports HDR and lower display lag.") };
 }
 
 // Settings > Advanced > Direct3D 11 -> Vulkan bridge (Windows only).
@@ -113,7 +113,7 @@ function bridge(sys) {
     if (!isWindows(sys))
         return null;
     return { value: true, text: qsTranslate("SystemAdvice", "On"),
-             reason: qsTranslate("SystemAdvice", "Hands Direct3D 11 decoded frames to Vulkan without copying them.") };
+             reason: qsTranslate("SystemAdvice", "Connects Direct3D 11 video decoding directly to Vulkan on your GPU for lowest lag.") };
 }
 
 // Settings > Advanced > Vulkan video decoding (Intel) (vulkanDecodeMode: 0 Automatic, 1 Always, 2 Never).
@@ -124,7 +124,7 @@ function vulkanDecode(sys) {
     if (!isWindows(s) || s.gpuVendor !== "intel")
         return null;
     return { value: 0, text: qsTranslate("SystemAdvice", "Automatic"),
-             reason: qsTranslate("SystemAdvice", "Automatic decodes with Direct3D 11 and hands frames to Vulkan without a copy (with the Direct3D 11 to Vulkan bridge on). Vulkan decoding (Always) made Intel's Windows driver lose the GPU in testing.") };
+             reason: qsTranslate("SystemAdvice", "Automatic uses Direct3D 11 video decoding with Vulkan on Intel GPUs for best stability, avoiding known Intel Vulkan decoder crashes.") };
 }
 
 // Settings > Stream > Stream profile, per place ("recommended" | "fps30" | "stable").
@@ -133,14 +133,14 @@ function streamProfile(sys, loc) {
     if (loc === "home") {
         if (s.link === "wifi")
             return { value: "stable", text: qsTranslate("SystemAdvice", "Weak connection"),
-                     reason: qsTranslate("SystemAdvice", "This PC is on Wi-Fi: 30 Mbps with adaptive bitrate avoids the bursts of packet loss Wi-Fi gets at 120 Mbps.") };
+                     reason: qsTranslate("SystemAdvice", "This PC is on Wi-Fi: 30 Mbps with auto-adjusted quality avoids stutter and dropped frames on wireless connections.") };
         return { value: "recommended", text: qsTranslate("SystemAdvice", "Recommended"),
                  reason: s.link === "wired"
                      ? qsTranslate("SystemAdvice", "Wired network: the full 120 Mbps gives the cleanest picture.")
                      : "" };
     }
     return { value: "recommended", text: qsTranslate("SystemAdvice", "Recommended"),
-             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps with adaptive bitrate uses fast fiber over Tailscale and lowers automatically on slower links.") };
+             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps with auto-adjusted quality takes advantage of fast fiber over Tailscale and steps down smoothly on slower networks.") };
 }
 
 // Settings > Picture > Match display refresh rate (Windows only).

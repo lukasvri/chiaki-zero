@@ -432,11 +432,11 @@ SettingsPage {
                 rowId: "codec"
                 title: SettingText.title("codec")
                 help: SettingText.help("codec")
-                    + (page.openGl ? " " + qsTr("HDR is not available with the OpenGL renderer (Advanced).") : "")
+                    + (page.openGl ? " " + qsTr("HDR needs the default Vulkan graphics mode (see Advanced).") : "")
                 note: page.vals.codec === 0
                     ? (Chiaki.caps.intelVpp
-                       ? qsTr("Needs far more bits than H.265 for the same picture and decodes through Direct3D 11 on Intel; use only for troubleshooting.")
-                       : qsTr("Needs far more bits than H.265 for the same picture; use only for troubleshooting."))
+                       ? qsTr("Older video format that needs much more internet speed for the same picture. Use only if H.265 has issues.")
+                       : qsTr("Older video format that needs much more internet speed for the same picture. Use only if H.265 has issues."))
                     : (page.vals.codec === 2 ? qsTr("H.265 HDR needs an HDR display with HDR turned on in %1.").arg(Chiaki.caps.osName) : "")
                 noteColor: page.vals.codec === 0 ? Theme.warning : Theme.textSubtle
                 location: page.loc
