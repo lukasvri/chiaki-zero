@@ -234,24 +234,26 @@ SettingsPage {
                 rowId: "sharpenMode"
                 visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
                 title: qsTr("Sharpening filter")
-                help: Chiaki.settings.sharpenMode === "clarity"
-                    ? qsTr("Clarity1440: brings out soft 1080p textures without oversharpening menus and text.")
-                    : (Chiaki.settings.sharpenMode === "ssim"
-                        ? qsTr("SSimSR: 2-pass structural contrast recovery tuned to avoid halos.")
-                        : (Chiaki.settings.sharpenMode === "edgedir"
-                            ? qsTr("EdgeDir: sharpens across edges and smooths diagonal stair-stepping in 3D games.")
-                            : qsTr("RCAS: classic AMD FidelityFX sharpening on fine edges.")))
+                help: Chiaki.settings.sharpenMode === "zerowave"
+                    ? qsTr("ZeroWave-43: exact 4:3 back-projection and edge-width-gated super-resolution tuned for sharp 1440p textures and clean PS5 HUDs.")
+                    : (Chiaki.settings.sharpenMode === "clarity"
+                        ? qsTr("Clarity1440: brings out soft 1080p textures without oversharpening menus and text.")
+                        : (Chiaki.settings.sharpenMode === "ssim"
+                            ? qsTr("SSimSR: 2-pass structural contrast recovery tuned to avoid halos.")
+                            : (Chiaki.settings.sharpenMode === "edgedir"
+                                ? qsTr("EdgeDir: sharpens across edges and smooths diagonal stair-stepping in 3D games.")
+                                : qsTr("RCAS: classic AMD FidelityFX sharpening on fine edges."))))
                 applies: "live"
                 overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
                 value: Chiaki.settings.sharpenMode
-                defaultValue: "clarity"
-                defaultText: "Clarity1440"
-                controlWidth: 380 * Theme.s
-                onResetRequested: Chiaki.settings.sharpenMode = "clarity"
+                defaultValue: "zerowave"
+                defaultText: "ZeroWave"
+                controlWidth: 440 * Theme.s
+                onResetRequested: Chiaki.settings.sharpenMode = "zerowave"
                 SegmentedControl {
-                    readonly property var modes: ["clarity", "ssim", "edgedir", "rcas"]
+                    readonly property var modes: ["zerowave", "clarity", "ssim", "edgedir", "rcas"]
                     width: parent.width
-                    model: ["Clarity1440", "SSimSR", "EdgeDir", "RCAS"]
+                    model: ["ZeroWave", "Clarity", "SSimSR", "EdgeDir", "RCAS"]
                     currentIndex: Math.max(0, modes.indexOf(Chiaki.settings.sharpenMode))
                     onActivated: (i) => Chiaki.settings.sharpenMode = modes[i]
                 }

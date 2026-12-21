@@ -2582,35 +2582,41 @@ static const struct pl_hook *load_rcas_hook_with_sharpness(pl_gpu gpu, const QSt
 
 static int sharpenModeToIdx(const QString &mode)
 {
-    if (mode == QLatin1String("ssim"))
+    if (mode == QLatin1String("clarity"))
         return 1;
-    if (mode == QLatin1String("edgedir"))
+    if (mode == QLatin1String("ssim"))
         return 2;
-    if (mode == QLatin1String("rcas"))
+    if (mode == QLatin1String("edgedir"))
         return 3;
+    if (mode == QLatin1String("rcas"))
+        return 4;
     return 0;
 }
 
 static QString sharpenModeShaderPath(int idx)
 {
     if (idx == 1)
-        return QStringLiteral(":/shaders/SSimSR.glsl");
+        return QStringLiteral(":/shaders/Clarity1440.glsl");
     if (idx == 2)
-        return QStringLiteral(":/shaders/EdgeDir1440.glsl");
+        return QStringLiteral(":/shaders/SSimSR.glsl");
     if (idx == 3)
+        return QStringLiteral(":/shaders/EdgeDir1440.glsl");
+    if (idx == 4)
         return QStringLiteral(":/shaders/RCAS.glsl");
-    return QStringLiteral(":/shaders/Clarity1440.glsl");
+    return QStringLiteral(":/shaders/ZeroWave43.glsl");
 }
 
 static QString sharpenModeLabel(int idx)
 {
     if (idx == 1)
-        return QStringLiteral("SSimSR");
+        return QStringLiteral("Clarity1440");
     if (idx == 2)
-        return QStringLiteral("EdgeDir");
+        return QStringLiteral("SSimSR");
     if (idx == 3)
+        return QStringLiteral("EdgeDir");
+    if (idx == 4)
         return QStringLiteral("RCAS");
-    return QStringLiteral("Clarity1440");
+    return QStringLiteral("ZeroWave-43");
 }
 
 // Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the Balanced
@@ -5986,7 +5992,7 @@ renderer_backend_ready:
         });
     }
     if (qEnvironmentVariableIsSet("CHIAKI_SETTINGS_SELFTEST") || qEnvironmentVariableIsSet("CHIAKI_RCAS_SELFTEST")) {
-        for (int idx = 0; idx <= 3; idx++) {
+        for (int idx = 0; idx <= 4; idx++) {
             const QString sp = sharpenModeShaderPath(idx);
             const struct pl_hook *def_h = (idx == init_smode) ? rcas_hook : load_mpv_hook(placeboGpu(), sp);
             selftestRcasSharpnessHooks(placeboGpu(), def_h, sp);

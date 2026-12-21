@@ -1078,7 +1078,7 @@ FocusScope {
                                     return qsTr("Paused in No filter / Original (%1+R)").arg(panel.mod);
                                 switch (Chiaki.settings.videoPreset) {
                                 case 0: return qsTr("Fast: least GPU work (bilinear + sharpening)");
-                                case 3: return qsTr("Balanced: Spline16 + colour edges + Clarity1440, recommended");
+                                case 3: return qsTr("Balanced: Spline16 + colour edges + ZeroWave-43, recommended");
                                 case 4: return qsTr("Best: lanczos (anti-ringing) + sharp colour edges + sharpening, a little more GPU work");
                                 case 5: return qsTr("Custom: your renderer settings");
                                 case 1: return qsTr("Currently: Standard (older choice)");
@@ -1179,21 +1179,23 @@ FocusScope {
                                 title: qsTr("Sharpening filter")
                                 wide: true
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                                help: Chiaki.settings.sharpenMode === "clarity"
-                                    ? qsTr("Clarity1440: better 1080p to 1440p texture detail")
-                                    : (Chiaki.settings.sharpenMode === "ssim"
-                                        ? qsTr("SSimSR: 2-pass structural detail recovery")
-                                        : (Chiaki.settings.sharpenMode === "edgedir"
-                                            ? qsTr("EdgeDir: directional edge sharpening + diagonal smoothing")
-                                            : qsTr("RCAS: classic edge sharpening")))
+                                help: Chiaki.settings.sharpenMode === "zerowave"
+                                    ? qsTr("ZeroWave-43: exact 4:3 back-projection + AA-safe super-resolution")
+                                    : (Chiaki.settings.sharpenMode === "clarity"
+                                        ? qsTr("Clarity1440: better 1080p to 1440p texture detail")
+                                        : (Chiaki.settings.sharpenMode === "ssim"
+                                            ? qsTr("SSimSR: 2-pass structural detail recovery")
+                                            : (Chiaki.settings.sharpenMode === "edgedir"
+                                                ? qsTr("EdgeDir: directional edge sharpening + diagonal smoothing")
+                                                : qsTr("RCAS: classic edge sharpening"))))
                                 overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
                                 value: Chiaki.settings.sharpenMode
-                                defaultValue: "clarity"
-                                onResetRequested: Chiaki.settings.sharpenMode = "clarity"
+                                defaultValue: "zerowave"
+                                onResetRequested: Chiaki.settings.sharpenMode = "zerowave"
                                 SegmentedControl {
-                                    readonly property var modes: ["clarity", "ssim", "edgedir", "rcas"]
+                                    readonly property var modes: ["zerowave", "clarity", "ssim", "edgedir", "rcas"]
                                     width: parent.width
-                                    model: ["Clarity1440", "SSimSR", "EdgeDir", "RCAS"]
+                                    model: ["ZeroWave", "Clarity", "SSimSR", "EdgeDir", "RCAS"]
                                     currentIndex: Math.max(0, modes.indexOf(Chiaki.settings.sharpenMode))
                                     onActivated: (i) => Chiaki.settings.sharpenMode = modes[i]
                                 }

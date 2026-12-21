@@ -585,7 +585,7 @@ private:
     const struct pl_hook *cfl_hook = nullptr;
     // Optional user-supplied mpv/libplacebo .glsl hook (CHIAKI_EXP_EXTRA_HOOK, e.g. SSimSuperRes.glsl).
     const struct pl_hook *extra_post_hook = nullptr;
-    // 0 = Clarity1440, 1 = SSimSR, 2 = RCAS
+    // 0 = ZeroWave-43, 1 = Clarity1440, 2 = SSimSR, 3 = EdgeDir, 4 = RCAS
     std::atomic<int> sharpen_mode_idx{0};
     // Balanced-only sharpen hook with substituted SHARPNESS (render thread only).
     const struct pl_hook *balanced_rcas_hook = nullptr;
