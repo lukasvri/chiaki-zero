@@ -392,7 +392,7 @@ SettingsPage {
             visible: page.intelGpu
             title: qsTr("Vulkan video decoding (Intel)")
             note: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("Inactive while OpenGL is in use.") : ""
-            help: qsTr("Automatic uses Vulkan decoding on Intel when it is known to work and nothing needs Direct3D 11 (Intel Super Resolution, noise reduction, Smooth 30 → 60).")
+            help: qsTr("Automatic decodes with Direct3D 11 and hands frames to Vulkan without a copy. Always uses Vulkan decoding, which made Intel's Windows driver lose the GPU in testing; try it after a driver update.")
             applies: "next"
             overrideKey: "CHIAKI_VK_DECODE"
             value: Chiaki.settings.vulkanDecodeMode

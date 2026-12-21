@@ -549,6 +549,16 @@ class Settings : public QObject
 		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,
 		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
 		static bool HomeAwaySelfTest();
+		/**
+		 * Intel on Windows, decoder "auto": use Vulkan video decode? effective_mode is
+		 * GetEffectiveVulkanDecodeMode() (0 automatic, 1 always, 2 never), exp_set whether chiaki_exp.txt or
+		 * the environment set CHIAKI_VK_DECODE, failed_before GetIntelVkDecodeFailed(). Automatic means
+		 * Direct3D 11 decode with the D3D11 -> Vulkan bridge: Vulkan decode lost the GPU device on Intel's
+		 * Windows driver (laptop log, v2.1.1, 2026-12-21). reason (optional) says why, for the log.
+		 */
+		static bool IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason = nullptr);
+		/** --test-stream-profiles: IntelVulkanDecodeChoice cases, logs "Decoder selftest ...: PASS/FAIL". */
+		static bool DecoderSelfTest();
 
 		// Adaptive bitrate per place: the configured bitrate is the cap; after a session with repeated
 		// bitrate-related loss the next session asks for less (see adaptivebitrate.h).

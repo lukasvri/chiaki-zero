@@ -635,6 +635,55 @@ bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &
 
 static bool StreamProfileTableMatchesUi();
 
+bool Settings::IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason)
+{
+	bool use = false;
+	QString why;
+	if(exp_set)
+	{
+		use = effective_mode == 1;
+		why = QStringLiteral("CHIAKI_VK_DECODE=%1").arg(use ? 1 : 0);
+	}
+	else if(effective_mode == 1)
+	{
+		use = true;
+		why = QStringLiteral("Vulkan decode set to always");
+	}
+	else if(effective_mode == 2)
+		why = QStringLiteral("Vulkan decode set to never");
+	else if(failed_before)
+		why = QStringLiteral("Vulkan decode lost the GPU device in an earlier session");
+	else
+		why = QStringLiteral("default (Direct3D 11 decode + Vulkan bridge; Vulkan decode lost the device on Intel's Windows driver)");
+	if(reason)
+		*reason = why;
+	return use;
+}
+
+bool Settings::DecoderSelfTest()
+{
+	struct Case { int mode; bool exp; bool failed; bool want; const char *name; };
+	const Case cases[] = {
+		{ 0, false, false, false, "automatic -> d3d11va" },
+		{ 0, false, true, false, "automatic after failure -> d3d11va" },
+		{ 1, false, false, true, "always -> vulkan" },
+		{ 1, false, true, true, "always wins over earlier failure" },
+		{ 2, false, false, false, "never -> d3d11va" },
+		{ 1, true, false, true, "CHIAKI_VK_DECODE=1 -> vulkan" },
+		{ 2, true, false, false, "CHIAKI_VK_DECODE=0 -> d3d11va" },
+	};
+	bool all = true;
+	for(const Case &c : cases)
+	{
+		QString why;
+		const bool got = IntelVulkanDecodeChoice(c.mode, c.exp, c.failed, &why);
+		const bool ok = got == c.want && !why.isEmpty();
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Decoder selftest %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(why));
+	}
+	return all;
+}
+
 bool Settings::HomeAwaySelfTest()
 {
 	bool all = true;

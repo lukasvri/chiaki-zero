@@ -316,7 +316,10 @@ private:
     void guardVulkanVideoStartup();
     void finishVulkanVideoStartup();
     void handleVulkanDeviceLost(const QString &reason);
-    void handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason);
+    // relaunch_with_opengl false: the renderer was fine (the decoder lost the device), relaunch with Vulkan
+    // and show fallback_reason as a notice there (CHIAKI_DECODER_FALLBACK_NOTICE).
+    void handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason,
+                                      bool relaunch_with_opengl = true);
     void applyPendingFrame();
     void queuePendingFrameRelease();
     bool applyPendingFrameIfQueueHasCapacity();
