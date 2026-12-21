@@ -2261,14 +2261,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             frame.recovered = true;
         }
 
-        if (frame_pacer && !frame.recovered) {
-            frame_pacer->Push({frame, frames_lost});
-            return;
-        }
-        const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        // Recovered frames too: sent directly, they would overtake an older frame that still waits in the pacer
+        // and the picture would step back.
         QmlMainWindow *target_window = window;
-        QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
-            target_window->presentFrame(frame, frames_lost, delivery_us);
+        FramePacer::Deliver(frame_pacer.get(), {frame, frames_lost}, [target_window](FramePacer::Item &item) {
+            const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            QMetaObject::invokeMethod(target_window, [target_window, frame = item.frame, frames_lost = item.frames_lost, delivery_us]() mutable {
+                target_window->presentFrame(frame, frames_lost, delivery_us);
+            });
         });
     }, Qt::QueuedConnection); // queued also from the frame thread itself, so frames held by the decoder keep their order
 

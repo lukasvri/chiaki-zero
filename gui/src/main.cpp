@@ -16,6 +16,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <streamsession.h>
 #include <settings.h>
 #include <adaptivebitrate.h>
+#include <framepacer.h>
 #include <host.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
@@ -117,6 +118,7 @@ int real_main(int argc, char *argv[])
 		bool ok = true;
 		ok &= Settings::HomeAwaySelfTest();
 		ok &= AbrSelfTest();
+		ok &= FramePacerSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
 		return ok ? 0 : 1;
