@@ -345,7 +345,8 @@ The renderer re-applies the preset after a profile switch or import.
   `[netquality] socket rcvbuf requested=N effective=M`.
 - **PSN connect** (ported from other forks):
   - `lib/src/session.c`: over PSN, waits for the control Login success instead of a 10 s Session-ID
-    timeout.
+    timeout. If the RUDP connection or the registration cannot be started, the session quits at once with
+    `CHIAKI_QUIT_REASON_PSN_REGIST_FAILED`.
   - `lib/src/remote/holepunch.c`: asynchronous UPnP (`upnp_wait_discovery` /
     `chiaki_holepunch_upnp_finish`); `state_cond` uses broadcast. It `#define`s `CURLSSLOPT_SCHANNEL_AIA`
     if the curl headers lack it.

@@ -21,6 +21,46 @@
 
 #include "test_log.h"
 
+// The two steps of a PSN link that can fail before anything is sent.
+static bool rudp_init_fails, regist_start_fails;
+static unsigned int regist_cleanups; // of a registration that never started
+
+static ChiakiRudp test_rudp_init(chiaki_socket_t *sock, ChiakiLog *log)
+{
+	return rudp_init_fails ? NULL : chiaki_rudp_init(sock, log);
+}
+
+static ChiakiErrorCode test_regist_start(ChiakiRegist *regist, ChiakiLog *log, const ChiakiRegistInfo *info, ChiakiRegistCb cb, void *cb_user)
+{
+	return regist_start_fails ? CHIAKI_ERR_THREAD : chiaki_regist_start(regist, log, info, cb, cb_user);
+}
+
+static void test_regist_stop(ChiakiRegist *regist)
+{
+	if(regist_start_fails)
+		regist_cleanups++;
+	else
+		chiaki_regist_stop(regist);
+}
+
+static void test_regist_fini(ChiakiRegist *regist)
+{
+	if(regist_start_fails)
+		regist_cleanups++;
+	else
+		chiaki_regist_fini(regist);
+}
+
+#define chiaki_rudp_init test_rudp_init
+#define chiaki_regist_start test_regist_start
+#define chiaki_regist_stop test_regist_stop
+#define chiaki_regist_fini test_regist_fini
+#include "../lib/src/session.c"
+#undef chiaki_rudp_init
+#undef chiaki_regist_start
+#undef chiaki_regist_stop
+#undef chiaki_regist_fini
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -237,6 +277,27 @@ static MunitResult test_psn_regist_cancel(const MunitParameter params[], void *d
 	munit_assert_int(link_over_psn(true), ==, CHIAKI_QUIT_REASON_STOPPED);
 	return MUNIT_OK;
 }
+
+// A link that could not even start failed as well: at once, and never reported as linked.
+static MunitResult test_psn_regist_not_started(const MunitParameter params[], void *data)
+{
+	(void)data;
+	const bool rudp = strcmp(munit_parameters_get(params, "step"), "rudp") == 0;
+	rudp_init_fails = rudp;
+	regist_start_fails = !rudp;
+	regist_cleanups = 0;
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	const ChiakiQuitReason reason = link_over_psn(false);
+	const uint64_t took_ms = chiaki_time_now_monotonic_ms() - start;
+	rudp_init_fails = regist_start_fails = false;
+	munit_assert_uint(regist_cleanups, ==, 0);
+	munit_assert_int(reason, ==, CHIAKI_QUIT_REASON_PSN_REGIST_FAILED);
+	munit_assert_uint64(took_ms, <, 5000); // nobody answers the 10 s wait
+	return MUNIT_OK;
+}
+
+static char *regist_steps[] = { "rudp", "regist", NULL };
+static MunitParameterEnum regist_step_params[] = { { "step", regist_steps }, { NULL, NULL } };
 
 // What the player is told when a stream ends.
 static MunitResult test_stream_quit_reason(const MunitParameter params[], void *data)
@@ -595,6 +656,7 @@ MunitTest tests_session[] = {
 	{ "/restart_after_stop", test_restart_after_stop, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_failed", test_psn_regist_failed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_cancel", test_psn_regist_cancel, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/psn_regist_not_started", test_psn_regist_not_started, NULL, NULL, MUNIT_TEST_OPTION_NONE, regist_step_params },
 	{ "/stream_quit_reason", test_stream_quit_reason, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_network_test", test_cancel_network_test, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },

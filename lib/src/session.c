@@ -524,6 +524,9 @@ static void *session_thread_func(void *arg)
 		{
 			CHIAKI_LOGE(session->log, "Initializing rudp failed");
 			CHECK_STOP(quit);
+			// Without it nothing can be registered, and a PSN session has no other way to the console
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
 		}
 	}
 	// PSN Connection
@@ -541,7 +544,15 @@ static void *session_thread_func(void *arg)
 		memcpy(info.psn_account_id, session->connect_info.psn_account_id, CHIAKI_PSN_ACCOUNT_ID_SIZE);
 		info.rudp = session->rudp;
 		info.target = session->connect_info.ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10;
-		chiaki_regist_start(&regist, session->log, &info, regist_cb, session);
+		ChiakiErrorCode regist_err = chiaki_regist_start(&regist, session->log, &info, regist_cb, session);
+		if(regist_err != CHIAKI_ERR_SUCCESS)
+		{
+			// Nothing runs, so there is nothing to wait for, stop or clean up
+			CHIAKI_LOGE(session->log, "Starting PSN regist failed: %s", chiaki_error_string(regist_err));
+			CHECK_STOP(quit);
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
+		}
 		chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, 10000, session_check_state_pred_regist, session);
 		// regist_cb, which this waits for, needs the lock when the time ran out or the session was stopped
 		chiaki_mutex_unlock(&session->state_mutex);
