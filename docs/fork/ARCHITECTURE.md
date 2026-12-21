@@ -373,6 +373,7 @@ These library changes are also active in the Android and Switch front-ends, whic
   - `CHIAKI_RCAS_SELFTEST`, `CHIAKI_ABR_SELFTEST=1`, `CHIAKI_MATCH_REFRESH=0`.
   - `CHIAKI_VERBOSE_LOG_NOISE=1`, `CHIAKI_ENABLE_PENDING_OVERFLOW=0`, `CHIAKI_TEST_QUEUE_DEPTH`.
   - `CHIAKI_FORCE_VULKAN_FALLBACK` and `CHIAKI_FORCE_VULKAN_FALLBACK_REASON`: set internally on relaunch.
+  - `CHIAKI_UPDATE_TRIAL`, `CHIAKI_UPDATE_NOTICE`: set by the updater for the process it starts (section 9.2).
   - `CHIAKI_DEFAULT_THREADS`, `FRAMEINTERP_PROFILE`, `QT_FORCE_STDERR_LOGGING=1`.
 
 ---
@@ -395,6 +396,38 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **Onboarding:** `OnboardingView.qml` and `AddConsoleWizard.qml` replace the deleted dialogs. PSN sign-in
   is in `PSNTokenDialog.qml`.
 
+### 9.1 Export and import of settings
+- **Export** (`Settings::ExportSettings`) leaves out consoles, addresses and the PlayStation sign-in (`IsPrivateKey`),
+  the updater's repository and the names of settings sets, and marks the file with `export/without_private`.
+  "Export with sign-in and consoles" writes everything, after a warning.
+- **Import of a marked file** goes into the settings set in use, which keeps its consoles and sign-in. A file without
+  the mark replaces the set it came from and switches to it. Both write a backup first.
+- **Never taken from a file:** `settings/update_repo`, because it decides whose program the updater installs.
+- **Never exported or imported:** the state of this PC (`IsPerPcKey`). Add new keys of that kind there.
+- Versions up to 2.2.0 don't know the mark: importing such a file there clears consoles and sign-in, with a backup.
+
+### 9.2 Updates
+`AppUpdater` (`appupdater.cpp`) talks to GitHub and runs the steps; the parts that need no network are in
+`updateinstall.cpp`.
+1. Only the asset `Chiaki-Zero-Windows-x64.zip` with a `sha256:` digest can be installed from the app, and only in an
+   unzipped release whose folder can be changed. Otherwise the button opens the release page. The digest comes from
+   the same release, so it finds damaged downloads, not a stolen GitHub account.
+2. The zip is downloaded to `.update-staging` in the app's folder, compared with size and digest, and unpacked with
+   the `tar.exe` of Windows.
+3. The new `chiaki.exe --check-start` has to exit with 0 and print the version of the release tag. **Every release has
+   to keep this flag.** It loads Qt and the QML modules; it must not depend on settings, the network or timing.
+4. `UpdateFolder::Swap` moves the old files to `previous-version.new` and the new ones in, the exe last. The file list
+   is in `manifest.json` before the first move. Any failure undoes the swap; after a crash
+   `RecoverInterruptedUpdate` does it at the next start, before Qt loads its plugins.
+5. The old process hides its window and starts the new version, which writes `.update-staging/started` once its window
+   has been on screen for a second. If it exits first or needs more than 30 s, the old process stops it, puts its own
+   files back, starts again and shows a message.
+6. After the old process has ended, the new one renames `previous-version.new` to `previous-version` and deletes the
+   download. `.update.lock` keeps two copies of the app from doing this at the same time.
+
+Files that are not in the package stay where they are. That includes files of an older version that a new release no
+longer has.
+
 ---
 
 ## 10. Self-tests
@@ -404,6 +437,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the RCAS hook at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
+| `chiaki.exe --test-stream-profiles` | Settings migrations, export and import, adaptive bitrate, decoder choice, and the updater's file swap (in temporary folders and a settings store of its own) | `main.cpp`, `settings.cpp`, `adaptivebitrate.cpp`, `updateinstall.cpp` |
+| `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
 | Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
 
@@ -419,6 +454,7 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 | `[render]` `[upscale]` `[gpu_pass]` `[display]` `[colour]` `[pace]` `[drop]` `[present]` | `gui/src/qmlmainwindow.cpp` |
 | `[latency]` | `qmlbackend.cpp`, `qmlmainwindow.cpp`, `intelvpp.cpp` |
 | `[decode]` `[zerocopy]` `[location]`, `Frame pacing: jitter grid`, `Adaptive bitrate [...]` | `gui/src/qmlbackend.cpp` |
+| `[updater]` | `appupdater.cpp`, `updateinstall.cpp` |
 | `ABR selftest` | `gui/src/adaptivebitrate.cpp` |
 | `[audio]` `[haptics]` | `gui/src/streamsession.cpp` |
 | `[input]` | `controllermanager.cpp`, `streamsession.cpp`, `kbminput.cpp` |
@@ -441,7 +477,8 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 - Windows (MSYS2 UCRT64): `powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 check` builds and runs all
   checks; output `build/gui/chiaki.exe`. The packages are listed in `.github/workflows/ci.yaml`.
 - QML lint: `qmllint <file>` from `gui/src/qml` (warnings about unqualified access are expected).
-- CI: `.github/workflows/ci.yaml` builds Windows x64 (MSYS2), runs `chiaki-unit`, the app's self-test,
+- CI: `.github/workflows/ci.yaml` builds Windows x64 (MSYS2), runs `chiaki-unit`, the app's self-test
+  and start check on the package,
   `qmllint` and a qrc consistency check.
 
 ## 13. Design decisions
