@@ -72,10 +72,45 @@ static MunitResult test_check_candidates_all_sends_fail(const MunitParameter par
 #endif
 }
 
+// A notification comes from outside, so a percent sign in it must not be read as a printf format.
+static MunitResult test_payload_with_format_characters(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	const char *payloads[] = {
+		"body={\"action\":\"%s%s%n\",\"localPeerAddr\":,", // cut off, with the missing value that gets repaired
+		"body={\"action\":\"%s%s%n\",\"localPeerAddr\":{}",
+	};
+	for(size_t i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++)
+	{
+		ChiakiLogSniffer sniffer;
+		chiaki_log_sniffer_init(&sniffer, CHIAKI_LOG_ALL, NULL);
+		json_object *message = json_tokener_parse("{\"body\":{\"data\":{\"sessionMessage\":{}}}}");
+		munit_assert_not_null(message);
+		munit_assert_int(json_pointer_set(&message, "/body/data/sessionMessage/payload", json_object_new_string(payloads[i])), ==, 0);
+
+		munit_assert_null(session_message_get_payload(chiaki_log_sniffer_get_log(&sniffer), message));
+		munit_assert_not_null(strstr(chiaki_log_sniffer_get_buffer(&sniffer), "%s%s%n"));
+
+		json_object_put(message);
+		chiaki_log_sniffer_fini(&sniffer);
+	}
+	return MUNIT_OK;
+}
+
 MunitTest tests_holepunch[] = {
 	{
 		"/check_candidates_all_sends_fail",
 		test_check_candidates_all_sends_fail,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/payload_with_format_characters",
+		test_payload_with_format_characters,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,
