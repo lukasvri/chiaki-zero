@@ -57,7 +57,7 @@ SettingsPage {
         decoder: "auto", useZeroCopy: true, d3d11VkBridge: true, vulkanDecodeMode: 0, intelVkDecodeFailed: false,
         uiMode: 0, showPs4Settings: false, audioVideoDisabled: 0,
         // About
-        logVerbose: false, logSanitize: true
+        logVerbose: false, logSanitize: true, updateCheckOnStart: true
     })
 
     function exportSettings(includePrivate) {
@@ -290,6 +290,20 @@ SettingsPage {
             font.pixelSize: Theme.fontSmall
             color: Theme.textSubtle
             text: Chiaki.updater.releaseNotes
+        }
+
+        SettingRow {
+            rowId: "updateCheckOnStart"
+            title: qsTr("Check for updates at start")
+            help: qsTr("Asks GitHub at most once a day whether a new version exists, and tells you if there is one. GitHub sees your IP address. Nothing is downloaded until you choose it.")
+            value: Chiaki.settings.updateCheckOnStart
+            defaultValue: true
+            defaultText: qsTr("On")
+            onResetRequested: Chiaki.settings.updateCheckOnStart = true
+            Toggle {
+                checked: Chiaki.settings.updateCheckOnStart
+                onToggled: Chiaki.settings.updateCheckOnStart = checked
+            }
         }
     }
 

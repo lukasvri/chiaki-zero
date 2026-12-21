@@ -243,6 +243,17 @@ void QmlSettings::setLogSanitize(bool enabled)
     emit logSanitizeChanged();
 }
 
+bool QmlSettings::updateCheckOnStart() const
+{
+    return settings->GetUpdateCheckOnStart();
+}
+
+void QmlSettings::setUpdateCheckOnStart(bool enabled)
+{
+    settings->SetUpdateCheckOnStart(enabled);
+    emit updateCheckOnStartChanged();
+}
+
 bool QmlSettings::vSyncEnabled() const
 {
     return settings->GetVSyncEnabled();
@@ -2088,6 +2099,7 @@ void QmlSettings::refreshAllKeys()
     emit suspendActionChanged();
     emit logVerboseChanged();
     emit logSanitizeChanged();
+    emit updateCheckOnStartChanged();
     emit vSyncEnabledChanged();
     emit hapticOverrideChanged();
     emit rumbleHapticsIntensityChanged();

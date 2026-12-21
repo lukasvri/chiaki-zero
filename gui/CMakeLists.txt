@@ -70,6 +70,8 @@ set(SOURCE_FILES
 	src/appupdater.cpp
 	include/updateinstall.h
 	src/updateinstall.cpp
+	include/updatenotice.h
+	src/updatenotice.cpp
 	include/restartenv.h
 	src/restartenv.cpp
 	include/qmlcontroller.h

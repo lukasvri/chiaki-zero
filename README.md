@@ -57,7 +57,9 @@ PS5 Remote Play streams at 1080p, which often looks soft or blurry on modern 144
 - **`F11`**: Toggle fullscreen
 
 ### Easy Updates
-Open **Settings -> About -> Updates** and click **Check for updates -> Install & restart**. Chiaki-Zero downloads the complete new version, checks it, replaces its own files and restarts. If the new version does not start, the old one comes back by itself.
+Open **Settings -> About -> Updates** and click **Check for updates -> Install & restart**. Chiaki-Zero downloads the complete new version, checks it, replaces its own files and restarts. If the new version does not start, the old one comes back by itself. If the button says **Open download** instead, get the zip there, close Chiaki-Zero and unzip it over its folder. That is also how you update from version 2.2.0 or older.
+
+Chiaki-Zero also looks for a new version when you start it, at most once a day, and tells you when there is one. For that it asks GitHub, which sees your IP address. Nothing is downloaded until you choose it. Turn it off with **Check for updates at start** in the same place.
 
 **Want your previous version back?** Close Chiaki-Zero, copy everything from the `previous-version` folder into the Chiaki-Zero folder and let Windows replace the files.
 

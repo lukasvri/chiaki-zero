@@ -11,6 +11,7 @@
 #include "picturelogic.h"
 #include "adaptivebitrate.h"
 #include "appupdater.h"
+#include "updatenotice.h"
 
 #include <QObject>
 #include <memory>
@@ -438,10 +439,12 @@ private:
     void updateStreamShortcut();
     QString getExecutable();
     void teardownSession();
+    bool streamRunningOrStarting() const;
 
     Settings *settings = {};
     QmlSettings *settings_qml = {};
     AppUpdater *updater = {};
+    UpdateNotice *update_notice = {};
     QmlMainWindow *window = {};
     enum class FrameFilter { None, Smooth, IntelVpp };
     FrameFilter frame_filter = FrameFilter::None; // what the last frame came out of, frame thread only

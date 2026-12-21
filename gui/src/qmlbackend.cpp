@@ -341,6 +341,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     , settings(settings)
     , settings_qml(new QmlSettings(settings, this))
     , updater(new AppUpdater(settings, this))
+    , update_notice(new UpdateNotice(updater, settings, [this]() { return streamRunningOrStarting(); }, this))
     , window(window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
@@ -372,6 +373,11 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         }
     });
     psn_connection_thread.start();
+
+    connect(update_notice, &UpdateNotice::found, this, [this](const QString &version) {
+        emit notice(QStringLiteral("info"), tr("Update available"),
+                    tr("Version %1 is out. You can get it under Settings > About.").arg(version), QStringLiteral("openSettings:about"));
+    });
 
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
@@ -794,6 +800,13 @@ void QmlBackend::teardownSession()
     session_started = false;
 }
 
+bool QmlBackend::streamRunningOrStarting() const
+{
+    const QString phase = connect_progress.value(QStringLiteral("phase")).toString();
+    return session || autoConnect() || reconnecting_session || resume_session || !play_after_id.isEmpty()
+        || (phase != QLatin1String("idle") && phase != QLatin1String("failed") && phase != QLatin1String("registered"));
+}
+
 QmlMainWindow *QmlBackend::qmlWindow() const
 {
     return window;
@@ -889,6 +902,7 @@ void QmlBackend::profileChanged()
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hostsChanged);
     settings_qml->setSettings(settings);
     updater->setSettings(settings);
+    update_notice->setSettings(settings);
     discovery_manager.SetSettings(settings);
     window->setSettings(settings);
     setupPsnTimers(); // also restores this profile's discovery choice
