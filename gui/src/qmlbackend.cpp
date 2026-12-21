@@ -12,6 +12,7 @@
 #include "controllermanager.h"
 #include "psnaccountid.h"
 #include "psntoken.h"
+#include "playertext.h"
 #include "systemdinhibit.h"
 #include "chiaki/remote/holepunch.h"
 #ifdef Q_OS_MACOS
@@ -366,6 +367,8 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
+    // Host names that are addresses follow streamer mode at once
+    connect(settings_qml, &QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged);
     connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
     // The render thread reads the Balanced scaler from a cache (C6); refresh it when these change live.
     connect(settings_qml, &QmlSettings::balancedUpscalerChanged, window, &QmlMainWindow::updatePlacebo);
@@ -1123,7 +1126,8 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
         if (entries) {
             QVariantMap m = entry_for(server);
             m["manual"] = true;
-            m["name"] = server.registered ? server.registered_host.GetServerNickname() : host.GetHost();
+            m["name"] = PlayerVisibleName(server.registered ? server.registered_host.GetServerNickname() : QString(),
+                                          host.GetHost(), settings->GetStreamerMode());
             m["address"] = host.GetHost();
             m["canWake"] = server.registered;
             m["canHide"] = false;
@@ -2514,7 +2518,7 @@ bool QmlBackend::wakeUpHostId(const QString &id)
         return false;
     }
     emit notice(QStringLiteral("info"), tr("Wake-up sent"),
-                tr("%1 is starting. This can take up to half a minute.").arg(nickname.isEmpty() ? server.GetHostAddr() : nickname), QString());
+                tr("%1 is starting. This can take up to half a minute.").arg(displayNameOf(server)), QString());
     return true;
 }
 
@@ -2738,7 +2742,8 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
             message = tr("The console did not answer. Keep Settings → System → Remote Play → Link Device open on the console while linking.");
         else if (reason == QLatin1String("unreachable"))
             message = regist_broadcast ? tr("No console answered on the local network.")
-                                       : tr("Could not reach the console at %1.").arg(regist_address);
+                    : settings->GetStreamerMode() ? tr("Could not reach the console.")
+                                                  : tr("Could not reach the console at %1.").arg(regist_address);
         else if (reason == QLatin1String("psnFailed"))
             message = tr("The console rejected the PlayStation account. Sign in to PlayStation Network again and retry.");
         else
@@ -2876,7 +2881,7 @@ void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_i
     }
     // D5: the address decides where the console is saved (LAN console: no manual entry), not a stale dialog state.
     regist_dialog_server = {};
-    QString name = address;
+    QString name;
     for (const auto &host : discovery_manager.GetHosts()) {
         if (host.host_addr == address) {
             name = host.host_name;
@@ -2884,7 +2889,8 @@ void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_i
         }
     }
     current_host_id.clear();
-    current_host_name = info.broadcast ? tr("PlayStation console") : name;
+    current_host_name = info.broadcast ? tr("PlayStation console")
+                                       : PlayerVisibleName(name, address, settings->GetStreamerMode());
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
     setProgress(QStringLiteral("registering"), {{"playAfter", playAfter}, {"attempt", 1}, {"maxAttempts", 1}});
     qCInfo(chiakiGui) << "Linking" << (info.broadcast ? QStringLiteral("(broadcast)") : address) << "target" << static_cast<int>(regist_target);
@@ -2921,8 +2927,7 @@ void QmlBackend::autoRegister()
                                      : (server.psn_only ? server.psn_host.GetTarget() : CHIAKI_TARGET_PS5_1);
     current_host_id = server.id;
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
-    current_host_name = server.discovered ? server.discovery_host.host_name
-                      : (server.psn_only ? server.psn_host.GetName() : server.GetHostAddr());
+    current_host_name = displayNameOf(server);
     last_connect_id = QStringLiteral("link:") + server.duid;
     auto_regist_pending = true;
     setProgress(QStringLiteral("registering"), {{"playAfter", auto_regist_play_after}, {"attempt", 1}, {"maxAttempts", 1}});
@@ -3100,16 +3105,14 @@ void QmlBackend::connectToHostId(const QString &id)
     connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
 }
 
-static QString displayNameOf(const QmlBackend *, const QString &discovered_name, const QString &registered_name,
-                             const QString &psn_name, const QString &address)
+QString QmlBackend::displayNameOf(const DisplayServer &server) const
 {
-    if (!discovered_name.isEmpty())
-        return discovered_name;
-    if (!registered_name.isEmpty())
-        return registered_name;
-    if (!psn_name.isEmpty())
-        return psn_name;
-    return address;
+    QString name = server.discovered ? server.discovery_host.host_name : QString();
+    if (name.isEmpty() && server.registered)
+        name = server.registered_host.GetServerNickname();
+    if (name.isEmpty() && server.psn_only)
+        name = server.psn_host.GetName();
+    return PlayerVisibleName(name, server.GetHostAddr(), settings->GetStreamerMode());
 }
 
 void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
@@ -3128,9 +3131,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
     last_connect_id = server.id;
     current_host_id = server.id;
     current_host_ps5 = server.IsPS5();
-    current_host_name = displayNameOf(this, server.discovered ? server.discovery_host.host_name : QString(),
-                                      server.registered ? server.registered_host.GetServerNickname() : QString(),
-                                      server.psn_only ? server.psn_host.GetName() : QString(), server.GetHostAddr());
+    current_host_name = displayNameOf(server);
     qCInfo(chiakiGui).noquote() << "Connect to" << current_host_name << "(" + server.id + ")"
                                 << (server.psn_only ? "via PSN" : server.GetHostAddr());
     if (server.registered && !server.psn_only && !server.discovered && server.GetHostAddr().isEmpty()) {

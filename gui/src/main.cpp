@@ -17,6 +17,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <settings.h>
 #include <adaptivebitrate.h>
 #include <host.h>
+#include <playertext.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
@@ -119,6 +120,7 @@ int real_main(int argc, char *argv[])
 		ok &= AbrSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
+		ok &= PlayerTextSelfTest();
 		return ok ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();

@@ -44,6 +44,8 @@ set(SOURCE_FILES
 	src/settings.cpp
 	include/host.h
 	src/host.cpp
+	include/playertext.h
+	src/playertext.cpp
 	res/resources.qrc
 	include/controllermanager.h
 	src/controllermanager.cpp
