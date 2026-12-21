@@ -48,5 +48,42 @@ test("Add console: no address as a name and no log in streamer mode", () => {
     assert.ok(/id: detailsExpander\s+visible: !wizard\.streamer && /.test(wizard), "\"Show details\" is visible");
 });
 
+// A function of the wizard page, called with streamer mode on or off
+function wizardFunction(name, streamer) {
+    const src = read("AddConsoleWizard.qml").match(new RegExp("^    function " + name + "\\([^]*?^    }", "m"));
+    assert.ok(src, name + " is missing");
+    return new Function("streamer", "qsTr", src[0] + "\nreturn " + name + ";")(streamer, (text) => text);
+}
+
+test("Add console: the address helpers hide the address in streamer mode only", () => {
+    const address = "192.0.2.7";
+    for (const name of ["nameForAddress", "maskedAddress"]) {
+        assert.equal(wizardFunction(name, false)(address), address);
+        const hidden = wizardFunction(name, true)(address);
+        assert.ok(hidden, name + " gives no text");
+        assert.doesNotMatch(hidden, /192/, name);
+    }
+});
+
+test("Add console: the list of found consoles leaves the address out in streamer mode", () => {
+    const list = read("AddConsoleWizard.qml").match(/id: foundRepeater[^]*?subtitle: \{([^]*?)\n {24}\}/);
+    assert.ok(list, "the subtitle of a found console is missing");
+    const subtitle = new Function("wizard", "Theme", "modelData", list[1]);
+    const show = (streamer) => subtitle({ streamer, consoleLabel: () => "PS5" }, { statusText: () => "On" },
+        { ps5: true, state: "ready", address: "192.0.2.7" });
+    assert.match(show(false), /192\.0\.2\.7/);
+    assert.doesNotMatch(show(true), /192/);
+});
+
+// PlayerVisibleName itself is tested by PlayerTextSelfTest
+test("The console list masks names that are addresses, also when streamer mode changes", () => {
+    const backend = readFileSync(join(qmlDir, "../qmlbackend.cpp"), "utf8");
+    const names = backend.match(/^\s*m\["name"\] = .*(?=\n)/gm) || [];
+    assert.ok(names.length > 0, "no names found");
+    assert.deepEqual(names.filter((line) => /GetHostAddr|host_addr|GetHost\(/.test(line) && !line.includes("PlayerVisibleName(")), []);
+    assert.ok(names.some((line) => line.includes("PlayerVisibleName(")), "no name goes through PlayerVisibleName");
+    assert.match(backend, /connect\([^;]*&QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged\)/);
+});
+
 console.log(failed ? failed + " failed" : "all passed");
 process.exit(failed ? 1 : 0);
