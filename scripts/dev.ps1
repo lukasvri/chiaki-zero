@@ -88,6 +88,7 @@ function Invoke-Tests {
 		(Invoke-Logged 'unit' "$build\test\chiaki-unit.exe" @('--log-visible', 'error')),
 		(Invoke-Logged 'app-selftest' "$build\gui\chiaki.exe" @('--test-stream-profiles')),
 		(Invoke-Logged 'system-advice' 'node' @('test/qml/systemadvice.test.mjs')),
+		(Invoke-Logged 'privacy' 'node' @('test/qml/privacy.test.mjs')),
 		(Invoke-Logged 'qmllint' "$ucrt\qmllint.exe" (@('--unqualified', 'disable') + $qml))
 	)
 	$failed = @()

@@ -167,7 +167,7 @@ Item {
                         wrapMode: Text.Wrap
                         color: Theme.textSubtle
                         font.pixelSize: Theme.fontBody
-                        text: qsTr("No account needed. Link the PS5 on this network with the 8-digit code from its Remote Play settings. Playing over the internet is not available this way.")
+                        text: qsTr("For playing on this network. Link the PS5 with the 8-digit code from its Remote Play settings. You also need your PlayStation account ID: sign in once, look it up or type it in.")
                     }
                     AppButton {
                         id: homeButton

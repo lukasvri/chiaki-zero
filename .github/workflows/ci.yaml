@@ -67,6 +67,10 @@ jobs:
         shell: pwsh
         run: node test/qml/systemadvice.test.mjs
 
+      - name: Test what the pages say and show about personal data
+        shell: pwsh
+        run: node test/qml/privacy.test.mjs
+
       - name: Run qmllint
         working-directory: gui/src/qml
         run: |
