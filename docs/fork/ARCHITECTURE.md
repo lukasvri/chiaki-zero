@@ -415,6 +415,7 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 - `.github/workflows/release-windows.yaml` runs for a tag like `v1.2.3`. It refuses a tag that is already published
   or belongs to another commit, tests the packaged app without the build tools in PATH, checks that the file version
   of `chiaki.exe` is the tag (`CHIAKI_VERSION_OVERRIDE`), uploads to a draft, reads the draft back and publishes it.
+  A draft prepared by hand for the tag keeps its text; the line about updating from 2.2.0 or older is put in front.
 - Only `Chiaki-Zero-Windows-x64.zip` is published. Versions up to 2.2.0 put a bare `chiaki.exe` over the old one next
   to old libraries; without an `.exe` in the release they open the download page.
 - `scripts/package-windows-x64.sh` fails when the exe, `COPYING`, `THIRD-PARTY.md` or `LICENSES/` is not in the zip.
@@ -434,6 +435,7 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
 - `SanitizeLogMessage` (`gui/src/sessionlog.cpp`) takes addresses and ids out of single lines on top of that, for the
   session log, the registration log and the PSN console list, unless "Sanitize logs" is off.
 - `registReasonFromLog` (`gui/src/qmlbackend.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
+- `/chiaki/log/sources` fails for a new hexdump in `lib/src` and for a PSN message logged without `chiaki_log_json`.
 - Still open: `lib/src/takion.c` dumps packets it could not check or did not expect.
 
 | Tag | Written by |

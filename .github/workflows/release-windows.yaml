@@ -181,7 +181,12 @@ jobs:
           case "$draft" in
             '') gh release create "$TAG" "$PACKAGE" --draft --target "$GITHUB_SHA" --title "Chiaki-Zero $TAG" --notes "$NOTES" --generate-notes ;;
             true) # left by a run that failed, or prepared by hand
-              gh release edit "$TAG" --target "$GITHUB_SHA"
+              body=$(gh release view "$TAG" --json body --jq .body)
+              notes="${NOTES%$'\n'}" # without the line break YAML adds, because GitHub may have removed it
+              if [[ "$body" != *"$notes"* ]]; then
+                body="$notes"$'\n\n'"$body"
+              fi
+              gh release edit "$TAG" --target "$GITHUB_SHA" --notes "$body"
               gh release upload "$TAG" "$PACKAGE" --clobber ;;
             *) echo "::error::$TAG was published in the meantime"; exit 1 ;;
           esac
