@@ -146,6 +146,39 @@ static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+// The session key has 16 bytes. A longer one from outside must not be written past its place in the request.
+static MunitResult test_skey_size(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	static const struct { const char *skey; ChiakiErrorCode err; } cases[] = {
+		{ "U2VjcmV0U2Vzc2lvbktleQ==", CHIAKI_ERR_SUCCESS }, // "SecretSessionKey"
+		{ "U2VjcmV0U2Vzc2lvbktleSE=", CHIAKI_ERR_BUF_TOO_SMALL }, // one byte more
+		{ "U2VjcmV0U2Vzc2lvbktleSEhISE=", CHIAKI_ERR_BUF_TOO_SMALL }
+	};
+	for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+	{
+		char json[512];
+		snprintf(json, sizeof(json), "{\"action\":\"OFFER\",\"reqId\":1,\"error\":0,\"connRequest\":{\"sid\":1,\"peerSid\":2,"
+				"\"skey\":\"%s\",\"natType\":3,\"defaultRouteMacAddr\":\"\",\"localHashedId\":\"\",\"candidate\":[]}}", cases[i].skey);
+		json_object *message = json_tokener_parse(json);
+		munit_assert_not_null(message);
+		SessionMessage *parsed = NULL;
+		munit_assert_int(session_message_parse(get_test_log(), message, &parsed), ==, cases[i].err);
+		json_object_put(message);
+		if(cases[i].err != CHIAKI_ERR_SUCCESS)
+		{
+			munit_assert_null(parsed);
+			continue;
+		}
+		munit_assert_memory_equal(16, parsed->conn_request->skey, "SecretSessionKey");
+		munit_assert_uint8(parsed->conn_request->nat_type, ==, 3);
+		session_message_free(parsed);
+	}
+	return MUNIT_OK;
+}
+
 MunitTest tests_holepunch[] = {
 	{
 		"/check_candidates_all_sends_fail",
@@ -166,6 +199,14 @@ MunitTest tests_holepunch[] = {
 	{
 		"/log_has_no_secrets",
 		test_log_has_no_secrets,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/skey_size",
+		test_skey_size,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,

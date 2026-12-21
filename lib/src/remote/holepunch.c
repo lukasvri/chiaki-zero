@@ -5643,7 +5643,7 @@ static ChiakiErrorCode session_message_parse(
             goto invalid_schema;
         }
         const char *skey_str = json_object_get_string(obj);
-        size_t skey_len = strlen(skey_str);
+        size_t skey_len = sizeof(msg->conn_request->skey);
         err = chiaki_base64_decode(skey_str, strlen(skey_str), msg->conn_request->skey, &skey_len);
         if (err != CHIAKI_ERR_SUCCESS)
         {
