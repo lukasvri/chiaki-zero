@@ -537,11 +537,12 @@ class Settings : public QObject
 		/**
 		 * Home or Away for a connection: returns true for Away. Location mode 1/2 force it (reason "forced");
 		 * otherwise Home only without a PSN duid and with a private non-Tailscale host address (reason "lan"),
-		 * else Away (reason "psn" with a duid, "tailscale" for 100.64.0.0/10 or fd7a:115c:a1e0::/48,
+		 * else Away (reason "psn" with a duid, "tailscale" for a Tailscale address or subnet route,
 		 * "internet" for other addresses).
 		 */
 		bool ResolveLocation(const QString &duid, const QString &host, QString *reason = nullptr) const;
-		static bool ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason = nullptr);
+		static bool ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason = nullptr,
+				const QString &source = {});
 		static bool IsLocalAddress(const QString &host);
 		static bool IsTailscaleAddress(const QString &host);
 		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,

@@ -1392,7 +1392,7 @@ void QmlBackend::abrTick()
                     settings->SetLocationHintDate(today);
                     qCInfo(chiakiGui).noquote() << "[location] round trip under 5 ms over PSN for 30 s: showing the Home hint";
                     emit locationHint(tr("This looks like your home network, but the PS5 was reached over PSN, so Away "
-                                         "settings are used. Change this in Settings > Stream > Show advanced settings > Choose Home or Away."));
+                                         "settings are used. Change this in Settings > Stream > Choose Home or Away."));
                 }
             }
         } else {
@@ -1408,7 +1408,7 @@ void QmlBackend::abrTick()
                     qCInfo(chiakiGui).noquote() << QStringLiteral("[location] round trip >= 10 ms on private IP for 30 s (last=%1 ms): likely VPN/Tailscale, showing the Away hint")
                                                        .arg(rtt, 0, 'f', 1);
                     emit locationHint(tr("This private address has a remote round trip (~%1 ms), which usually means Tailscale or a VPN. "
-                                         "Switch to Away in Settings > Stream > Show advanced settings > Choose Home or Away to enable Away settings and adaptive bitrate.")
+                                         "Switch to Away in Settings > Stream > Choose Home or Away to enable Away settings and adaptive bitrate.")
                                           .arg(qRound(rtt)));
                 }
             }
