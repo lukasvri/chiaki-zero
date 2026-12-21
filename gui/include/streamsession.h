@@ -198,6 +198,8 @@ class StreamSession : public QObject
 	Q_PROPERTY(bool connected READ GetConnected NOTIFY ConnectedChanged)
 	Q_PROPERTY(double measuredBitrate READ GetMeasuredBitrate NOTIFY MeasuredBitrateChanged)
 	Q_PROPERTY(double averagePacketLoss READ GetAveragePacketLoss NOTIFY AveragePacketLossChanged)
+	// For how long nothing has come from the console; 0 when all is well or no stream runs
+	Q_PROPERTY(int secondsWithoutData READ GetSecondsWithoutData NOTIFY SecondsWithoutDataChanged)
 	Q_PROPERTY(double rttMs READ GetRttMs NOTIFY MeasuredBitrateChanged)
 	Q_PROPERTY(bool muted READ GetMuted WRITE SetMuted NOTIFY MutedChanged)
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
@@ -238,6 +240,8 @@ class StreamSession : public QObject
 		int audio_volume;
 		double measured_bitrate = 0;
 		double average_packet_loss = 0;
+		int seconds_without_data = 0;
+		void UpdateSecondsWithoutData();
 		int32_t frames_lost = 0;
 		int32_t pending_frames_lost = 0;
 		double packet_loss_max = 0;
@@ -517,6 +521,7 @@ class StreamSession : public QObject
 		bool GetConnected() { return connected; }
 		double GetMeasuredBitrate()	{ return measured_bitrate; }
 		double GetAveragePacketLoss()	{ return average_packet_loss; }
+		int GetSecondsWithoutData()	{ return seconds_without_data; }
 		double GetRttMs()	{ return session.rtt_us / 1000.0; }
 		// Adaptive bitrate inputs: measured (unclamped) received / lost units since the stream connection
 		// started, and FEC failures counted once per frame since the last call.
@@ -598,6 +603,7 @@ class StreamSession : public QObject
 		void ConnectedChanged();
 		void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
+		void SecondsWithoutDataChanged();
 		void FramesLostChanged();
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);

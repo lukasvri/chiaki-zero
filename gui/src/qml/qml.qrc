@@ -84,5 +84,6 @@
     <file>stream/TopHoverBar.qml</file>
     <file>stream/Sparkline.qml</file>
     <file>stream/Ps5TextInput.qml</file>
+    <file>stream/ConnectionState.js</file>
   </qresource>
 </RCC>

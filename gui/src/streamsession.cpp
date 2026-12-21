@@ -926,6 +926,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 			}
 			pending_frames_lost = total;
 		}
+		UpdateSecondsWithoutData();
 	});
 
 	StartAudioOutDrainThread();
@@ -1112,6 +1113,16 @@ void StreamSession::FinishQuit(ChiakiQuitReason reason, const QString &reason_st
 	connected = false;
 	emit ConnectedChanged();
 	emit SessionQuit(reason, reason_str);
+}
+
+void StreamSession::UpdateSecondsWithoutData()
+{
+	// The library keeps the last value after the stream has ended
+	const int seconds = connected ? chiaki_stream_connection_get_silence_ms(&session.stream_connection) / 1000 : 0;
+	if(seconds == seconds_without_data)
+		return;
+	seconds_without_data = seconds;
+	emit SecondsWithoutDataChanged();
 }
 
 void StreamSession::GoToBed()

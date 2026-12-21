@@ -331,8 +331,8 @@ The renderer re-applies the preset after a profile switch or import.
   a shorter outage may recover. It counts ticks, not time, so a PC that wakes from sleep gets the full limit.
   - `stream_connection->lost` is also set when Takion's socket fails while streaming. The session then ends
     with `CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST`; a console that says goodbye keeps `REMOTE_*`.
-  - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The app does not show
-    it yet.
+  - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The player sees it as
+    described under "No data" in section 9.
   - Not measured on a real console: how long it may pause its acknowledgements, and whether picture and input
     really recover after 10 to 25 s.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
@@ -476,6 +476,12 @@ These library changes are also active in the Android and Switch front-ends, whic
   has the list.
 - **Errors:** what the player reads when a stream fails comes from `gui/src/playererror.cpp`, by quit reason
   or `Exception::Kind`. The technical reason and the console's own text go to the log only.
+- **No data:** `StreamSession::secondsWithoutData` follows the library's count of silent seconds. From 3 s the
+  stream view says "No data from the console" and keeps the top bar (Disconnect) down; the game keeps the input.
+  From 8 s "Connection lost" covers the last picture and takes the input. Neither depends on the setting for the
+  network warning, both go away when data comes again, and the connection stays up until the library gives up
+  after 30 s. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
+  `stream/ConnectionState.js`. OpenGL shows both as separate windows.
 - **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
   `Privacy.onlineId()`, and a console name through `PlayerVisibleName()`, because a console without a name
   is shown by its address.
@@ -532,6 +538,7 @@ longer has.
 | `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
+| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
 | Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 
