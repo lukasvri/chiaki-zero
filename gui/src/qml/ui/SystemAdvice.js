@@ -124,7 +124,7 @@ function vulkanDecode(sys) {
     if (!isWindows(s) || s.gpuVendor !== "intel")
         return null;
     return { value: 0, text: qsTranslate("SystemAdvice", "Automatic"),
-             reason: qsTranslate("SystemAdvice", "Automatic decodes with Direct3D 11 and hands frames to Vulkan without a copy. Vulkan decoding (Always) made Intel's Windows driver lose the GPU in testing.") };
+             reason: qsTranslate("SystemAdvice", "Automatic decodes with Direct3D 11 and hands frames to Vulkan without a copy (with the Direct3D 11 to Vulkan bridge on). Vulkan decoding (Always) made Intel's Windows driver lose the GPU in testing.") };
 }
 
 // Settings > Stream > Stream profile, per place ("recommended" | "fps30" | "stable").

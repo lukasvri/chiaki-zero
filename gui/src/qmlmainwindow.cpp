@@ -7136,9 +7136,10 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
                              << "(registry settings/intel_vk_decode_failed, CHIAKI_VK_DECODE=1 overrides)";
         settings->SetIntelVkDecodeFailed(true);
         // The decoder lost the device, not the renderer (2026-12-21 log: 5 ms after the first decoded frame).
-        // Relaunch with Vulkan and Direct3D 11 decode instead of OpenGL with a CPU copy of every frame. Not when
-        // Vulkan decode is forced on: then the next session would decode with Vulkan again.
-        if (settings->GetEffectiveVulkanDecodeMode() != 1) {
+        // Relaunch with Vulkan and Direct3D 11 decode instead of OpenGL with a CPU copy of every frame. Only when
+        // "auto" chose Vulkan decode for the current session: forced on (Always, CHIAKI_VK_DECODE=1, decoder
+        // "vulkan") the next session would decode with Vulkan again.
+        if (intel_auto_vulkan_decode.load()) {
             // The video-startup marker is still pending this early; it would save OpenGL for good.
             settings->SetVulkanStartupPending(false);
             settings->Sync();
@@ -7211,6 +7212,8 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
         process.setProcessEnvironment(env);
         if (!process.startDetached())
             qCCritical(chiakiGui) << "Failed to relaunch after Vulkan device loss, OpenGL:" << relaunch_with_opengl;
+        else if (!relaunch_with_opengl)
+            settings->ReleaseVulkanStartupMarker(); // the new process owns the marker; teardown here must not clear it
 
         QTimer::singleShot(0, QGuiApplication::instance(), &QGuiApplication::quit);
     }, Qt::QueuedConnection);

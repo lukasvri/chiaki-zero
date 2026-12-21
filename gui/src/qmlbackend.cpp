@@ -1774,6 +1774,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         }
     };
 #ifdef Q_OS_WIN
+    bool intel_auto_vulkan_decode = false;
     {
         // Intel driver post-processing needs d3d11va frames. On an Intel GPU with it enabled,
         // "auto" picks d3d11va instead of vulkan.
@@ -1816,6 +1817,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             if (use_vulkan_decode && !use_opengl_renderer && availableDecoders.contains("vulkan")) {
                 qCInfo(chiakiGui) << "Intel GPU: Vulkan video decode (zero copy)," << reason;
                 session_info.hw_decoder = "vulkan";
+                intel_auto_vulkan_decode = true;
             } else {
                 qCInfo(chiakiGui) << "Intel GPU: selecting d3d11va decoder," << reason;
                 session_info.hw_decoder = "d3d11va";
@@ -1908,6 +1910,11 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             session_info.hw_decoder = "d3d11va";
         }
     }
+#endif
+#ifdef Q_OS_WIN
+    // Vulkan decode chosen by "auto" on Intel: a device loss can then fall back to d3d11va (handleVulkanDeviceLost).
+    // Not when the user picked the vulkan decoder, which a fallback would not change.
+    window->setIntelAutoVulkanDecode(intel_auto_vulkan_decode && session_info.hw_decoder == "vulkan");
 #endif
     if (session_info.hw_decoder == "vulkan") {
         session_info.hw_device_ctx = window->vulkanHwDeviceCtx();
