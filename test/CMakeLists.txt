@@ -33,7 +33,8 @@ set(CHIAKI_UNIT_SOURCES
 				frameprocessor.c
 				session.c
 				ctrl.c
-				rudp.c)
+				rudp.c
+				log.c)
 
 if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 	list(APPEND CHIAKI_UNIT_SOURCES aia.c)

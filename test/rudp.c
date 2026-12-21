@@ -78,7 +78,38 @@ static MunitResult test_ctrl_message_too_long(const MunitParameter params[], voi
 	return MUNIT_OK;
 }
 
+// Registration and session requests with their keys travel in RUDP packets.
+static MunitResult test_log_has_no_payload(const MunitParameter params[], void *data)
+{
+	(void)params;
+	(void)data;
+	static const char secret[] = "RP-Registkey: 5ec2e7";
+	CollectedLog log;
+	collected_log_init(&log);
+	struct sockaddr_in a_addr, b_addr;
+	chiaki_socket_t a = loopback_socket(&a_addr), b = loopback_socket(&b_addr);
+	munit_assert_int(connect(a, (struct sockaddr *)&b_addr, sizeof(b_addr)), ==, 0);
+	munit_assert_int(connect(b, (struct sockaddr *)&a_addr, sizeof(a_addr)), ==, 0);
+	ChiakiRudp sender = chiaki_rudp_init(&a, &log.log), receiver = chiaki_rudp_init(&b, &log.log);
+
+	RudpMessage message;
+	munit_assert_int(chiaki_rudp_send_session_message(sender, 1, (uint8_t *)secret, sizeof(secret)), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(chiaki_rudp_select_recv(receiver, 1500, &message), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_rudp_print_message(receiver, &message);
+	munit_assert_not_null(message.subMessage);
+	munit_assert_memory_equal(sizeof(secret), message.subMessage->data + 2, secret);
+	chiaki_rudp_message_pointers_free(&message);
+
+	munit_assert_false(collected_log_reveals(&log, secret, strlen(secret)));
+	munit_assert_not_null(strstr(log.text, "Session Message"));
+	chiaki_rudp_fini(sender);
+	chiaki_rudp_fini(receiver);
+	collected_log_fini(&log);
+	return MUNIT_OK;
+}
+
 MunitTest tests_rudp[] = {
+	{ "/log_has_no_payload", test_log_has_no_payload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ctrl_message_too_long", test_ctrl_message_too_long, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

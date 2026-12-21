@@ -22,7 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -396,7 +398,115 @@ static MunitResult test_fec_failure_reported(const MunitParameter params[], void
 	return MUNIT_OK;
 }
 
+typedef struct
+{
+	chiaki_socket_t listener;
+	char requests[2][1024]; // for the session, then for the control channel
+} FakeConsole;
+
+static void *fake_console_thread_func(void *user)
+{
+	static const char *const responses[] = {
+		"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nRP-Version: 1.0\r\nRP-Nonce: AQIDBAUGBwgJCgsMDQ4PEA==\r\n\r\n",
+		"HTTP/1.1 403 Forbidden\r\nRP-Application-Reason: 80108b11\r\n\r\n" // ends the session
+	};
+	FakeConsole *console = user;
+	for(size_t i = 0; i < 2; i++)
+	{
+		chiaki_socket_t sock = accept(console->listener, NULL, NULL);
+		if(CHIAKI_SOCKET_IS_INVALID(sock))
+			break;
+		char *request = console->requests[i];
+		size_t size = 0;
+		while(size < sizeof(console->requests[i]) - 1 && !strstr(request, "\r\n\r\n"))
+		{
+			int received = recv(sock, request + size, (int)(sizeof(console->requests[i]) - 1 - size), 0);
+			if(received <= 0)
+				break;
+			size += received;
+		}
+		send(sock, responses[i], (int)strlen(responses[i]), 0);
+		CHIAKI_SOCKET_CLOSE(sock);
+	}
+	return NULL;
+}
+
+/** Asserts that the value of a header the console received is not in the log. */
+static void assert_header_hidden(CollectedLog *log, const char *request, const char *name)
+{
+	const char *line = strstr(request, name);
+	munit_assert_not_null(line);
+	const char *value = line + strlen(name) + 2;
+	const size_t size = strcspn(value, "\r\n");
+	munit_assert_size(size, >=, 8);
+	munit_assert_false(collected_log_reveals(log, value, size));
+}
+
+// Connecting at the verbose level: the keys go to the console, not to the log.
+static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	// The port is fixed, so an address of its own: other tests expect that nobody answers on 127.0.0.1
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(9295);
+	addr.sin_addr.s_addr = htonl(0x7f000000 | (uint32_t)munit_rand_int_range(0x10000, 0xfffffe));
+	FakeConsole console;
+	memset(&console, 0, sizeof(console));
+	console.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(console.listener));
+	if(bind(console.listener, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+	{
+		CHIAKI_SOCKET_CLOSE(console.listener); // macOS has only 127.0.0.1
+		return MUNIT_SKIP;
+	}
+	munit_assert_int(listen(console.listener, 2), ==, 0);
+	ChiakiThread thread;
+	munit_assert_int(chiaki_thread_create(&thread, fake_console_thread_func, &console), ==, CHIAKI_ERR_SUCCESS);
+
+	char host[INET_ADDRSTRLEN];
+	munit_assert_not_null(inet_ntop(AF_INET, &addr.sin_addr, host, sizeof(host)));
+	CollectedLog log;
+	collected_log_init(&log);
+	Fixture f;
+	memset(&f, 0, sizeof(f));
+	chiaki_mutex_init(&f.mutex, false);
+	chiaki_cond_init(&f.cond);
+	ChiakiConnectInfo info;
+	memset(&info, 0, sizeof(info));
+	info.ps5 = true;
+	info.host = host;
+	memcpy(info.regist_key, "5ec2e7a9", 8);
+	memcpy(info.morning, "SecretMorningKey", sizeof(info.morning));
+	munit_assert_int(chiaki_session_init(&f.session, &info, &log.log), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_session_set_event_cb(&f.session, event_cb, &f);
+	munit_assert_int(chiaki_session_start(&f.session), ==, CHIAKI_ERR_SUCCESS);
+	wait_quit(&f);
+	munit_assert_int(chiaki_session_join(&f.session), ==, CHIAKI_ERR_SUCCESS);
+	CHIAKI_SOCKET_CLOSE(console.listener); // ends the console if it still waits
+	chiaki_thread_join(&thread, NULL);
+	chiaki_session_fini(&f.session);
+
+	assert_header_hidden(&log, console.requests[0], "RP-Registkey");
+	assert_header_hidden(&log, console.requests[1], "RP-Auth");
+	assert_header_hidden(&log, console.requests[1], "RP-Did");
+	munit_assert_false(collected_log_reveals(&log, "5ec2e7a9", 8));
+	munit_assert_false(collected_log_reveals(&log, "SecretMorningKey", 16));
+	munit_assert_false(collected_log_reveals(&log, "AQIDBAUGBwgJCgsMDQ4PEA==", 24)); // the nonce
+	// Which requests went out and what the console said about them is still there
+	munit_assert_not_null(strstr(log.text, "GET /sie/ps5/rp/sess/init HTTP/1.1"));
+	munit_assert_not_null(strstr(log.text, "GET /sie/ps5/rp/sess/ctrl HTTP/1.1"));
+	munit_assert_not_null(strstr(log.text, "HTTP/1.1 403 Forbidden"));
+
+	chiaki_cond_fini(&f.cond);
+	chiaki_mutex_fini(&f.mutex);
+	collected_log_fini(&log);
+	return MUNIT_OK;
+}
+
 MunitTest tests_session[] = {
+	{ "/log_has_no_secrets", test_log_has_no_secrets, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/restart", test_restart, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/restart_after_stop", test_restart_after_stop, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },

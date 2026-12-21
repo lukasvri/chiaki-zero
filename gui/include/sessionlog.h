@@ -55,6 +55,10 @@ class SessionLog
 		void PrepareShutdown();
 };
 
+/** Takes addresses and ids out of a log line. Keys must not get into a line at all, see chiaki/log.h. */
+QString SanitizeLogMessage(const QString &msg);
+bool SessionLogSelfTest();
+
 QString GetLogBaseDir();
 QString CreateLogFilename();
 

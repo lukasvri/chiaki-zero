@@ -274,8 +274,14 @@ static void msg_handler(QtMsgType type, const QMessageLogContext &context, const
     chiaki_log(chiaki_log_ctx, chiaki_level, "%s", qPrintable(msg));
 }
 
-QmlRegist::QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, QObject *parent)
+static void sanitizedLogCb(ChiakiLogLevel level, const char *msg, void *user)
+{
+    chiaki_log_cb_print(level, SanitizeLogMessage(QString::fromUtf8(msg)).toUtf8().constData(), user);
+}
+
+QmlRegist::QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, bool log_sanitize, QObject *parent)
     : QObject(parent)
+    , log_sanitize(log_sanitize)
 {
     chiaki_log_init(&chiaki_log, log_mask, &QmlRegist::log_cb, this);
     started = chiaki_regist_start(&chiaki_regist, &chiaki_log, &regist_info, &QmlRegist::regist_cb, this) == CHIAKI_ERR_SUCCESS;
@@ -301,9 +307,10 @@ void QmlRegist::Stop()
 
 void QmlRegist::log_cb(ChiakiLogLevel level, const char *msg, void *user)
 {
-    chiaki_log_cb_print(level, msg, nullptr);
     auto r = static_cast<QmlRegist*>(user);
-    QMetaObject::invokeMethod(r, std::bind(&QmlRegist::log, r, level, QString::fromUtf8(msg)), Qt::QueuedConnection);
+    const QString line = r->log_sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
+    chiaki_log_cb_print(level, line.toUtf8().constData(), nullptr);
+    QMetaObject::invokeMethod(r, std::bind(&QmlRegist::log, r, level, line), Qt::QueuedConnection);
 }
 
 void QmlRegist::regist_cb(ChiakiRegistEvent *event, void *user)
@@ -2700,7 +2707,7 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
         emit registrationFinished(false, QStringLiteral("other"), tr("Linking is already in progress."), QString());
         return false;
     }
-    auto regist = new QmlRegist(info, settings->GetLogLevelMask(), this);
+    auto regist = new QmlRegist(info, settings->GetLogLevelMask(), settings->GetLogSanitize(), this);
     active_regist = regist;
     regist_active = true;
     regist_reason.clear();
@@ -4265,18 +4272,19 @@ void QmlBackend::updatePsnHosts()
     psn_devices_loading = true;
     emit psnDevicesChanged();
     psn_hosts_watcher.setFuture(QtConcurrent::run(&QmlBackend::fetchPsnHosts, this, psn_token,
-                                                  registered_nicknames, ps4_registered, log_mask));
+                                                  registered_nicknames, ps4_registered, log_mask,
+                                                  settings->GetLogSanitize()));
 }
 
 // Worker thread: must not touch members or settings.
 QmlBackend::PsnHostsResult QmlBackend::fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames,
-                                                     size_t ps4_registered, uint32_t log_mask)
+                                                     size_t ps4_registered, uint32_t log_mask, bool log_sanitize)
 {
     PsnHostsResult result;
     ChiakiHolepunchDeviceInfo *device_info_ps5 = nullptr;
     size_t num_devices_ps5 = 0;
     ChiakiLog backend_log;
-    chiaki_log_init(&backend_log, log_mask, chiaki_log_cb_print, nullptr);
+    chiaki_log_init(&backend_log, log_mask, log_sanitize ? sanitizedLogCb : chiaki_log_cb_print, nullptr);
     const QByteArray token = psn_token.toUtf8();
     bool ok = false;
     for (int i = 0; i < PSN_DEVICES_TRIES; i++)

@@ -84,18 +84,65 @@ static MunitResult test_payload_with_format_characters(const MunitParameter para
 	};
 	for(size_t i = 0; i < sizeof(payloads) / sizeof(payloads[0]); i++)
 	{
-		ChiakiLogSniffer sniffer;
-		chiaki_log_sniffer_init(&sniffer, CHIAKI_LOG_ALL, NULL);
+		CollectedLog log;
+		collected_log_init(&log);
 		json_object *message = json_tokener_parse("{\"body\":{\"data\":{\"sessionMessage\":{}}}}");
 		munit_assert_not_null(message);
 		munit_assert_int(json_pointer_set(&message, "/body/data/sessionMessage/payload", json_object_new_string(payloads[i])), ==, 0);
 
-		munit_assert_null(session_message_get_payload(chiaki_log_sniffer_get_log(&sniffer), message));
-		munit_assert_not_null(strstr(chiaki_log_sniffer_get_buffer(&sniffer), "%s%s%n"));
+		munit_assert_null(session_message_get_payload(&log.log, message));
+		munit_assert_not_null(strstr(log.text, "%s%s%n"));
 
 		json_object_put(message);
-		chiaki_log_sniffer_fini(&sniffer);
+		collected_log_fini(&log);
 	}
+	return MUNIT_OK;
+}
+
+#define ASSERT_HIDDEN(log, secret) munit_assert_false(collected_log_reveals(&(log), (secret), strlen(secret)))
+
+// The keys and account data in PSN messages stay out of the log, however broken the message is.
+static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	CollectedLog log;
+	collected_log_init(&log);
+
+	ConnectionRequest request;
+	memset(&request, 0, sizeof(request));
+	request.nat_type = 3;
+	memcpy(request.skey, "SecretSessionKey", sizeof(request.skey));
+	memcpy(request.local_hashed_id, "SecretLocalHashedId!", sizeof(request.local_hashed_id));
+	const uint8_t mac[6] = { 0xde, 0xad, 0xbe, 0xef, 0x12, 0x34 };
+	memcpy(request.default_route_mac_addr, mac, sizeof(mac));
+	print_session_request(&log.log, &request);
+	ASSERT_HIDDEN(log, "U2VjcmV0U2Vzc2lvbktleQ=="); // "SecretSessionKey"
+	ASSERT_HIDDEN(log, "U2VjcmV0TG9jYWxIYXNoZWRJZCE="); // "SecretLocalHashedId!"
+	ASSERT_HIDDEN(log, "de:ad:be:ef:12:34");
+	munit_assert_not_null(strstr(log.text, "nat type 3"));
+
+	// A message that cannot be parsed is logged at error level, with every setting
+	json_object *message = json_tokener_parse("{\"body\":{\"data\":{\"sessionMessage\":{}}}}");
+	munit_assert_int(json_pointer_set(&message, "/body/data/sessionMessage/payload", json_object_new_string(
+			"ver=1.0, type=text, body={\"action\":\"OFFER\",\"connRequest\":{\"skey\":\"U2VjcmV0U2Vzc2lvbktleQ==\","
+			"\"localPeerAddr\":,\"localHashedId\":\"U2VjcmV0TG9jYWxIYXNoZWRJZCE=")), ==, 0);
+	munit_assert_null(session_message_get_payload(&log.log, message));
+	json_object_put(message);
+	ASSERT_HIDDEN(log, "U2VjcmV0U2Vzc2lvbktleQ==");
+	ASSERT_HIDDEN(log, "U2VjcmV0TG9jYWxIYXNoZWRJZCE=");
+	munit_assert_not_null(strstr(log.text, "OFFER"));
+
+	SessionMessage *parsed = NULL;
+	message = json_tokener_parse("{\"action\":\"OFFER\",\"reqId\":1,\"error\":0,"
+			"\"connRequest\":{\"sid\":1,\"peerSid\":2,\"skey\":\"Not*Valid*Base64\"}}");
+	munit_assert_int(session_message_parse(&log.log, message, &parsed), !=, CHIAKI_ERR_SUCCESS);
+	json_object_put(message);
+	ASSERT_HIDDEN(log, "Not*Valid*Base64");
+	munit_assert_not_null(strstr(log.text, "Failed to decode skey"));
+
+	collected_log_fini(&log);
 	return MUNIT_OK;
 }
 
@@ -111,6 +158,14 @@ MunitTest tests_holepunch[] = {
 	{
 		"/payload_with_format_characters",
 		test_payload_with_format_characters,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/log_has_no_secrets",
+		test_log_has_no_secrets,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,

@@ -119,6 +119,7 @@ int real_main(int argc, char *argv[])
 		ok &= AbrSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
+		ok &= SessionLogSelfTest();
 		return ok ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();

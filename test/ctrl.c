@@ -122,7 +122,66 @@ static MunitResult test_message_too_long_rudp(const MunitParameter params[], voi
 	return MUNIT_OK;
 }
 
+/** Delivers a control message from the console, encrypted as it arrives. */
+static void receive_message(CtrlFixture *f, uint16_t type, const void *payload, size_t payload_size)
+{
+	uint8_t buf[256];
+	munit_assert_size(payload_size, <=, sizeof(buf));
+	munit_assert_int(chiaki_rpcrypt_encrypt(&f->console_rpcrypt, f->session.ctrl.crypt_counter_remote, payload, buf, payload_size), ==, CHIAKI_ERR_SUCCESS);
+	ctrl_message_received(&f->session.ctrl, type, buf, payload_size);
+}
+
+// Text typed on either side, the login PIN and the session id stay out of the log, also when verbose.
+static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *data)
+{
+	(void)params;
+	CtrlFixture *f = data;
+	ChiakiCtrl *ctrl = &f->session.ctrl;
+	CollectedLog log;
+	collected_log_init(&log);
+	f->session.log = &log.log;
+
+	static const char typed[] = "my typed password";
+	static const char session_id[] = "\x4a" "AbCdEfGhIjKlMnOpQrStUvWxYz";
+	munit_assert_int(ctrl_message_send(ctrl, CTRL_MESSAGE_TYPE_KEYBOARD_TEXT_CHANGE_REQ, (const uint8_t *)typed, strlen(typed)), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_false(collected_log_reveals(&log, typed, strlen(typed)));
+	munit_assert_int(ctrl_message_send(ctrl, CTRL_MESSAGE_TYPE_LOGIN_PIN_REP, (const uint8_t *)"73914628", 8), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_false(collected_log_reveals(&log, "73914628", 8));
+
+	uint8_t text_change[sizeof(CtrlKeyboardTextResponseMessage) + sizeof(typed) - 1] = { 0 };
+	((CtrlKeyboardTextResponseMessage *)text_change)->text_length1 = htonl(sizeof(typed) - 1);
+	memcpy(text_change + sizeof(CtrlKeyboardTextResponseMessage), typed, sizeof(typed) - 1);
+	receive_message(f, CTRL_MESSAGE_TYPE_KEYBOARD_TEXT_CHANGE_RES, text_change, sizeof(text_change));
+	munit_assert_false(collected_log_reveals(&log, typed, strlen(typed)));
+
+	receive_message(f, 0x7777, typed, strlen(typed)); // a type the app doesn't know
+	munit_assert_false(collected_log_reveals(&log, typed, strlen(typed)));
+	munit_assert_not_null(strstr(log.text, "0x7777"));
+
+	receive_message(f, CTRL_MESSAGE_TYPE_SESSION_ID, session_id, 1); // too short
+	munit_assert_true(f->session.ctrl_session_id_received);
+	munit_assert_false(collected_log_reveals(&log, f->session.session_id, strlen(f->session.session_id))); // the replacement
+	f->session.ctrl_session_id_received = false;
+	receive_message(f, CTRL_MESSAGE_TYPE_SESSION_ID, session_id, strlen(session_id));
+	munit_assert_string_equal(f->session.session_id, session_id + 1);
+	munit_assert_false(collected_log_reveals(&log, session_id + 1, strlen(session_id + 1)));
+
+	// What is known to be harmless is still there
+	const uint8_t login = CTRL_LOGIN_STATE_SUCCESS;
+	log.size = 0;
+	log.text[0] = '\0';
+	receive_message(f, CTRL_MESSAGE_TYPE_LOGIN, &login, sizeof(login));
+	munit_assert_not_null(strstr(log.text, "0 00 "));
+
+	chiaki_rudp_fini(f->session.rudp); // before the log it writes to
+	f->session.rudp = NULL;
+	f->session.log = get_test_log();
+	collected_log_fini(&log);
+	return MUNIT_OK;
+}
+
 MunitTest tests_ctrl[] = {
+	{ "/log_has_no_secrets", test_log_has_no_secrets, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/message_sizes_rudp", test_message_sizes_rudp, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/message_too_long_rudp", test_message_too_long_rudp, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

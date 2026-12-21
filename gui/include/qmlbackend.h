@@ -58,7 +58,7 @@ class QmlRegist : public QObject
     Q_OBJECT
 
 public:
-    QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, QObject *parent = nullptr);
+    QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, bool log_sanitize, QObject *parent = nullptr);
     // Joins the registration thread (chiaki_regist_fini); runs on the GUI thread via deleteLater.
     ~QmlRegist();
     // Asks the registration thread to stop; it then reports canceled() (or failed/success if it already finished).
@@ -76,6 +76,7 @@ private:
     static void regist_cb(ChiakiRegistEvent *event, void *user);
 
     ChiakiLog chiaki_log;
+    bool log_sanitize;
     ChiakiRegist chiaki_regist;
     bool started = false;
 };
@@ -436,7 +437,8 @@ private:
     void tryPlayAfter();
     void snapshotSessionStartSettings();
     void setLastVideoPipeline(const QString &text);
-    PsnHostsResult fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames, size_t ps4_registered, uint32_t log_mask);
+    PsnHostsResult fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames, size_t ps4_registered, uint32_t log_mask,
+                                bool log_sanitize);
     void applyPsnHostsResult(const PsnHostsResult &result);
     QString hostIdForMac(const HostMAC &mac) const { return QStringLiteral("mac:") + mac.ToString(); }
     bool sendWakeup(const DisplayServer &server);

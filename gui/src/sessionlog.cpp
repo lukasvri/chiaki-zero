@@ -12,7 +12,6 @@
 #include <QVector>
 
 static void LogCb(ChiakiLogLevel level, const char *msg, void *user);
-static QString SanitizeLogMessage(const QString &msg);
 
 SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize)
 	: session(session), log_filename(filename), shutdown(false), sanitize(sanitize)
@@ -197,7 +196,7 @@ static const QRegularExpression &sanitize_session_id_eq_re()
 	return *re;
 }
 
-static QString SanitizeLogMessage(const QString &msg)
+QString SanitizeLogMessage(const QString &msg)
 {
 	QString sanitized = msg;
 
@@ -214,6 +213,30 @@ static QString SanitizeLogMessage(const QString &msg)
 	sanitized.replace(sanitize_long_hex_re(), QStringLiteral("<redacted-hex>"));
 
 	return sanitized;
+}
+
+bool SessionLogSelfTest()
+{
+	bool all = true;
+	const auto check = [&all](const char *line, const char *hidden, const char *kept) {
+		const QString sanitized = SanitizeLogMessage(QString::fromLatin1(line));
+		if(!sanitized.contains(QLatin1String(kept)) || (hidden[0] && sanitized.contains(QLatin1String(hidden))))
+		{
+			CHIAKI_LOGE(nullptr, "Session log selftest: \"%s\" became \"%s\"", line, sanitized.toUtf8().constData());
+			all = false;
+		}
+	};
+	check("Regist connected to 192.168.1.20, sending request", "192.168.1.20", "sending request");
+	check("Trying to request session from fe80::1234:5678:9abc:def0:9295", "5678", "Trying to request session");
+	check("Discovery Service detected new host with id 0123456789ABCDEF", "0123456789ABCDEF", "detected new host");
+	// The app reads why linking failed from these lines (registReasonFromLog)
+	check("Regist failed to getaddrinfo on 192.168.1.20", "192.168.1.20", "failed to getaddrinfo");
+	check("Regist timed out waiting for search response", "", "timed out waiting for search response");
+	check("Regist connect failed, error: 10061. Trying next address...", "", "Regist connect failed");
+	check("Regist received HTTP code 403", "", "HTTP code 403");
+	check("Reported Application Reason: 0x80108b09 (Regist failed, probably invalid PIN)", "", "probably invalid PIN");
+	CHIAKI_LOGI(nullptr, "Session log selftest: %s", all ? "all PASS" : "FAILURES");
+	return all;
 }
 
 #define KEEP_LOG_FILES_COUNT 5

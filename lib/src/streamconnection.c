@@ -745,8 +745,7 @@ static void stream_connection_takion_data_handle_disconnect(ChiakiStreamConnecti
 	bool r = pb_decode(&stream, tkproto_TakionMessage_fields, &msg);
 	if(!r)
 	{
-		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf");
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_ERROR, buf, buf_size);
+		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf of size %zu", buf_size);
 		return;
 	}
 
@@ -768,13 +767,12 @@ static void stream_connection_takion_data_idle(ChiakiStreamConnection *stream_co
 	bool r = pb_decode(&stream, tkproto_TakionMessage_fields, &msg);
 	if(!r)
 	{
-		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf");
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_ERROR, buf, buf_size);
+		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf of size %zu", buf_size);
 		return;
 	}
 
-	CHIAKI_LOGV(stream_connection->log, "StreamConnection received data with msg.type == %d", msg.type);
-	chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_VERBOSE, buf, buf_size);
+	// Never the data itself, in any of these lines: a bang message carries the session key
+	CHIAKI_LOGV(stream_connection->log, "StreamConnection received data with msg.type == %d, size %zu", msg.type, buf_size);
 
 	switch (msg.type)
 	{
@@ -903,8 +901,7 @@ static void stream_connection_takion_data_expect_bang(ChiakiStreamConnection *st
 			}
 
 		}
-		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected bang payload but received something else: %d", msg.type);
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_WARNING, buf, buf_size);
+		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected bang payload but received something else: %d, size %zu", msg.type, buf_size);
 		return;
 	}
 
@@ -1052,8 +1049,7 @@ static void stream_connection_takion_data_expect_streaminfo(ChiakiStreamConnecti
 			return;
 		}
 
-		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected streaminfo payload but received something else");
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_WARNING, buf, buf_size);
+		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected streaminfo payload but received something else: %d, size %zu", msg.type, buf_size);
 		return;
 	}
 
@@ -1155,7 +1151,9 @@ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream
 	}
 	launch_spec_json_size += 1; // we also want the trailing 0
 
-	CHIAKI_LOGV(stream_connection->log, "LaunchSpec: %s", launch_spec_buf.json);
+	const char *handshake_key = strstr(launch_spec_buf.json, "\"handshakeKey\""); // the last field, keep it out of the log
+	if(handshake_key)
+		CHIAKI_LOGV(stream_connection->log, "LaunchSpec: %.*s", (int)(handshake_key - launch_spec_buf.json), launch_spec_buf.json);
 	{
 		// Log the network/encoder part (no keys) so stream experiments can be checked.
 		const char *n = strstr(launch_spec_buf.json, "\"network\"");
