@@ -15,19 +15,20 @@ No manual config files required: every setting is built directly into the app UI
 
 ---
 
-## Why Chiaki-Zero?
+## Why Chiaki-Zero? (vs `chiaki-ng` & PXPlay)
 
-| Area | Standard `chiaki-ng` | **Chiaki-Zero** |
-|---|---|---|
-| **1080p -> 1440p clarity** | Standard scaling | **ZeroWave-43 AA-Safe** exact 4:3 back-projection super-resolution + CfL v2 + Deband (~0.9 ms GPU) |
-| **Picture settings** | Cryptic technical shader names | **2 clean detail filters** (`ZeroWave` / `Classic`) and plain scaling styles (`Smooth` / `Crisp` / `Soft`) |
-| **Decode & render** | Copy/readback or Intel Vulkan decode crashes | **Zero-copy Vulkan** + automatic **D3D11-to-Vulkan bridge** on Intel GPUs (zero `DEVICE_LOST`) |
-| **Frame pacing & latency** | Fixed refresh, extra GUI queue hops | **Direct present dispatch**, **0.6 ms** calm-LAN FramePacer floor, automatic **144 -> 120 Hz** refresh match |
-| **Single lost packet** | Stalls video 12-14 ms | **FEC-aware reorder queue** with zero stall + 16-bit sequence wrap fix |
-| **Audio** | 30-40 ms behind video, drops on PSN bursts | **Low-latency adaptive queue** (12-24 ms target) + smooth 1-2 % catch-up |
-| **Controller & haptics** | 4 ms poll, basic rumble over BT | **2 ms poll**, **DualSense Bluetooth haptics** (HID 0x32), touchpad clicks-only |
-| **Remote play (Away)** | ~37 s PSN connect, 12 Mbps cap, VPN MTU issues | **1-3 s over Tailscale**, **50 Mbps** fiber cap with ABR, automatic **MTU 1280** negotiation |
-| **Smart setup & updates** | Manual tuning & manual downloads | **"This PC" hardware advisor**, `F1` live panel, `F2` latency stats, **1-click GitHub updater** |
+| Area | Standard `chiaki-ng` | PXPlay (PC) | **Chiaki-Zero** |
+|---|---|---|---|
+| **Price & license** | Free, open source (AGPL-3.0) | Paid (€12.99 one-time, closed source) | **Free, open source (AGPL-3.0)** |
+| **1080p -> 1440p clarity** | Standard scaling / legacy FSR | Built-in FSR 1.0 + sharpening | **ZeroWave-43 AA-Safe** exact 4:3 back-projection + CfL v2 + Deband (~0.9 ms GPU) |
+| **Picture controls** | Technical shader names | Post-processing sliders | **2 clean detail filters** (`ZeroWave` / `Classic`) + plain scaling styles (`Smooth` / `Crisp` / `Soft`) |
+| **Decode & render** | Copy/readback or Intel Vulkan decode crashes | Vulkan / D3D11 / D3D12 hardware decode | **Zero-copy Vulkan** + automatic **D3D11-to-Vulkan bridge** on Intel GPUs (zero `DEVICE_LOST`) |
+| **Frame pacing & display** | Fixed refresh, extra GUI queue hops | Frame pacing options | **Direct present dispatch**, **0.6 ms** calm-LAN FramePacer, automatic **144 -> 120 Hz** refresh match |
+| **Packet loss & jitter** | Single lost packet stalls 12-14 ms; 16-bit wrap bug | Standard UDP recovery | **FEC-aware reorder queue** with zero stall + 16-bit sequence wrap fix |
+| **Audio** | 30-40 ms behind video, drops on PSN bursts | Standard audio queue | **Low-latency adaptive queue** (12-24 ms target) + smooth 1-2 % catch-up |
+| **DualSense haptics** | Full haptics over USB, basic rumble over BT | Full haptics over USB, basic rumble over BT | **DualSense Bluetooth haptics** (HID 0x32), 2 ms poll, touchpad clicks-only |
+| **Remote play (Away)** | ~37 s PSN connect, manual bitrate/MTU | Port forwarding or PSN relay | **1-3 s over Tailscale**, **50 Mbps** fiber cap with ABR, automatic **MTU 1280** negotiation |
+| **Setup & updates** | Manual tuning & manual downloads | Multi-platform (Win/Linux/macOS) | **"This PC" hardware advisor**, `F1` live panel, `F2` latency stats, **1-click GitHub updater** |
 
 ---
 
