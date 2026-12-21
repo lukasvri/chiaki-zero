@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include "displayrefresh.h"
+#include "picturelogic.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -30,22 +31,21 @@ QString DisplayRefreshMatcher::Apply(void *native_window, unsigned int stream_fp
 	if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &cur))
 		return prefix + QStringLiteral("[display] refresh match: no current mode");
 	const unsigned int cur_hz = cur.dmDisplayFrequency;
-	if (cur_hz > 1 && cur_hz % stream_fps == 0)
+	if (RefreshFits(cur_hz, stream_fps))
 		return prefix + QStringLiteral("[display] %1 %2x%3@%4 Hz already fits %5 fps").arg(dev).arg(cur.dmPelsWidth)
 			.arg(cur.dmPelsHeight).arg(cur_hz).arg(stream_fps);
 
-	// Highest multiple of the stream rate at the same resolution and depth, not above the current rate
+	// Highest rate that fits the stream at the same resolution and depth, not above the current rate
 	// (the current one is what the user picked; going higher could leave the monitor's tested range).
-	DWORD best_hz = 0;
+	std::vector<unsigned int> modes;
 	DEVMODEW m = {};
 	m.dmSize = sizeof(m);
 	for (DWORD i = 0; EnumDisplaySettingsW(mi.szDevice, i, &m); i++) {
 		if (m.dmPelsWidth != cur.dmPelsWidth || m.dmPelsHeight != cur.dmPelsHeight || m.dmBitsPerPel != cur.dmBitsPerPel)
 			continue;
-		const DWORD hz = m.dmDisplayFrequency;
-		if (hz >= stream_fps && hz % stream_fps == 0 && hz <= cur_hz && hz > best_hz)
-			best_hz = hz;
+		modes.push_back(m.dmDisplayFrequency);
 	}
+	const unsigned int best_hz = BestRefreshHz(cur_hz, modes, stream_fps);
 	if (best_hz == 0)
 		return prefix + QStringLiteral("[display] %1 %2 Hz: no mode that fits %3 fps").arg(dev).arg(cur_hz).arg(stream_fps);
 

@@ -17,6 +17,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <settings.h>
 #include <adaptivebitrate.h>
 #include <framepacer.h>
+#include <picturelogic.h>
 #include <host.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
@@ -119,6 +120,7 @@ int real_main(int argc, char *argv[])
 		ok &= Settings::HomeAwaySelfTest();
 		ok &= AbrSelfTest();
 		ok &= FramePacerSelfTest();
+		ok &= PictureSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
 		return ok ? 0 : 1;
