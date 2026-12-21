@@ -11,7 +11,9 @@
 
 #include "test_log.h"
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <ws2tcpip.h> // socklen_t
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -202,7 +204,6 @@ static MunitResult test_takion_format_congestion(const MunitParameter params[], 
 	return MUNIT_OK;
 }
 
-#ifndef _WIN32
 typedef struct takion_teardown_test_t
 {
 	ChiakiTakion takion;
@@ -242,18 +243,18 @@ static void takion_test_write_header(uint8_t *buf, uint32_t tag, uint8_t chunk_t
 	buf[1 + 0xc] = chunk_type;
 	*((chiaki_unaligned_uint16_t *)(buf + 1 + 0xe)) = htons((uint16_t)(payload_size + 4));
 }
-#endif
 
 static MunitResult test_takion_send_after_receive_error(const MunitParameter params[], void *user)
 {
-#ifdef _WIN32
-	return MUNIT_SKIP;
-#else
 	// Fake console: a UDP socket on localhost that completes the Takion handshake
-	int peer = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	munit_assert_int(peer, >=, 0);
-	struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
-	setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	chiaki_socket_t peer = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(peer));
+#ifdef _WIN32
+	DWORD rcvtimeo = 5000;
+#else
+	struct timeval rcvtimeo = { .tv_sec = 5, .tv_usec = 0 };
+#endif
+	setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, (const CHIAKI_SOCKET_BUF_TYPE)&rcvtimeo, sizeof(rcvtimeo));
 	struct sockaddr_in peer_addr = { 0 };
 	peer_addr.sin_family = AF_INET;
 	peer_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -279,7 +280,7 @@ static MunitResult test_takion_send_after_receive_error(const MunitParameter par
 	uint8_t buf[0x100];
 	struct sockaddr_in client_addr;
 	socklen_t client_addr_len = sizeof(client_addr);
-	ssize_t r = recvfrom(peer, buf, sizeof(buf), 0, (struct sockaddr *)&client_addr, &client_addr_len);
+	CHIAKI_SSIZET_TYPE r = recvfrom(peer, (CHIAKI_SOCKET_BUF_TYPE)buf, sizeof(buf), 0, (struct sockaddr *)&client_addr, &client_addr_len);
 	munit_assert_int(r, ==, 1 + 0x10 + 0x10); // INIT
 	uint32_t tag_local = ntohl(*((chiaki_unaligned_uint32_t *)(buf + 1 + 0x10)));
 
@@ -291,21 +292,21 @@ static MunitResult test_takion_send_after_receive_error(const MunitParameter par
 	*((chiaki_unaligned_uint16_t *)(pl + 8)) = htons(0x64);
 	*((chiaki_unaligned_uint16_t *)(pl + 0xa)) = htons(0x64);
 	*((chiaki_unaligned_uint32_t *)(pl + 0xc)) = htonl(0x1337);
-	munit_assert_int(sendto(peer, init_ack, sizeof(init_ack), 0, (struct sockaddr *)&client_addr, client_addr_len), ==, sizeof(init_ack));
+	munit_assert_int(sendto(peer, (const CHIAKI_SOCKET_BUF_TYPE)init_ack, sizeof(init_ack), 0, (struct sockaddr *)&client_addr, client_addr_len), ==, sizeof(init_ack));
 
-	r = recvfrom(peer, buf, sizeof(buf), 0, NULL, NULL);
+	r = recvfrom(peer, (CHIAKI_SOCKET_BUF_TYPE)buf, sizeof(buf), 0, NULL, NULL);
 	munit_assert_int(r, ==, 1 + 0x10 + 0x20); // COOKIE
 
 	uint8_t cookie_ack[1 + 0x10];
 	takion_test_write_header(cookie_ack, tag_local, 0xb, 0);
-	munit_assert_int(sendto(peer, cookie_ack, sizeof(cookie_ack), 0, (struct sockaddr *)&client_addr, client_addr_len), ==, sizeof(cookie_ack));
+	munit_assert_int(sendto(peer, (const CHIAKI_SOCKET_BUF_TYPE)cookie_ack, sizeof(cookie_ack), 0, (struct sockaddr *)&client_addr, client_addr_len), ==, sizeof(cookie_ack));
 
 	chiaki_mutex_lock(&test.mutex);
 	munit_assert_int(chiaki_cond_timedwait_pred(&test.cond, &test.mutex, 5000, takion_teardown_test_connected, &test), ==, CHIAKI_ERR_SUCCESS);
 	chiaki_mutex_unlock(&test.mutex);
 
 	// An empty datagram makes recv() return 0, so the Takion receive loop ends with an error
-	munit_assert_int(sendto(peer, buf, 0, 0, (struct sockaddr *)&client_addr, client_addr_len), ==, 0);
+	munit_assert_int(sendto(peer, (const CHIAKI_SOCKET_BUF_TYPE)buf, 0, 0, (struct sockaddr *)&client_addr, client_addr_len), ==, 0);
 
 	chiaki_mutex_lock(&test.mutex);
 	munit_assert_int(chiaki_cond_timedwait_pred(&test.cond, &test.mutex, 5000, takion_teardown_test_disconnected, &test), ==, CHIAKI_ERR_SUCCESS);
@@ -323,7 +324,6 @@ static MunitResult test_takion_send_after_receive_error(const MunitParameter par
 
 	munit_assert_int(err, ==, CHIAKI_ERR_DISCONNECTED);
 	return MUNIT_OK;
-#endif
 }
 
 MunitTest tests_takion[] = {

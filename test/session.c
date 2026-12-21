@@ -137,6 +137,8 @@ static void fail_attempt(ChiakiSession *session)
 	session->stream_connection.remote_disconnected = true;
 	session->stream_connection.remote_disconnect_reason = strdup("old reason");
 	session->stream_connection.takion_disconnected = true;
+	session->stream_connection.lost = true;
+	session->stream_connection.silence_ms = 30000;
 	session->stream_connection.ecdh_secret = malloc(CHIAKI_ECDH_SECRET_SIZE);
 	uint8_t payload[4] = { 0 };
 	munit_assert_int(chiaki_ctrl_send_message(&session->ctrl, 0x1234, payload, sizeof(payload)), ==, CHIAKI_ERR_SUCCESS);
@@ -172,6 +174,8 @@ static MunitResult test_restart(const MunitParameter params[], void *data)
 	munit_assert_false(session->stream_connection.remote_disconnected);
 	munit_assert_null(session->stream_connection.remote_disconnect_reason);
 	munit_assert_false(session->stream_connection.takion_disconnected);
+	munit_assert_false(session->stream_connection.lost);
+	munit_assert_uint32(chiaki_stream_connection_get_silence_ms(&session->stream_connection), ==, 0);
 	munit_assert_null(session->stream_connection.ecdh_secret);
 	return MUNIT_OK;
 }
@@ -231,6 +235,39 @@ static MunitResult test_psn_regist_cancel(const MunitParameter params[], void *d
 {
 	(void)params; (void)data;
 	munit_assert_int(link_over_psn(true), ==, CHIAKI_QUIT_REASON_STOPPED);
+	return MUNIT_OK;
+}
+
+// What the player is told when a stream ends.
+static MunitResult test_stream_quit_reason(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	static const struct
+	{
+		ChiakiErrorCode err;
+		bool lost;
+		const char *remote_reason;
+		ChiakiQuitReason expected;
+	} cases[] = {
+		{ CHIAKI_ERR_SUCCESS, false, NULL, CHIAKI_QUIT_REASON_STOPPED },
+		{ CHIAKI_ERR_CANCELED, false, NULL, CHIAKI_QUIT_REASON_STOPPED },
+		{ CHIAKI_ERR_CANCELED, true, NULL, CHIAKI_QUIT_REASON_STOPPED }, // stopped in the same moment
+		{ CHIAKI_ERR_DISCONNECTED, false, "Server shutting down", CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN },
+		{ CHIAKI_ERR_DISCONNECTED, false, "Something else", CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED },
+		{ CHIAKI_ERR_NETWORK, true, NULL, CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST },
+		{ CHIAKI_ERR_NETWORK, false, NULL, CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN }, // before the stream ran
+		{ CHIAKI_ERR_UNKNOWN, false, NULL, CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN },
+	};
+	for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+	{
+		ChiakiStreamConnection stream_connection;
+		memset(&stream_connection, 0, sizeof(stream_connection));
+		stream_connection.lost = cases[i].lost;
+		stream_connection.remote_disconnect_reason = (char *)cases[i].remote_reason;
+		munit_assert_int(chiaki_quit_reason_from_stream_connection(cases[i].err, &stream_connection), ==, cases[i].expected);
+	}
+	munit_assert_true(chiaki_quit_reason_is_error(CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST));
+	munit_assert_string_equal(chiaki_quit_reason_string(CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST), "The connection to the console was lost");
 	return MUNIT_OK;
 }
 
@@ -558,6 +595,7 @@ MunitTest tests_session[] = {
 	{ "/restart_after_stop", test_restart_after_stop, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_failed", test_psn_regist_failed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_cancel", test_psn_regist_cancel, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/stream_quit_reason", test_stream_quit_reason, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_network_test", test_cancel_network_test, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/takion_socket_leftovers", test_takion_socket_leftovers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

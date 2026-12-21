@@ -45,6 +45,8 @@ PlayerError PlayerErrorForQuit(ChiakiQuitReason reason, bool was_connected)
 			if(was_connected)
 				return lost;
 			return { not_connected, tr("The stream from the console did not start. Check the network or Wi-Fi, then try again.") };
+		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST:
+			return lost; // only a stream that ran can be lost
 		case CHIAKI_QUIT_REASON_NONE:
 		case CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN:
 		case CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED:

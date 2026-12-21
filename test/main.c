@@ -30,9 +30,8 @@ extern MunitTest tests_aia[];
 #endif
 extern MunitTest tests_bitstream[];
 extern MunitTest tests_holepunch[];
-#ifndef _WIN32
 extern MunitTest tests_stream_connection[];
-#endif
+extern MunitTest tests_thread[];
 #if CHIAKI_LIB_ENABLE_FFMPEG_DECODER
 extern MunitTest tests_ffmpegdecoder[];
 #endif
@@ -201,7 +200,6 @@ static MunitSuite suites[] = {
 		1,
 		MUNIT_SUITE_OPTION_NONE
 	},
-#ifndef _WIN32
 	{
 		"/stream_connection",
 		tests_stream_connection,
@@ -209,7 +207,13 @@ static MunitSuite suites[] = {
 		1,
 		MUNIT_SUITE_OPTION_NONE
 	},
-#endif
+	{
+		"/thread",
+		tests_thread,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
 #if CHIAKI_LIB_ENABLE_FFMPEG_DECODER
 	{
 		"/ffmpegdecoder",

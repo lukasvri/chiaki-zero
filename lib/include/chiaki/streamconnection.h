@@ -81,6 +81,16 @@ typedef struct chiaki_stream_connection_t
 	 * nothing can be received or sent anymore.
 	 */
 	bool takion_disconnected;
+	/**
+	 * The stream was running and ended because nothing came from the console for lost_after_ms, or because Takion
+	 * failed, not because one side ended it.
+	 */
+	bool lost;
+	uint32_t lost_after_ms;
+	/**
+	 * See chiaki_stream_connection_get_silence_ms()
+	 */
+	uint32_t silence_ms;
 
 	double measured_bitrate;
 	// Received video payload per wall-clock second between quality reports (Mbit/s), the PS5's
@@ -110,6 +120,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_stop(ChiakiStreamConnecti
  * can run again. Only while it is not running. A requested stop is kept.
  */
 CHIAKI_EXPORT void chiaki_stream_connection_reset(ChiakiStreamConnection *stream_connection);
+
+/**
+ * For how long nothing at all has come from the console while streaming, in steps of a second. 0 when all is well.
+ * Thread-safe.
+ */
+CHIAKI_EXPORT uint32_t chiaki_stream_connection_get_silence_ms(ChiakiStreamConnection *stream_connection);
 
 CHIAKI_EXPORT ChiakiErrorCode stream_connection_send_corrupt_frame(ChiakiStreamConnection *stream_connection, ChiakiSeqNum16 start, ChiakiSeqNum16 end);
 CHIAKI_EXPORT ChiakiErrorCode stream_connection_send_idr_request(ChiakiStreamConnection *stream_connection);

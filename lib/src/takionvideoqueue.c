@@ -12,6 +12,9 @@
 // Rule B only skips a gap that has been waiting this long, so a packet that is merely reordered by a little
 // still fills it (and is counted as received) instead of being dropped as too old.
 #define VIDEO_QUEUE_REBUILDABLE_GRACE_US 2000
+// After this long without a packet in or ahead of the queue, one that looks far too old is the first after an
+// outage in which the 16 bit packet index moved on by more than half its range.
+#define VIDEO_QUEUE_REBASE_SILENCE_US 500000
 
 // skip_rebuildable_frame() results
 #define RULE_B_NONE 0
@@ -389,8 +392,31 @@ CHIAKI_EXPORT void chiaki_takion_video_queue_flush(ChiakiTakionVideoQueue *q, in
 	maybe_log(q, now_us);
 }
 
+/**
+ * Whether packet can only be explained by a long outage, not by a delay (see VIDEO_QUEUE_REBASE_SILENCE_US).
+ */
+static bool outage_ended(ChiakiTakionVideoQueue *q, const ChiakiTakionAVPacket *packet, int64_t now_us)
+{
+	return (ChiakiSeqNum16)(q->queue.begin - packet->packet_index) > (1 << VIDEO_QUEUE_SIZE_EXP)
+		&& now_us - q->last_accept_us >= VIDEO_QUEUE_REBASE_SILENCE_US;
+}
+
 CHIAKI_EXPORT void chiaki_takion_video_queue_push(ChiakiTakionVideoQueue *q, ChiakiTakionAVPacket *packet, uint8_t *buf, size_t buf_size, int64_t now_us)
 {
+	if(!q->initialized || SEQ_GE(packet->packet_index, q->queue.begin))
+		q->last_accept_us = now_us;
+	else if(outage_ended(q, packet, now_us))
+	{
+		CHIAKI_LOGI(q->log, "Takion AV: video continues at packet %#x after %lld ms without any, expected %#x",
+			(unsigned int)packet->packet_index, (long long)((now_us - q->last_accept_us) / 1000), (unsigned int)q->queue.begin);
+		// start again with this packet, below
+		chiaki_takion_video_queue_fini(q);
+		q->frame_valid = false;
+		q->rebuildable_skip_at_us = 0;
+		q->early_ready_us = 0;
+		q->last_accept_us = now_us;
+	}
+
 	if(!q->initialized)
 	{
 		ChiakiSeqNum16 queue_begin = packet->packet_index;

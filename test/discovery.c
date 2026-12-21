@@ -206,12 +206,83 @@ static MunitResult test_service_log_has_no_id(const MunitParameter params[], voi
 	return MUNIT_OK;
 }
 
+/** One bad packet must not end the search: a console found by its address would stay lost until the app restarts. */
+static MunitResult test_discovery_survives_recv_error(const MunitParameter params[], void *user)
+{
+	chiaki_socket_t sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(sender));
+	ChiakiDiscovery discovery;
+	munit_assert_int(chiaki_discovery_init(&discovery, get_test_log(), AF_INET), ==, CHIAKI_ERR_SUCCESS);
+	struct sockaddr_in dst;
+	socklen_t dst_len = sizeof(dst);
+	munit_assert_int(getsockname(discovery.socket, (struct sockaddr *)&dst, &dst_len), ==, 0);
+	dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+	DiscoveryTestState state;
+	memset(&state, 0, sizeof(state));
+	chiaki_mutex_init(&state.mutex, false);
+	chiaki_cond_init(&state.cond);
+	ChiakiDiscoveryThread thread;
+	munit_assert_int(chiaki_discovery_thread_start(&thread, &discovery, discovery_cb, &state), ==, CHIAKI_ERR_SUCCESS);
+
+	if(strcmp(munit_parameters_get(params, "error"), "port_unreachable") == 0)
+	{
+		// Ping a port that nothing listens on, like the PS4 port of a PS5: Windows reports the refusal on the next recvfrom
+		chiaki_socket_t closed = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		munit_assert_false(CHIAKI_SOCKET_IS_INVALID(closed));
+		struct sockaddr_in closed_addr;
+		memset(&closed_addr, 0, sizeof(closed_addr));
+		closed_addr.sin_family = AF_INET;
+		closed_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		socklen_t closed_len = sizeof(closed_addr);
+		munit_assert_int(bind(closed, (struct sockaddr *)&closed_addr, closed_len), ==, 0);
+		munit_assert_int(getsockname(closed, (struct sockaddr *)&closed_addr, &closed_len), ==, 0);
+		CHIAKI_SOCKET_CLOSE(closed);
+		ChiakiDiscoveryPacket packet = { 0 };
+		packet.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
+		packet.protocol_version = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS4;
+		munit_assert_int(chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&closed_addr, closed_len), ==, CHIAKI_ERR_SUCCESS);
+	}
+	else
+	{
+		// Longer than the receive buffer: an error on Windows, cut off on POSIX
+		static const char too_long[600] = { 0 };
+		munit_assert_int((int)sendto(sender, too_long, sizeof(too_long), 0, (struct sockaddr *)&dst, dst_len), ==, (int)sizeof(too_long));
+	}
+
+	// Let the thread run into the error before the answer arrives
+	chiaki_mutex_lock(&state.mutex);
+	chiaki_cond_timedwait_pred(&state.cond, &state.mutex, 200, received_pred, &state);
+	munit_assert_int((int)sendto(sender, standby_response, sizeof(standby_response) - 1, 0, (struct sockaddr *)&dst, dst_len), ==, (int)(sizeof(standby_response) - 1));
+	chiaki_cond_timedwait_pred(&state.cond, &state.mutex, 2000, received_pred, &state);
+	bool received = state.received;
+	chiaki_mutex_unlock(&state.mutex);
+
+	chiaki_discovery_thread_stop(&thread);
+	chiaki_discovery_fini(&discovery);
+	CHIAKI_SOCKET_CLOSE(sender);
+	chiaki_cond_fini(&state.cond);
+	chiaki_mutex_fini(&state.mutex);
+
+	munit_assert_true(received);
+	return MUNIT_OK;
+}
+
 static char *family_params[] = {
 	"inet", "inet6", NULL
 };
 
 static MunitParameterEnum params[] = {
 	{ "family", family_params },
+	{ NULL, NULL }
+};
+
+static char *error_params[] = {
+	"port_unreachable", "too_long", NULL
+};
+
+static MunitParameterEnum params_recv_error[] = {
+	{ "error", error_params },
 	{ NULL, NULL }
 };
 
@@ -231,6 +302,14 @@ MunitTest tests_discovery[] = {
 		NULL,
 		MUNIT_TEST_OPTION_NONE,
 		NULL
+	},
+	{
+		"/survives_recv_error",
+		test_discovery_survives_recv_error,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		params_recv_error
 	},
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

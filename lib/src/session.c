@@ -165,9 +165,29 @@ CHIAKI_EXPORT const char *chiaki_quit_reason_string(ChiakiQuitReason reason)
 			return "Remote has disconnected from Stream Connection because the Server shut down";
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
 			return "The Console Registration using PSN has failed";
+		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST:
+			return "The connection to the console was lost";
 		case CHIAKI_QUIT_REASON_NONE:
 		default:
 			return "Unknown";
+	}
+}
+
+CHIAKI_EXPORT ChiakiQuitReason chiaki_quit_reason_from_stream_connection(ChiakiErrorCode err, const ChiakiStreamConnection *stream_connection)
+{
+	switch(err)
+	{
+		case CHIAKI_ERR_SUCCESS:
+		case CHIAKI_ERR_CANCELED:
+			return CHIAKI_QUIT_REASON_STOPPED;
+		case CHIAKI_ERR_DISCONNECTED:
+			return strcmp(stream_connection->remote_disconnect_reason, "Server shutting down") == 0
+				? CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN
+				: CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED;
+		default:
+			return stream_connection->lost
+				? CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST
+				: CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN;
 	}
 }
 
@@ -745,25 +765,16 @@ ctrl_failed:
 	chiaki_mutex_unlock(&session->state_mutex);
 	err = chiaki_stream_connection_run(&session->stream_connection, data_sock);
 	chiaki_mutex_lock(&session->state_mutex);
+	session->quit_reason = chiaki_quit_reason_from_stream_connection(err, &session->stream_connection);
 	if(err == CHIAKI_ERR_DISCONNECTED)
 	{
 		CHIAKI_LOGE(session->log, "Remote disconnected from StreamConnection");
-		if(!strcmp(session->stream_connection.remote_disconnect_reason, "Server shutting down"))
-			session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN;
-		else
-			session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED;
 		session->quit_reason_str = strdup(session->stream_connection.remote_disconnect_reason);
 	}
 	else if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED)
-	{
 		CHIAKI_LOGE(session->log, "StreamConnection run failed");
-		session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN;
-	}
 	else
-	{
 		CHIAKI_LOGI(session->log, "StreamConnection completed successfully");
-		session->quit_reason = CHIAKI_QUIT_REASON_STOPPED;
-	}
 
 	chiaki_mutex_unlock(&session->state_mutex);
 	chiaki_ecdh_fini(&session->ecdh);
