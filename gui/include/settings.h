@@ -620,6 +620,14 @@ class Settings : public QObject
 			if(!rendererRestarted)
 				settings.setValue("settings/vulkan_startup_pending", pending);
 		}
+		// Launches that found the marker above still set since a stream last ran well. Vulkan gets a second try, then OpenGL is saved
+		// (PlanVulkanStartup in picturelogic.h).
+		int GetVulkanStartupFailures() const { return settings.value("settings/vulkan_startup_failures", 0).toInt(); }
+		void SetVulkanStartupFailures(int failures)
+		{
+			if(!rendererRestarted && failures != GetVulkanStartupFailures())
+				settings.setValue("settings/vulkan_startup_failures", failures);
+		}
 		void Sync();
 
 		float GetZoomFactor() const;

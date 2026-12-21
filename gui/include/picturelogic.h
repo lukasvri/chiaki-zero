@@ -21,4 +21,14 @@ enum class QuickHoldAction { Retry, DeviceLost, GiveUp };
 // three attempts would then be over before anything had time to recover.
 QuickHoldAction AfterQuickHoldFailure(bool device_lost, int failures, int64_t failing_us);
 
+// What to do at a start with the Vulkan renderer. pending: the last run ended while Vulkan or a stream was
+// starting (settings/vulkan_startup_pending); failures: how often that has happened already.
+struct VulkanStartupPlan
+{
+	bool use_vulkan;    // false: save OpenGL
+	bool second_chance; // tell the player that Vulkan is tried once more
+	int failures;       // to store before Vulkan is touched
+};
+VulkanStartupPlan PlanVulkanStartup(bool pending, int failures);
+
 bool PictureSelfTest();

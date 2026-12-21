@@ -291,6 +291,7 @@ int real_main(int argc, char *argv[])
 		Settings *active_settings = use_alt_settings ? &alt_settings : &settings;
 		active_settings->SetRenderBackend(RenderBackend::OpenGL);
 		active_settings->SetVulkanStartupPending(false);
+		active_settings->SetVulkanStartupFailures(0);
 		active_settings->Sync();
 	}
 

@@ -4,6 +4,7 @@
 #include "chiaki/launchspec.h"
 #include "qmlbackend.h"
 #include "qmlsvgprovider.h"
+#include "restartenv.h"
 #include "chiaki/log.h"
 #include "chiaki/time.h"
 #include "streamsession.h"
@@ -3312,6 +3313,10 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(quick_item, "showInfoDialog",
                                   Q_ARG(QVariant, QVariant::fromValue(tr("Video decoder changed"))),
                                   Q_ARG(QVariant, QVariant::fromValue(notice)));
+    } else if (!startup_notice.isEmpty()) {
+        QMetaObject::invokeMethod(quick_item, "showInfoDialog",
+                                  Q_ARG(QVariant, QVariant::fromValue(tr("Trying Vulkan again"))),
+                                  Q_ARG(QVariant, QVariant::fromValue(startup_notice)));
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
@@ -5462,12 +5467,22 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             goto renderer_backend_ready;
         }
 
-        if (settings->GetVulkanStartupPending()) {
-            // A pending marker means an unclean exit, not proof of a driver fault.
-            settings->SetRenderBackend(RenderBackend::OpenGL);
-            fallbackToOpenGL(tr("%1 closed unexpectedly during Vulkan or video startup. OpenGL is now saved. "
-                                "To retry Vulkan, go to Settings > Advanced > Renderer.").arg(AppDisplayName()));
-            goto renderer_backend_ready;
+        {
+            // A pending marker means an unclean exit, not proof of a driver fault: a power cut or a killed process
+            // leaves it too. So Vulkan gets a second try before OpenGL is saved.
+            const VulkanStartupPlan plan = PlanVulkanStartup(settings->GetVulkanStartupPending(), settings->GetVulkanStartupFailures());
+            settings->SetVulkanStartupFailures(plan.failures);
+            if (!plan.use_vulkan) {
+                settings->SetRenderBackend(RenderBackend::OpenGL);
+                fallbackToOpenGL(tr("%1 closed unexpectedly twice while the picture was starting. OpenGL is now saved. "
+                                    "To retry Vulkan, go to Settings > Advanced > Renderer.").arg(AppDisplayName()));
+                goto renderer_backend_ready;
+            }
+            if (plan.second_chance) {
+                qCWarning(chiakiGui) << "The last run ended while Vulkan or a stream was starting, trying Vulkan once more";
+                startup_notice = tr("%1 closed unexpectedly last time while the picture was starting. It now tries the Vulkan "
+                                    "renderer once more. If this happens again, it switches to OpenGL.").arg(AppDisplayName());
+            }
         }
         settings->SetVulkanStartupPending(true);
         settings->Sync();
@@ -5695,7 +5710,15 @@ renderer_backend_ready:
     if (render_backend == RenderBackend::Vulkan) {
         vulkan_video_startup_timer = new QTimer(this);
         vulkan_video_startup_timer->setSingleShot(true);
-        connect(vulkan_video_startup_timer, &QTimer::timeout, this, &QmlMainWindow::finishVulkanVideoStartup);
+        connect(vulkan_video_startup_timer, &QTimer::timeout, this, [this]() {
+            finishVulkanVideoStartup();
+            // Only a stream that got through its start proves that Vulkan works. The menu does not: if it reset
+            // the count, a crash at every stream start would never lead to OpenGL.
+            if (session && has_video && vulkan_startup_confirmed.loadAcquire()) {
+                this->settings->SetVulkanStartupFailures(0);
+                this->settings->Sync();
+            }
+        });
     }
 #endif
     backend = new QmlBackend(settings, this);
@@ -7094,6 +7117,8 @@ void QmlMainWindow::confirmVulkanStartup()
         if (vulkan_video_startup_timer && vulkan_video_startup_timer->isActive())
             return;
         settings->SetVulkanStartupPending(false);
+        if (!vulkan_video_startup_timer)
+            settings->SetVulkanStartupFailures(0); // stream starts are not guarded here, the menu is all there is
         settings->Sync();
     }, Qt::QueuedConnection);
 }
@@ -7173,13 +7198,11 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
         QProcess process;
         process.setProgram(QCoreApplication::applicationFilePath());
         process.setArguments(QCoreApplication::arguments().mid(1));
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        QProcessEnvironment env = RestartEnvironment();
         if (relaunch_with_opengl) {
             env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"), QStringLiteral("1"));
             env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"), fallback_reason);
         } else {
-            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
-            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
             env.insert(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"), fallback_reason);
         }
         process.setProcessEnvironment(env);

@@ -587,6 +587,7 @@ private:
     qint64 next_buffered_update_us = 0;
     qint64 last_buffered_interval_us = 0;
     QString renderer_fallback_reason;
+    QString startup_notice; // Vulkan is tried again after an unclean exit, shown by show()
     QTimer *vulkan_video_startup_timer = nullptr;
     QAtomicInteger<int> vulkan_startup_confirmed = 0;
     VkPhysicalDeviceProperties vk_device_props = {};
