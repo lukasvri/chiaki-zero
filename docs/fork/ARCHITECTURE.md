@@ -505,7 +505,8 @@ These library changes are also active in the Android and Switch front-ends, whic
   From 8 s "Connection lost" covers the last picture and takes the input. Neither depends on the setting for the
   network warning, both go away when data comes again, and the connection stays up until the library gives up
   after 30 s. While the session then connects again (section 6), the same overlay says "Reconnecting" and its button
-  "Cancel". A dialog for the login PIN takes its place. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
+  "Cancel". A dialog for the login PIN takes its place. Over an open settings page it is only the notice, which then
+  says the same. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
   `stream/ConnectionState.js`. OpenGL shows both as separate windows.
 - **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
   `Privacy.onlineId()`, and a console name through `PlayerVisibleName()`, because a console without a name

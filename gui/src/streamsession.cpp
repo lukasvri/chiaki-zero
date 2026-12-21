@@ -3970,6 +3970,9 @@ void StreamSession::BlockInput(bool block)
 		setMouseCaptured(false);
 		if(kbm)
 			kbm->ReleaseAll(false);
+		// The finger may be lifted while QML has the touches, so nobody would tell us
+		chiaki_controller_state_set_idle(&touch_state);
+		touch_tracker.clear();
 	}
 	input_block = block ? 1 : 2;
 	SendFeedbackState();
