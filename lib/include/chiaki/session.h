@@ -112,6 +112,11 @@ typedef enum {
 
 CHIAKI_EXPORT const char *chiaki_quit_reason_string(ChiakiQuitReason reason);
 
+/**
+ * Why a session ends after chiaki_stream_connection_run() returned err.
+ */
+CHIAKI_EXPORT ChiakiQuitReason chiaki_quit_reason_from_stream_connection(ChiakiErrorCode err, const ChiakiStreamConnection *stream_connection);
+
 static inline bool chiaki_quit_reason_is_error(ChiakiQuitReason reason)
 {
 	return reason != CHIAKI_QUIT_REASON_STOPPED && reason != CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN;
