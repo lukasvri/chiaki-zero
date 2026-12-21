@@ -457,6 +457,8 @@ private:
     QmlSettings *settings_qml = {};
     AppUpdater *updater = {};
     QmlMainWindow *window = {};
+    enum class FrameFilter { None, Smooth, IntelVpp };
+    FrameFilter frame_filter = FrameFilter::None; // what the last frame came out of, frame thread only
     bool original_view_last = false; // decoder side: Smooth / Intel VPP skipped while Original view is on
     StreamSession *session = {};
     QThread *frame_thread = {};

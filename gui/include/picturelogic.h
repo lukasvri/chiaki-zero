@@ -34,8 +34,8 @@ struct VulkanStartupPlan
 VulkanStartupPlan PlanVulkanStartup(bool pending, int failures);
 
 // How decoded frames get to the renderer, for the "Path" row of F2 and "Last used" in Settings. frames == 0: the
-// plan at the start of a session. Afterwards the counters of the last second decide, because a frame the bridge
-// refuses (HDR, a failed self-check) goes through the CPU whatever the plan was.
+// plan at the start of a session. Afterwards the counters of the last second decide, because a frame that Smooth,
+// Intel VPP or the bridge refuses (HDR, Ctrl+R, an error) takes another way whatever the plan was.
 struct VideoPathState
 {
 	QString decoder;         // empty = software
@@ -47,6 +47,7 @@ struct VideoPathState
 	int frames = 0, gpu_frames = 0; // last second: all frames, and those that stayed on the GPU
 };
 QString VideoPathText(const VideoPathState &s);
+	int smooth_frames = 0, vpp_frames = 0; // and those that came out of Smooth or Intel VPP
 
 // The output filter that restores detail (Fast, Balanced and Best). The first two are the values of the Detail
 // filter setting (QmlMainWindow::sharpen_mode_idx).

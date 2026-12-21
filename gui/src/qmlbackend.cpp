@@ -513,6 +513,7 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
 
     if (frame.frame->format == AV_PIX_FMT_NONE)
         return false;
+    frame_filter = FrameFilter::None;
 
 #ifdef Q_OS_WIN
     if (zc_new_session.fetchAndStoreRelaxed(0) != 0) {
@@ -545,6 +546,7 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
         AVFrame *processed = nullptr;
         if (frame_interp->Process(frame.frame, &processed)) {
+            frame_filter = FrameFilter::Smooth;
             av_frame_free(&frame.frame);
             frame.frame = processed;
             zeroCopyLogPathOnce(QStringLiteral("path=Smooth 30->60 (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
@@ -560,6 +562,7 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11) {
         AVFrame *processed = nullptr;
         if (intel_vpp->Process(frame.frame, &processed)) {
+            frame_filter = FrameFilter::IntelVpp;
             av_frame_free(&frame.frame);
             frame.frame = processed;
             zeroCopyLogPathOnce(QStringLiteral("path=Intel VPP (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
@@ -2008,7 +2011,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         updater->setStreamActive(true);
     connect(session, &StreamSession::FecFailure, this, [this]() { fec_failures++; });
 
-    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, path_frames = 0, gpu_frames = 0]() mutable {
+    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, path_counts = VideoPathState()]() mutable {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {
             qCCritical(chiakiGui) << "Session has no FFmpeg decoder";
@@ -2129,9 +2132,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             const qint64 prep_us = prepare_end_us - prepare_begin_us;
             // Counted per session, unlike the statics above, so the last frames of the session before do not
             // decide the first video path text of this one.
-            path_frames++;
+            path_counts.frames++;
             if (D3D11VkBridge::IsTicket(frame.frame) || frame.frame->hw_frames_ctx)
-                gpu_frames++;
+                path_counts.gpu_frames++;
+            if (frame_filter == FrameFilter::Smooth)
+                path_counts.smooth_frames++;
+            else if (frame_filter == FrameFilter::IntelVpp)
+                path_counts.vpp_frames++;
             if (D3D11VkBridge::IsTicket(frame.frame)) {
                 sum_zc_prep_us += prep_us;
                 n_zc++;
@@ -2185,12 +2192,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #ifdef Q_OS_WIN
                 cpu_reason = zc_cpu_reason;
 #endif
-                QMetaObject::invokeMethod(this, [this, stats, log_now, path_frames, gpu_frames, cpu_reason]() mutable {
+                QMetaObject::invokeMethod(this, [this, stats, log_now, path_counts, cpu_reason]() mutable {
                     // Network numbers live on the main thread with the session object.
                     if (session) {
                         VideoPathState path = video_path;
-                        path.frames = path_frames;
-                        path.gpu_frames = gpu_frames;
+                        path.frames = path_counts.frames;
+                        path.gpu_frames = path_counts.gpu_frames;
+                        path.smooth_frames = path_counts.smooth_frames;
+                        path.vpp_frames = path_counts.vpp_frames;
                         if (!cpu_reason.isEmpty())
                             path.cpu_reason = cpu_reason;
                         setLastVideoPipeline(VideoPathText(path));
@@ -2257,7 +2266,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 sum_decode_us = max_decode_us = sum_prep_us = max_prep_us = 0;
                 sum_zc_prep_us = sum_other_prep_us = 0;
                 n = lost = n_zc = 0;
-                path_frames = gpu_frames = 0;
+                path_counts = {};
             }
         }
         if (prepare_end_us >= prepare_begin_us && prepare_end_us - prepare_begin_us >= 5000) {

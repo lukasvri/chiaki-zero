@@ -45,15 +45,16 @@ QString VideoPathText(const VideoPathState &s)
 {
 	const auto tr = [](const char *text) { return QCoreApplication::translate("QmlBackend", text); };
 	// Measured: at least half of the frames, so a single one that found no free slot does not change the text
-	const bool zero_copy = s.frames > 0 ? s.gpu_frames * 2 >= s.frames : s.zero_copy;
+	const auto measured = [&s](int count, bool plan) { return s.frames > 0 ? count * 2 >= s.frames : plan; };
+	const bool zero_copy = measured(s.gpu_frames, s.zero_copy);
 	if (s.decoder.isEmpty())
 		return tr("Software decode");
 	if (s.decoder == QLatin1String("vulkan"))
 		return zero_copy ? tr("Vulkan video decode, zero copy") : tr("Vulkan video decode, CPU copy");
 	if (s.decoder == QLatin1String("d3d11va")) {
-		if (s.smooth)
+		if (measured(s.smooth_frames, s.smooth && !s.hdr)) // Smooth takes 8-bit frames only (FrameInterp::Process)
 			return tr("Direct3D 11 + Smooth 30→60 (own GPU copy)");
-		if (s.vpp)
+		if (measured(s.vpp_frames, s.vpp))
 			return tr("Direct3D 11 + Intel VSR / noise reduction (own GPU copy)");
 		// The bridge takes 8-bit frames only (D3D11VkBridge::Submit)
 		const bool hdr_refused = s.zero_copy && s.hdr;
@@ -227,7 +228,7 @@ static bool VideoPathSelfTest()
 	const QString d3d11 = QStringLiteral("d3d11va"), vulkan = QStringLiteral("vulkan");
 	struct Case { const char *name; VideoPathState s; const char *want, *not_want; };
 	const Case cases[] = {
-		// decoder, smooth, vpp, zero_copy, hdr, cpu_reason, frames, gpu_frames
+		// decoder, smooth, vpp, zero_copy, hdr, cpu_reason, frames, gpu_frames, smooth_frames, vpp_frames
 		{ "bridge, plan", { d3d11, false, false, true, false, {}, 0, 0 }, "zero copy", "CPU" },
 		{ "bridge, all frames", { d3d11, false, false, true, false, {}, 60, 60 }, "zero copy", "CPU" },
 		{ "bridge, one frame missed", { d3d11, false, false, true, false, "no free slot", 60, 59 }, "zero copy", "CPU" },
@@ -241,7 +242,16 @@ static bool VideoPathSelfTest()
 		{ "Vulkan, HDR", { vulkan, false, false, true, true, {}, 60, 60 }, "zero copy", "CPU" },
 		{ "Vulkan, zero copy off", { vulkan, false, false, false, false, {}, 0, 0 }, "CPU copy", "zero copy" },
 		{ "Vulkan, mapping failed", { vulkan, false, false, true, false, {}, 60, 0 }, "CPU copy", "zero copy" },
-		{ "Smooth", { d3d11, true, false, true, false, {}, 60, 0 }, "Smooth", "zero copy" },
+		{ "Smooth, plan", { d3d11, true, false, true, false, {}, 0, 0 }, "Smooth", "zero copy" },
+		{ "Smooth", { d3d11, true, false, true, false, {}, 60, 0, 60, 0 }, "Smooth", "zero copy" },
+		{ "Smooth, HDR plan", { d3d11, true, false, false, true, {}, 0, 0 }, "CPU copy", "Smooth" },
+		{ "Smooth, HDR", { d3d11, true, false, false, true, "bridge unavailable", 60, 0 }, "CPU copy (bridge unavailable)", "Smooth" },
+		{ "Smooth, bypassed by Ctrl+R", { d3d11, true, false, false, false, "another device", 60, 0 }, "CPU copy (another device)", "Smooth" },
+		{ "Smooth, bypassed, over the bridge", { d3d11, true, false, false, false, {}, 60, 60 }, "zero copy", "Smooth" },
+		{ "Smooth, HDR, with Intel VPP", { d3d11, true, true, false, true, {}, 60, 0, 0, 60 }, "Intel VSR", "Smooth" },
+		{ "Intel VPP, plan", { d3d11, false, true, true, false, {}, 0, 0 }, "Intel VSR", "zero copy" },
+		{ "Intel VPP", { d3d11, false, true, true, false, {}, 60, 0, 0, 60 }, "Intel VSR", "zero copy" },
+		{ "Intel VPP, failed", { d3d11, false, true, false, false, "another device", 60, 0, 0, 1 }, "CPU copy (another device)", "Intel VSR" },
 		{ "software", { {}, false, false, false, false, {}, 60, 0 }, "Software", "zero copy" },
 	};
 	bool all = true;

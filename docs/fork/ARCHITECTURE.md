@@ -69,8 +69,9 @@ console --UDP/Takion--> lib/src/takion.c
   - Off switch: `settings/d3d11_vk_bridge` (default true) or `CHIAKI_D3D11_VK_BRIDGE=0/off/false/no`
     (read via `Settings::GetEffectiveD3D11VkBridge()`).
 - **Video path text** (`VideoPathText` in `gui/src/picturelogic.cpp`): the "Path" row of F2 and "Last used" in
-  Settings. It is the plan until the first frames are counted, then follows them every second: "zero copy" only
-  when at least half of the frames stayed on the GPU, otherwise "CPU copy" with the reason. Changes are logged as
+  Settings. It is the plan until the first frames are counted, then follows them every second: Smooth or Intel VPP
+  only when at least half of the frames came out of it (Smooth refuses HDR, Ctrl+R skips both), "zero copy" only
+  when at least half stayed on the GPU, otherwise "CPU copy" with the reason. Changes are logged as
   `Video pipeline: ...`.
 - **Decoder threads** (`lib/src/ffmpegdecoder.c`): hardware decoders use 1 thread; software decoders use
   slice threads only. `CHIAKI_DEFAULT_THREADS` keeps FFmpeg's default threading.
