@@ -634,10 +634,14 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 	if(succ && video_receiver->session->video_sample_cb)
 	{
 		es_dump_write(video_receiver, frame, frame_size);
-		bool cb_succ = video_receiver->session->video_sample_cb(frame, frame_size, video_receiver->frames_lost, recovered, video_receiver->session->video_sample_cb_user);
-		chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
-		video_receiver->frames_lost = 0;
-		chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
+		int32_t lost = video_receiver->frames_lost;
+		bool cb_succ = video_receiver->session->video_sample_cb(frame, frame_size, lost, recovered, video_receiver->session->video_sample_cb_user);
+		if(lost != 0)
+		{
+			chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
+			video_receiver->frames_lost = 0;
+			chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
+		}
 		if(!cb_succ)
 		{
 			succ = false;
