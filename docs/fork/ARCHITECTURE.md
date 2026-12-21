@@ -335,6 +335,10 @@ The renderer re-applies the preset after a profile switch or import.
     it yet.
   - Not measured on a real console: how long it may pause its acknowledgements, and whether picture and input
     really recover after 10 to 25 s.
+- **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
+  lost-frames counter come from threads of the app. They go through `chiaki_stream_connection_send_mic_packet`,
+  `_request_idr` and `_get_frames_lost_total`, which hold `feedback_sender_mutex` and return
+  `CHIAKI_ERR_DISCONNECTED` when no stream runs, because Takion, its keys and the receivers are freed then.
 - **`lib/src/takion.c`:** `chiaki_takion_connect` also resets `key_state`; a second connection on the same
   session would otherwise fail every MAC check once the first one had received more than 2 GB.
 - **`lib/src/discovery.c`:** a receive error caused by one packet (on Windows a refused ping or a packet

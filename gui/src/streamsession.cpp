@@ -916,9 +916,9 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 			average_packet_loss = packet_loss;
 			emit AveragePacketLossChanged();
 		}
-		if(session.stream_connection.video_receiver)
+		int32_t total;
+		if(chiaki_stream_connection_get_frames_lost_total(&session.stream_connection, &total) == CHIAKI_ERR_SUCCESS)
 		{
-			int32_t total = chiaki_video_receiver_get_frames_lost_total(session.stream_connection.video_receiver);
 			if(total > pending_frames_lost)
 			{
 				frames_lost += total - pending_frames_lost;
@@ -3656,11 +3656,7 @@ bool StreamSession::RequestIDR()
 {
 	ChiakiErrorCode err = chiaki_session_request_idr(&session);
 	if(err == CHIAKI_ERR_SUCCESS)
-	{
-		if(session.stream_connection.video_receiver)
-			chiaki_video_receiver_set_waiting_for_idr(session.stream_connection.video_receiver, true);
 		return true;
-	}
 	CHIAKI_LOGW(log.GetChiakiLog(), "StreamSession failed to request IDR frame: %s", chiaki_error_string(err));
 	return false;
 }

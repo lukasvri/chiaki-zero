@@ -1502,3 +1502,49 @@ CHIAKI_EXPORT ChiakiErrorCode stream_connection_send_idr_request(ChiakiStreamCon
 	CHIAKI_LOGI(stream_connection->log, "StreamConnection requesting IDR frame");
 	return chiaki_takion_send_message_data(&stream_connection->takion, 1, 2, buf, stream.bytes_written, NULL);
 }
+
+/**
+ * On success feedback_sender_mutex is held, so the connection cannot be torn down until it is unlocked.
+ */
+static ChiakiErrorCode stream_connection_lock_running(ChiakiStreamConnection *stream_connection)
+{
+	ChiakiErrorCode err = chiaki_mutex_lock(&stream_connection->feedback_sender_mutex);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	if(stream_connection->feedback_sender_active)
+		return CHIAKI_ERR_SUCCESS;
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return CHIAKI_ERR_DISCONNECTED;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_send_mic_packet(ChiakiStreamConnection *stream_connection, uint8_t *buf, size_t buf_size, bool ps5)
+{
+	ChiakiErrorCode err = stream_connection_lock_running(stream_connection);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	err = chiaki_takion_send_mic_packet(&stream_connection->takion, buf, buf_size, ps5);
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return err;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_request_idr(ChiakiStreamConnection *stream_connection)
+{
+	ChiakiErrorCode err = stream_connection_lock_running(stream_connection);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	err = stream_connection_send_idr_request(stream_connection);
+	if(err == CHIAKI_ERR_SUCCESS)
+		chiaki_video_receiver_set_waiting_for_idr(stream_connection->video_receiver, true);
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return err;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_get_frames_lost_total(ChiakiStreamConnection *stream_connection, int32_t *total)
+{
+	ChiakiErrorCode err = stream_connection_lock_running(stream_connection);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	*total = chiaki_video_receiver_get_frames_lost_total(stream_connection->video_receiver);
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return CHIAKI_ERR_SUCCESS;
+}

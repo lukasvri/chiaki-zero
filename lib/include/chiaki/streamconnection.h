@@ -51,12 +51,14 @@ typedef struct chiaki_stream_connection_t
 	ChiakiFeedbackSender feedback_sender;
 	ChiakiCongestionControl congestion_control;
 	/**
-	 * whether feedback_sender is initialized
-	 * only if this is true, feedback_sender may be accessed!
+	 * whether the stream is running: feedback_sender is initialized, and Takion, its keys and the receivers are
+	 * alive. Only if this is true, feedback_sender may be accessed, and the others by threads that are not part
+	 * of the connection!
 	 */
 	bool feedback_sender_active;
 	/**
-	 * protects feedback_sender and feedback_sender_active
+	 * protects feedback_sender and feedback_sender_active, and is held while another thread uses what
+	 * feedback_sender_active stands for
 	 */
 	ChiakiMutex feedback_sender_mutex;
 
@@ -127,7 +129,20 @@ CHIAKI_EXPORT void chiaki_stream_connection_reset(ChiakiStreamConnection *stream
  */
 CHIAKI_EXPORT uint32_t chiaki_stream_connection_get_silence_ms(ChiakiStreamConnection *stream_connection);
 
+/**
+ * For threads that are not part of the connection, at any time: CHIAKI_ERR_DISCONNECTED when no stream is running.
+ */
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_send_mic_packet(ChiakiStreamConnection *stream_connection, uint8_t *buf, size_t buf_size, bool ps5);
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_request_idr(ChiakiStreamConnection *stream_connection);
+/**
+ * @param total frames lost since this connection started, only set on success
+ */
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_get_frames_lost_total(ChiakiStreamConnection *stream_connection, int32_t *total);
+
 CHIAKI_EXPORT ChiakiErrorCode stream_connection_send_corrupt_frame(ChiakiStreamConnection *stream_connection, ChiakiSeqNum16 start, ChiakiSeqNum16 end);
+/**
+ * Only from the threads of the connection itself, others use chiaki_stream_connection_request_idr()
+ */
 CHIAKI_EXPORT ChiakiErrorCode stream_connection_send_idr_request(ChiakiStreamConnection *stream_connection);
 
 #ifdef __cplusplus

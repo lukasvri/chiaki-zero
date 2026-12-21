@@ -390,7 +390,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_join(ChiakiSession *session)
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_request_idr(ChiakiSession *session)
 {
-	return stream_connection_send_idr_request(&session->stream_connection);
+	return chiaki_stream_connection_request_idr(&session->stream_connection);
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_set_controller_state(ChiakiSession *session, ChiakiControllerState *state)

@@ -24,6 +24,8 @@
 #include <chiaki/time.h>
 #include <chiaki/random.h>
 #include <chiaki/audio.h>
+#include <chiaki/audiosender.h>
+#include <chiaki/videoreceiver.h>
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -146,6 +148,7 @@ typedef struct
 	atomic_uint send_raw_failed; // "Takion failed to send raw"
 	atomic_uint recv_failed;     // "Takion recv failed" or "Takion burst recv failed"
 	atomic_uint mac_mismatch;    // "Takion packet MAC mismatch"
+	atomic_uint mic_failed;      // "Failed to send mic audio packet"
 	bool print;
 } LogStats;
 
@@ -158,6 +161,8 @@ static void log_cb(ChiakiLogLevel level, const char *msg, void *user)
 		atomic_fetch_add(&stats->recv_failed, 1);
 	if(strstr(msg, "Takion packet MAC mismatch"))
 		atomic_fetch_add(&stats->mac_mismatch, 1);
+	if(strstr(msg, "Failed to send mic audio packet"))
+		atomic_fetch_add(&stats->mic_failed, 1);
 	if(stats->print)
 		fprintf(stderr, "[client %c] %s\n", chiaki_log_level_char(level), msg);
 }
@@ -1006,6 +1011,42 @@ static MunitResult test_reconnect_after_long_stream(const MunitParameter params[
 	return MUNIT_OK;
 }
 
+/**
+ * The app sends microphone sound, asks for a new picture and reads the lost frames from threads of its own. Before
+ * and after a connection there is nothing to send with: its keys and its receivers may be freed already.
+ */
+static MunitResult test_calls_outside_connection(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiSession *session = &f->client.session;
+	ChiakiTakion *takion = &session->stream_connection.takion;
+	ChiakiAudioSender *mic = chiaki_audio_sender_new(&f->client.log, session);
+	munit_assert_not_null(mic);
+	uint8_t frame[40] = { 0 }; // the size of one encoded unit
+
+	client_wait_connected(&f->client);
+	uint64_t key_pos = takion->key_pos_local;
+	chiaki_audio_sender_opus_data(mic, frame, sizeof(frame));
+	munit_assert_uint64(takion->key_pos_local, >, key_pos);
+	munit_assert_int(chiaki_session_request_idr(session), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_true(chiaki_video_receiver_get_waiting_for_idr(session->stream_connection.video_receiver));
+	int32_t frames_lost = -1;
+	munit_assert_int(chiaki_stream_connection_get_frames_lost_total(&session->stream_connection, &frames_lost), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int32(frames_lost, ==, 0);
+
+	atomic_store(&f->console.send_disconnect, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	key_pos = takion->key_pos_local;
+	munit_assert_int(chiaki_session_request_idr(session), ==, CHIAKI_ERR_DISCONNECTED);
+	munit_assert_int(chiaki_stream_connection_get_frames_lost_total(&session->stream_connection, &frames_lost), ==, CHIAKI_ERR_DISCONNECTED);
+	chiaki_audio_sender_opus_data(mic, frame, sizeof(frame));
+	munit_assert_uint64(takion->key_pos_local, ==, key_pos);
+	munit_assert_uint(atomic_load(&f->client.log_stats.mic_failed), ==, 0); // no error every 10 ms while there is none
+	chiaki_audio_sender_free(mic);
+	return MUNIT_OK;
+}
+
 MunitTest tests_stream_connection[] = {
 	{ "/stop", test_stop, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/remote_disconnect", test_remote_disconnect, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
@@ -1020,6 +1061,7 @@ MunitTest tests_stream_connection[] = {
 	{ "/lost_data_burst", test_lost_data_burst, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/late_data_delivered", test_late_data_delivered, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/duplicate_data_acked", test_duplicate_data_acked, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/calls_outside_connection", test_calls_outside_connection, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reconnect_after_long_stream", test_reconnect_after_long_stream, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

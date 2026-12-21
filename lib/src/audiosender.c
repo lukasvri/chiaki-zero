@@ -10,7 +10,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_audio_sender_init(ChiakiAudioSender *audio_
 {
     audio_sender->log = log;
     audio_sender->ps5 = session->connect_info.ps5;
-    audio_sender->takion = &(session->stream_connection.takion);
+    audio_sender->stream_connection = &session->stream_connection;
     audio_sender->frame_index = 0;
     audio_sender->buf_size_per_unit = 40;
     audio_sender->buf_stride_per_unit = ((audio_sender->buf_size_per_unit + 0xf) / 0x10) * 0x10;
@@ -123,8 +123,9 @@ static void chiaki_audio_sender_frame(ChiakiAudioSender *audio_sender, uint8_t *
 		return;
 	}
 
-	err = chiaki_takion_send_mic_packet(audio_sender->takion, buf, buf_size, audio_sender->ps5);
-	if(err != CHIAKI_ERR_SUCCESS)
+	err = chiaki_stream_connection_send_mic_packet(audio_sender->stream_connection, buf, buf_size, audio_sender->ps5);
+	// The microphone goes on while there is no stream, so that is not worth an error for each packet
+	if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_DISCONNECTED)
 		CHIAKI_LOGE(audio_sender->log, "Failed to send mic audio packet: %s", chiaki_error_string(err));
 
 	if(audio_sender->frame_index == UINT16_MAX)
