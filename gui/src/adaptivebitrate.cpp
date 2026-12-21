@@ -35,6 +35,15 @@ constexpr double kP95Headroom = 1.2;
 constexpr unsigned kFloorKbps = 30000;
 constexpr unsigned kSevereFloorKbps = 20000;
 constexpr unsigned kStepKbps = 5000;
+// On links that are clearly slow - a maximum meant for playing away from home (default 50000), or a session
+// that still lost packets at kFloorKbps or less - go further down in smaller steps.
+constexpr unsigned kLowCapKbps = 50000;
+constexpr unsigned kLowFloorKbps = 6000;
+constexpr unsigned kLowSevereFloorKbps = 4000;
+constexpr unsigned kLowStepKbps = 1000;
+// But not to less than 40 % in one go: the received rate the target follows can also be low because
+// the picture was quiet (a menu), and recovering takes many sessions.
+constexpr double kLowMaxDropFactor = 0.4;
 constexpr double kRaiseFactor = 1.3;      // clean session (>= 2 min) below the cap: +30 %, Clear once that reaches the cap
 constexpr double kCleanShare = 0.01;      // clean: loss seconds < 1 % and no rate-related episode
 constexpr int kRaiseMinSeconds = 120;
@@ -142,10 +151,11 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 			d.reason = QStringLiteral("%1 loss bursts while the stream was busy").arg(d.rate_episodes);
 		else
 			d.reason = QStringLiteral("loss in %1 % of the stream while busy").arg(loss_share * 100.0, 0, 'f', 1);
-		// Low caps need smaller steps and floors below the selected maximum.
-		const bool lowCap = in.cap_kbps <= kFloorKbps;
-		const unsigned floor = lowCap ? (rule_c ? 4000u : 6000u) : (rule_c ? kSevereFloorKbps : kFloorKbps);
-		const unsigned step = lowCap ? 1000u : kStepKbps;
+		const bool low = in.cap_kbps <= kLowCapKbps || in.used_kbps <= kFloorKbps;
+		const unsigned floor = low
+			? qMax(rule_c ? kLowSevereFloorKbps : kLowFloorKbps, unsigned(in.used_kbps * kLowMaxDropFactor))
+			: (rule_c ? kSevereFloorKbps : kFloorKbps);
+		const unsigned step = low ? kLowStepKbps : kStepKbps;
 		const double target = qMin(double(in.used_kbps) * kLowerFactor, d.p95_mbps * 1000.0 * kP95Headroom);
 		const unsigned rounded = target > 0.0 ? unsigned(target / step) * step : 0u;
 		const unsigned next = qMax(floor, rounded);
@@ -457,6 +467,51 @@ bool AbrSelfTest()
 		all &= Report("n", pass, QStringLiteral("%1; renewed: %2, next day: %3, without renewal: %4")
 			.arg(Describe(d), confirms ? QStringLiteral("yes") : QStringLiteral("no"),
 				after.isEmpty() ? QStringLiteral("used") : after, without));
+	}
+	{
+		// o: the Away default (50 Mbps) on a 5 Mbps line with heavy loss: goes down session by session until it fits,
+		//    to 40 % at most each time (one bad session in a quiet menu must not cost all the quality)
+		AbrInputs in;
+		in.s = Background(60, 5.0f, 5.0f);
+		for(AbrSample &x : in.s)
+			x.loss = 0.30f;
+		in.cap_kbps = in.used_kbps = 50000;
+		QStringList steps;
+		while(steps.size() < 6)
+		{
+			const AbrDecision d = AbrEvaluate(in);
+			if(d.kind != AbrDecision::Lower)
+				break;
+			in.used_kbps = d.next_kbps;
+			steps.append(QString::number(d.next_kbps));
+		}
+		const QString path = steps.join(QStringLiteral(" "));
+		all &= Report("o", path == QLatin1String("20000 8000 6000 5000 4000"), path);
+	}
+	{
+		// p: 20 Mbps is not the end: a session that still loses packets there goes lower, whatever the maximum is
+		AbrInputs in;
+		in.s = Background(60, 10.0f, 10.0f);
+		for(AbrSample &x : in.s)
+			x.loss = 0.30f;
+		in.used_kbps = 20000;
+		in.cap_kbps = 50000;
+		const AbrDecision away = AbrEvaluate(in);
+		in.cap_kbps = 120000;
+		const AbrDecision home = AbrEvaluate(in);
+		all &= Report("p", away.kind == AbrDecision::Lower && away.next_kbps == 12000
+			&& home.kind == AbrDecision::Lower && home.next_kbps == 12000, Describe(away) + QStringLiteral("; home ") + Describe(home));
+	}
+	{
+		// q: at 30 Mbps of 120 with a few loss bursts, one step down follows (no "useful minimum" yet)
+		AbrInputs in;
+		in.s = Background(600, 20.0f, 28.0f);
+		for(int at : { 100, 200, 300, 400 })
+			Burst(in.s, at, 3, 0.03f, 28.0f, 28.0f);
+		in.cap_kbps = 120000;
+		in.used_kbps = 30000;
+		const AbrDecision d = AbrEvaluate(in);
+		all &= Report("q", d.kind == AbrDecision::Lower && d.next_kbps == 25000, Describe(d));
 	}
 	qCInfo(chiakiGui).noquote() << QStringLiteral("ABR selftest: %1").arg(all ? QStringLiteral("all PASS") : QStringLiteral("FAILURES"));
 	return all;

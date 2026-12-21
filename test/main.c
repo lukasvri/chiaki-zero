@@ -2,6 +2,7 @@
 
 #include <munit.h>
 #include <chiaki/config.h>
+#include <chiaki/common.h>
 
 extern MunitTest tests_seq_num[];
 extern MunitTest tests_key_state[];
@@ -17,6 +18,8 @@ extern MunitTest tests_regist[];
 extern MunitTest tests_packet_stats[];
 extern MunitTest tests_launchspec[];
 extern MunitTest tests_senkusha[];
+extern MunitTest tests_frame_processor[];
+extern MunitTest tests_session[];
 extern MunitTest tests_discovery[];
 #ifndef CHIAKI_LIB_ENABLE_MBEDTLS
 extern MunitTest tests_aia[];
@@ -31,6 +34,20 @@ extern MunitTest tests_ffmpegdecoder[];
 #endif
 
 static MunitSuite suites[] = {
+	{
+		"/frame_processor",
+		tests_frame_processor,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/session",
+		tests_session,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
 	{
 		"/seq_num",
 		tests_seq_num,
@@ -190,5 +207,8 @@ static const MunitSuite suite_main = {
 
 int main(int argc, char *argv[])
 {
+	// Windows sockets
+	if(chiaki_lib_init() != CHIAKI_ERR_SUCCESS)
+		return 1;
 	return munit_suite_main(&suite_main, NULL, argc, argv);
 }

@@ -2341,7 +2341,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         else
             windows_wake_sleep->setWakeState(WindowsWakeState::Sleeping);
 #endif
-    });
+    }, Qt::QueuedConnection); // also when emitted on this thread: teardownSession() disconnects the receivers after this one
 
     connect(session, &StreamSession::LoginPINRequested, this, [this, connect_info](bool incorrect) {
         if (!connect_info.initial_login_pin.isEmpty() && incorrect == false)

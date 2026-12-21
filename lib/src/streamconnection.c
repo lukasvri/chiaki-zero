@@ -168,6 +168,41 @@ CHIAKI_EXPORT void chiaki_stream_connection_fini(ChiakiStreamConnection *stream_
 	chiaki_mutex_fini(&stream_connection->state_mutex);
 }
 
+CHIAKI_EXPORT void chiaki_stream_connection_reset(ChiakiStreamConnection *stream_connection)
+{
+	ChiakiErrorCode err = chiaki_mutex_lock(&stream_connection->state_mutex);
+	assert(err == CHIAKI_ERR_SUCCESS);
+	(void)err;
+
+	stream_connection->state = STATE_IDLE;
+	stream_connection->state_finished = false;
+	stream_connection->state_failed = false;
+	stream_connection->remote_disconnected = false;
+	free(stream_connection->remote_disconnect_reason);
+	stream_connection->remote_disconnect_reason = NULL;
+	stream_connection->takion_disconnected = false;
+
+	// Every connection negotiates its own keys
+	chiaki_gkcrypt_free(stream_connection->gkcrypt_remote);
+	stream_connection->gkcrypt_remote = NULL;
+	chiaki_gkcrypt_free(stream_connection->gkcrypt_local);
+	stream_connection->gkcrypt_local = NULL;
+	free(stream_connection->ecdh_secret);
+	stream_connection->ecdh_secret = NULL;
+	free(stream_connection->streaminfo_early_buf);
+	stream_connection->streaminfo_early_buf = NULL;
+	stream_connection->streaminfo_early_buf_size = 0;
+
+	chiaki_packet_stats_reset(&stream_connection->packet_stats);
+	stream_connection->measured_bitrate = 0.0;
+	stream_connection->received_bitrate = 0.0;
+	stream_connection->ps_target_bitrate = 0;
+	stream_connection->quality_last_us = 0;
+	stream_connection->quality_log_us = 0;
+
+	chiaki_mutex_unlock(&stream_connection->state_mutex);
+}
+
 static bool state_finished_cond_check(void *user)
 {
 	ChiakiStreamConnection *stream_connection = user;
@@ -264,7 +299,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnectio
 
 	err = chiaki_cond_timedwait_pred(&stream_connection->state_cond, &stream_connection->state_mutex, EXPECT_TIMEOUT_MS, state_finished_cond_check, stream_connection);
 	assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
-	CHECK_STOP(close_takion);
+	if(stream_connection->should_stop)
+	{
+		CHIAKI_LOGI(session->log, "StreamConnection was requested to stop while connecting");
+		err = CHIAKI_ERR_CANCELED;
+		goto err_congestion_control;
+	}
 	if(!stream_connection->state_finished)
 	{
 		CHIAKI_LOGE(session->log, "StreamConnection Takion connect failed");

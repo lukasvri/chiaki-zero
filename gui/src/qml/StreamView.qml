@@ -461,7 +461,8 @@ Item {
             margins: Theme.space6
         }
         readonly property real lossPct: Chiaki.session && isFinite(Chiaki.session.averagePacketLoss) ? Chiaki.session.averagePacketLoss * 100 : 0
-        readonly property bool bad: Chiaki.session ? Chiaki.session.averagePacketLoss > (Chiaki.settings.wifiDroppedNotif * 0.01) : false
+        readonly property bool bad: Chiaki.session && Chiaki.settings.wifiDroppedNotif > 0 // 0 = off
+                                    ? Chiaki.session.averagePacketLoss > (Chiaki.settings.wifiDroppedNotif * 0.01) : false
         implicitWidth: chipRow.implicitWidth + 2 * Theme.space3
         implicitHeight: chipRow.implicitHeight + 2 * Theme.space2
         radius: height / 2

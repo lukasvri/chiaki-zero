@@ -28,6 +28,13 @@
 
 #define SENKUSHA_PORT 9297
 
+// Wait for the answer to an MTU probe: 5 round trips, within these limits. The lower one covers the delay
+// spikes of Wi-Fi, which have nothing to do with the round trip time of a quiet moment.
+#define MTU_TIMEOUT_MIN_MS 50
+#define MTU_TIMEOUT_MAX_MS 500
+#define MTU_RECHECKS_MAX 3
+#define MTU_SMALL 1200 // less than any common tunnel: worth a warning
+
 #define EXPECT_TIMEOUT_MS 5000
 #define CONNECT_TIMEOUT_MS 30000
 
@@ -106,6 +113,16 @@ CHIAKI_EXPORT void chiaki_senkusha_fini(ChiakiSenkusha *senkusha)
 	chiaki_mutex_fini(&senkusha->state_mutex);
 }
 
+CHIAKI_EXPORT void chiaki_senkusha_stop(ChiakiSenkusha *senkusha)
+{
+	ChiakiErrorCode err = chiaki_mutex_lock(&senkusha->state_mutex);
+	assert(err == CHIAKI_ERR_SUCCESS);
+	(void)err;
+	senkusha->should_stop = true;
+	chiaki_mutex_unlock(&senkusha->state_mutex);
+	chiaki_cond_signal(&senkusha->state_cond);
+}
+
 static bool state_finished_cond_check(void *user)
 {
 	ChiakiSenkusha *senkusha = user;
@@ -117,6 +134,62 @@ CHIAKI_EXPORT uint32_t chiaki_senkusha_inbound_mtu(uint32_t mtu_in, uint32_t mtu
 	if(mtu_out > 0 && mtu_out < mtu_in)
 		return mtu_out;
 	return mtu_in;
+}
+
+CHIAKI_EXPORT uint64_t chiaki_senkusha_mtu_timeout_ms(uint64_t rtt_us)
+{
+	uint64_t timeout_ms = (rtt_us * 5) / 1000;
+	if(timeout_ms < MTU_TIMEOUT_MIN_MS)
+		return MTU_TIMEOUT_MIN_MS;
+	return timeout_ms > MTU_TIMEOUT_MAX_MS ? MTU_TIMEOUT_MAX_MS : timeout_ms;
+}
+
+static ChiakiErrorCode senkusha_probe_size(uint32_t size, uint32_t retries, ChiakiSenkushaMtuProbe probe, void *user, bool *success)
+{
+	*success = false;
+	for(uint32_t attempt=0; attempt<retries && !*success; attempt++)
+	{
+		ChiakiErrorCode err = probe(size, attempt, success, user);
+		if(err != CHIAKI_ERR_SUCCESS)
+			return err;
+	}
+	return CHIAKI_ERR_SUCCESS;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_search_mtu(uint32_t min, uint32_t max, uint32_t start, uint32_t retries, ChiakiSenkushaMtuProbe probe, void *user, uint32_t *mtu)
+{
+	const uint32_t max_allowed = max;
+	uint32_t cur = start;
+	for(unsigned int rechecks=0; ; rechecks++)
+	{
+		bool success;
+		uint32_t failed = 0; // smallest size that got no answer
+		while((max - min) > 1)
+		{
+			ChiakiErrorCode err = senkusha_probe_size(cur, retries, probe, user, &success);
+			if(err != CHIAKI_ERR_SUCCESS)
+				return err;
+			if(success)
+				min = cur;
+			else
+				max = failed = cur;
+			cur = min + (max - min) / 2;
+		}
+
+		if(!failed || rechecks == MTU_RECHECKS_MAX)
+			break;
+		ChiakiErrorCode err = senkusha_probe_size(failed, retries, probe, user, &success);
+		if(err != CHIAKI_ERR_SUCCESS)
+			return err;
+		if(!success)
+			break;
+		// It only failed because of a stall: search again above it, largest size first.
+		min = failed;
+		max = max_allowed;
+		cur = max;
+	}
+	*mtu = min;
+	return CHIAKI_ERR_SUCCESS;
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_run(ChiakiSenkusha *senkusha, uint32_t *mtu_in, uint32_t *mtu_out, uint64_t *rtt_us, chiaki_socket_t *socket)
@@ -263,11 +336,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_run(ChiakiSenkusha *senkusha, uint
 		goto disconnect;
 	}
 
-	uint64_t mtu_timeout_ms = (*rtt_us * 5) / 1000;
-	if(mtu_timeout_ms < 5)
-		mtu_timeout_ms = 5;
-	if(mtu_timeout_ms > 500)
-		mtu_timeout_ms = 500;
+	uint64_t mtu_timeout_ms = chiaki_senkusha_mtu_timeout_ms(*rtt_us);
 
 	err = senkusha_run_mtu_in_test(senkusha, 576, 1454, 3, mtu_timeout_ms, mtu_in);
 	if(err != CHIAKI_ERR_SUCCESS)
@@ -403,69 +472,132 @@ static ChiakiErrorCode senkusha_run_rtt_test(ChiakiSenkusha *senkusha, uint16_t 
 	return CHIAKI_ERR_SUCCESS;
 }
 
+static void senkusha_log_mtu(ChiakiSenkusha *senkusha, const char *direction, uint32_t mtu)
+{
+	CHIAKI_LOGI(senkusha->log, "Senkusha determined %s MTU %u", direction, (unsigned int)mtu);
+	if(mtu < MTU_SMALL)
+		CHIAKI_LOGW(senkusha->log, "Senkusha: the %s path only carries packets up to %u bytes. Video needs many more packets then and quality may suffer",
+				direction, (unsigned int)mtu);
+}
+
+typedef struct
+{
+	ChiakiSenkusha *senkusha;
+	uint64_t timeout_ms;
+	uint32_t request_id;
+} MtuInProbe;
+
+static ChiakiErrorCode senkusha_probe_mtu_in(uint32_t size, uint32_t attempt, bool *success, void *user)
+{
+	MtuInProbe *probe = user;
+	ChiakiSenkusha *senkusha = probe->senkusha;
+
+	senkusha->state = STATE_EXPECT_MTU;
+	senkusha->state_finished = false;
+	senkusha->state_failed = false;
+	senkusha->mtu_id = ++probe->request_id;
+
+	tkproto_SenkushaMtuCommand mtu_cmd = { 0 };
+	mtu_cmd.id = probe->request_id;
+	mtu_cmd.mtu_req = size;
+	mtu_cmd.num = 1;
+	ChiakiErrorCode err = senkusha_send_mtu_command(senkusha, &mtu_cmd);
+	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		CHIAKI_LOGE(senkusha->log, "Senkusha failed to send MTU command");
+		return err;
+	}
+
+	CHIAKI_LOGI(senkusha->log, "Senkusha MTU request %u, id %u, attempt %u",
+			(unsigned int)size, (unsigned int)probe->request_id, (unsigned int)attempt);
+
+	err = chiaki_cond_timedwait_pred(&senkusha->state_cond, &senkusha->state_mutex, probe->timeout_ms, state_finished_cond_check, senkusha);
+	assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
+
+	if(senkusha->should_stop)
+		return CHIAKI_ERR_CANCELED;
+
+	*success = senkusha->state_finished;
+	if(*success)
+		CHIAKI_LOGI(senkusha->log, "Senkusha MTU %u success", (unsigned int)size);
+	else
+		CHIAKI_LOGI(senkusha->log, "Senkusha MTU %u timeout", (unsigned int)size);
+	return CHIAKI_ERR_SUCCESS;
+}
+
 static ChiakiErrorCode senkusha_run_mtu_in_test(ChiakiSenkusha *senkusha, uint32_t min, uint32_t max, uint32_t retries, uint64_t timeout_ms, uint32_t *mtu)
 {
 	CHIAKI_LOGI(senkusha->log, "Senkusha starting MTU in test with min %u, max %u, retries %u, timeout %llu ms",
 			(unsigned int)min, (unsigned int)max, (unsigned int)retries, (unsigned long long)timeout_ms);
 
-	uint32_t cur = max;
-	uint32_t request_id = 0;
-	while((max - min) > 1)
+	MtuInProbe probe = { senkusha, timeout_ms, 0 };
+	ChiakiErrorCode err = chiaki_senkusha_search_mtu(min, max, max, retries, senkusha_probe_mtu_in, &probe, mtu);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+
+	senkusha_log_mtu(senkusha, "inbound", *mtu);
+	return CHIAKI_ERR_SUCCESS;
+}
+
+typedef struct
+{
+	ChiakiSenkusha *senkusha;
+	uint64_t timeout_ms;
+	uint8_t *packet_buf;
+	size_t packet_buf_size;
+} MtuOutProbe;
+
+static ChiakiErrorCode senkusha_probe_mtu_out(uint32_t size, uint32_t attempt, bool *success, void *user)
+{
+	MtuOutProbe *probe = user;
+	ChiakiSenkusha *senkusha = probe->senkusha;
+	uint32_t tag = chiaki_random_32();
+
+	senkusha->state = STATE_EXPECT_PONG;
+	senkusha->state_finished = false;
+	senkusha->state_failed = false;
+	senkusha->ping_tag = tag;
+	senkusha->ping_test_index = 0;
+	senkusha->ping_index = (uint16_t)attempt;
+
+	ChiakiTakionAVPacket av_packet = { 0 };
+	av_packet.codec = 0xff;
+	av_packet.is_video = false;
+	av_packet.frame_index = senkusha->ping_test_index;
+	av_packet.unit_index = senkusha->ping_index;
+	av_packet.units_in_frame_total = 0x800;
+
+	size_t header_size;
+	ChiakiErrorCode err = chiaki_takion_v7_av_packet_format_header(probe->packet_buf, probe->packet_buf_size, &header_size, &av_packet);
+	if(err != CHIAKI_ERR_SUCCESS)
 	{
-		bool success = false;
-		for(uint32_t attempt=0; attempt<retries; attempt++)
-		{
-			senkusha->state = STATE_EXPECT_MTU;
-			senkusha->state_finished = false;
-			senkusha->state_failed = false;
-			senkusha->mtu_id = ++request_id;
+		CHIAKI_LOGE(senkusha->log, "Senkusha failed to format AV Header");
+		return err;
+	}
+	assert(header_size == MTU_AV_PACKET_ADD);
 
-			tkproto_SenkushaMtuCommand mtu_cmd = { 0 };
-			mtu_cmd.id = request_id;
-			mtu_cmd.mtu_req = cur;
-			mtu_cmd.num = 1;
-			ChiakiErrorCode err = senkusha_send_mtu_command(senkusha, &mtu_cmd);
-			if(err != CHIAKI_ERR_SUCCESS)
-			{
-				CHIAKI_LOGE(senkusha->log, "Senkusha failed to send MTU command");
-				return err;
-			}
+	*((chiaki_unaligned_uint32_t *)(probe->packet_buf + MTU_AV_PACKET_ADD)) = 0;
+	*((chiaki_unaligned_uint32_t *)(probe->packet_buf + MTU_AV_PACKET_ADD + 4)) = htonl(tag);
 
-			CHIAKI_LOGI(senkusha->log, "Senkusha MTU request %u (min %u, max %u), id %u, attempt %u",
-					(unsigned int)cur, (unsigned int)min, (unsigned int)max, (unsigned int)request_id, (unsigned int)attempt);
+	CHIAKI_LOGI(senkusha->log, "Senkusha MTU %u out ping attempt %u", (unsigned int)size, (unsigned int)attempt);
 
-			err = chiaki_cond_timedwait_pred(&senkusha->state_cond, &senkusha->state_mutex, timeout_ms, state_finished_cond_check, senkusha);
-			assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
-
-			if(!senkusha->state_finished)
-			{
-				if(err == CHIAKI_ERR_TIMEOUT)
-				{
-					CHIAKI_LOGI(senkusha->log, "Senkusha MTU %u timeout", (unsigned int)cur);
-					continue;
-				}
-
-				if(senkusha->should_stop)
-					return CHIAKI_ERR_CANCELED;
-				else
-					CHIAKI_LOGE(senkusha->log, "Senkusha failed to receive MTU response");
-			}
-
-			CHIAKI_LOGI(senkusha->log, "Senkusha MTU %u success", (unsigned int)cur);
-			success = true;
-			break;
-		}
-
-		if(success)
-			min = cur;
-		else
-			max = cur;
-		cur = min + (max - min) / 2;
+	err = chiaki_takion_send_raw(&senkusha->takion, probe->packet_buf, size - MTU_UDP_PACKET_ADD);
+	if(err != CHIAKI_ERR_SUCCESS)
+		CHIAKI_LOGE(senkusha->log, "Senkusha failed to send ping"); // too big for this side: counts as no answer
+	else
+	{
+		err = chiaki_cond_timedwait_pred(&senkusha->state_cond, &senkusha->state_mutex, probe->timeout_ms, state_finished_cond_check, senkusha);
+		assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
 	}
 
-	CHIAKI_LOGI(senkusha->log, "Senkusha determined inbound MTU %u", (unsigned int)min);
-	*mtu = min;
+	if(senkusha->should_stop)
+		return CHIAKI_ERR_CANCELED;
 
+	*success = senkusha->state_finished;
+	if(*success)
+		CHIAKI_LOGI(senkusha->log, "Senkusha MTU ping %u success", (unsigned int)size);
+	else
+		CHIAKI_LOGI(senkusha->log, "Senkusha MTU pong %u timeout", (unsigned int)size);
 	return CHIAKI_ERR_SUCCESS;
 }
 
@@ -525,96 +657,20 @@ static ChiakiErrorCode senkusha_run_mtu_out_test(ChiakiSenkusha *senkusha, uint3
 	for(size_t i=0; i<packet_buf_size - (MTU_AV_PACKET_ADD + 8); i++)
 		packet_buf[i + (MTU_AV_PACKET_ADD + 8)] = padding[i % sizeof(padding)];
 
-	err = CHIAKI_ERR_SUCCESS;
+	MtuOutProbe probe = { senkusha, timeout_ms, packet_buf, packet_buf_size };
+	err = chiaki_senkusha_search_mtu(min, max, mtu_in, retries, senkusha_probe_mtu_out, &probe, mtu);
+	if(err != CHIAKI_ERR_SUCCESS)
+		goto beach;
 
-	uint32_t cur = mtu_in;
-	while((max - min) > 1)
-	{
-		bool success = false;
-		for(uint32_t attempt=0; attempt<retries; attempt++)
-		{
-			uint32_t tag = chiaki_random_32();
-
-			senkusha->state = STATE_EXPECT_PONG;
-			senkusha->state_finished = false;
-			senkusha->state_failed = false;
-			senkusha->ping_tag = tag;
-			senkusha->ping_test_index = 0;
-			senkusha->ping_index = (uint16_t)attempt;
-
-			ChiakiTakionAVPacket av_packet = { 0 };
-			av_packet.codec = 0xff;
-			av_packet.is_video = false;
-			av_packet.frame_index = senkusha->ping_test_index;
-			av_packet.unit_index = senkusha->ping_index;
-			av_packet.units_in_frame_total = 0x800;
-
-			size_t header_size;
-			err = chiaki_takion_v7_av_packet_format_header(packet_buf, packet_buf_size, &header_size, &av_packet);
-			if(err != CHIAKI_ERR_SUCCESS)
-			{
-				CHIAKI_LOGE(senkusha->log, "Senkusha failed to format AV Header");
-				goto beach;
-			}
-			assert(header_size == MTU_AV_PACKET_ADD);
-
-			*((chiaki_unaligned_uint32_t *)(packet_buf + MTU_AV_PACKET_ADD)) = 0;
-			*((chiaki_unaligned_uint32_t *)(packet_buf + MTU_AV_PACKET_ADD + 4)) = htonl(tag);
-
-			CHIAKI_LOGI(senkusha->log, "Senkusha MTU %u out ping attempt %u", (unsigned int)cur, (unsigned int)attempt);
-
-			err = chiaki_takion_send_raw(&senkusha->takion, packet_buf, cur - MTU_UDP_PACKET_ADD);
-			if(err != CHIAKI_ERR_SUCCESS)
-			{
-				CHIAKI_LOGE(senkusha->log, "Senkusha failed to send ping");
-				err = CHIAKI_ERR_TIMEOUT;
-			}
-			else
-			{
-				err = chiaki_cond_timedwait_pred(&senkusha->state_cond, &senkusha->state_mutex, timeout_ms, state_finished_cond_check, senkusha);
-			}
-
-			assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
-
-			if(!senkusha->state_finished)
-			{
-				if(err == CHIAKI_ERR_TIMEOUT)
-				{
-					CHIAKI_LOGI(senkusha->log, "Senkusha MTU pong %u timeout", (unsigned int)cur);
-					continue;
-				}
-
-				if(senkusha->should_stop)
-				{
-					err = CHIAKI_ERR_CANCELED;
-					goto beach;
-				}
-				else
-					CHIAKI_LOGE(senkusha->log, "Senkusha failed to receive MTU pong");
-			}
-
-			CHIAKI_LOGI(senkusha->log, "Senkusha MTU ping %u success", (unsigned int)cur);
-			success = true;
-			break;
-		}
-
-		if(success)
-			min = cur;
-		else
-			max = cur;
-		cur = min + (max - min) / 2;
-	}
-
-	CHIAKI_LOGI(senkusha->log, "Senkusha determined outbound MTU %u", (unsigned int)min);
-	*mtu = min;
+	senkusha_log_mtu(senkusha, "outbound", *mtu);
 
 	CHIAKI_LOGI(senkusha->log, "Senkusha sending final Client MTU Command");
 	client_mtu_cmd.id = 2;
 	client_mtu_cmd.state = false;
-	client_mtu_cmd.mtu_req = max;
+	client_mtu_cmd.mtu_req = *mtu < max ? *mtu + 1 : max; // the smallest size that did not get through, if any
 	client_mtu_cmd.has_mtu_down = true;
 	// Same value the launch spec will carry (chiaki_senkusha_run lowers *mtu_in the same way).
-	client_mtu_cmd.mtu_down = chiaki_senkusha_inbound_mtu(mtu_in, min);
+	client_mtu_cmd.mtu_down = chiaki_senkusha_inbound_mtu(mtu_in, *mtu);
 	err = senkusha_send_client_mtu_command(senkusha, &client_mtu_cmd, true);
 	if(err != CHIAKI_ERR_SUCCESS)
 		CHIAKI_LOGE(senkusha->log, "Senkusha failed to send client MTU command");

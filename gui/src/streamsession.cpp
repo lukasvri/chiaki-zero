@@ -48,7 +48,10 @@
 // DualSense touchpad is 1919 x 1079
 #define PS5_TOUCHPAD_MAX_X 1919.0f
 #define PS5_TOUCHPAD_MAX_Y 1079.0f
+// A connection attempt that fails is repeated for this long, with a pause in between: the console may
+// still be starting up or releasing the previous session.
 #define SESSION_RETRY_SECONDS 20
+#define SESSION_RETRY_DELAY_MS 3000
 #define HAPTIC_RUMBLE_MIN_STRENGTH 100
 
 #define MICROPHONE_SAMPLES 480
@@ -1031,7 +1034,51 @@ void StreamSession::Start()
 void StreamSession::Stop()
 {
 	mic_active.storeRelaxed(false);
+	stop_requested = true;
 	chiaki_session_stop(&session);
+	if(retry_timer && retry_timer->isActive())
+	{
+		// Between two attempts no session thread is running that could report the end. Queued, because the
+		// receivers of SessionQuit delete this session.
+		retry_timer->stop();
+		QMetaObject::invokeMethod(this, [this]() { FinishQuit(CHIAKI_QUIT_REASON_STOPPED, QString()); }, Qt::QueuedConnection);
+	}
+}
+
+void StreamSession::ScheduleRetry(ChiakiQuitReason reason, const QString &reason_str)
+{
+	if(stop_requested)
+	{
+		FinishQuit(CHIAKI_QUIT_REASON_STOPPED, QString());
+		return;
+	}
+	CHIAKI_LOGW(log.GetChiakiLog(), "Connecting failed (%s), trying again in %d ms", chiaki_quit_reason_string(reason), SESSION_RETRY_DELAY_MS);
+	retry_reason = reason;
+	retry_reason_str = reason_str;
+	if(!retry_timer)
+	{
+		retry_timer = new QTimer(this);
+		retry_timer->setSingleShot(true);
+		connect(retry_timer, &QTimer::timeout, this, &StreamSession::Retry);
+	}
+	retry_timer->start(SESSION_RETRY_DELAY_MS);
+}
+
+void StreamSession::Retry()
+{
+	ChiakiErrorCode err = chiaki_session_restart(&session);
+	if(err == CHIAKI_ERR_SUCCESS)
+		return;
+	CHIAKI_LOGE(log.GetChiakiLog(), "Failed to start another connection attempt: %s", chiaki_error_string(err));
+	session_started = false; // nothing left to join
+	FinishQuit(retry_reason, retry_reason_str);
+}
+
+void StreamSession::FinishQuit(ChiakiQuitReason reason, const QString &reason_str)
+{
+	connected = false;
+	emit ConnectedChanged();
+	emit SessionQuit(reason, reason_str);
 }
 
 void StreamSession::GoToBed()
@@ -1635,6 +1682,7 @@ void StreamSession::BuildAndSendState(bool from_dpad_timer)
 
 void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
+	audio_out_ready.store(false);
 	StopAudioOutDrainThread();
 	allow_unmute = true;
 	if(start_mic_unmuted)
@@ -1730,6 +1778,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 
 	SDL_PauseAudioDevice(audio_out, 0);
 	StartAudioOutDrainThread();
+	audio_out_ready.store(true);
 
 	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u (%s)",
 				qPrintable(audio_out_device_name), obtained.channels, obtained.freq, obtained.size,
@@ -2278,7 +2327,7 @@ void StreamSession::StopSdeckHaptics()
 
 void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
-	if(!audio_out)
+	if(!audio_out_ready.load())
 		return;
 	if(!audio_volume)
 	{
@@ -3000,16 +3049,20 @@ void StreamSession::Event(ChiakiEvent *event)
 			connected = true;
 			emit ConnectedChanged();
 			break;
-		case CHIAKI_EVENT_QUIT:
-			if(!connected && !holepunch_session && chiaki_quit_reason_is_error(event->quit.reason) && connect_timer.elapsed() < SESSION_RETRY_SECONDS * 1000)
+		case CHIAKI_EVENT_QUIT: {
+			const ChiakiQuitReason reason = event->quit.reason;
+			const QString reason_str = event->quit.reason_str ? QString::fromUtf8(event->quit.reason_str) : QString();
+			if(!connected && !holepunch_session && chiaki_quit_reason_is_error(reason)
+				&& reason != CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH // stays the same however often we ask
+				&& connect_timer.elapsed() < SESSION_RETRY_SECONDS * 1000)
 			{
-				QTimer::singleShot(SESSION_RETRY_SECONDS / 3, this, &StreamSession::Start);
+				// This is the session thread, which has to end before the next attempt
+				QMetaObject::invokeMethod(this, [this, reason, reason_str]() { ScheduleRetry(reason, reason_str); }, Qt::QueuedConnection);
 				return;
 			}
-			connected = false;
-			emit ConnectedChanged();
-			emit SessionQuit(event->quit.reason, event->quit.reason_str ? QString::fromUtf8(event->quit.reason_str) : QString());
+			FinishQuit(reason, reason_str);
 			break;
+		}
 		case CHIAKI_EVENT_REGIST:
 			emit AutoRegistSucceeded(event->host);
 			break;
@@ -3112,7 +3165,11 @@ void StreamSession::Event(ChiakiEvent *event)
 				if(last_fec_frame.exchange(frame_index) != frame_index)
 					fec_failures_unique.fetch_add(1);
 			}
-			if(event->video_fec_failure.idr_request_sent)
+			if(!event->video_fec_failure.idr_mode)
+			{
+				// The decoder goes on with the damaged picture; asking for an IDR would freeze it until that arrives
+			}
+			else if(event->video_fec_failure.idr_request_sent)
 			{
 				CHIAKI_LOGW(log.GetChiakiLog(), "Video FEC failure, waiting for requested IDR");
 			}
@@ -3497,12 +3554,8 @@ class StreamSessionPrivate
 	public:
 		static void InitAudio(StreamSession *session, uint32_t channels, uint32_t rate)
 		{
-			QMetaObject::invokeMethod(session, "InitAudio", Qt::ConnectionType::BlockingQueuedConnection, Q_ARG(unsigned int, channels), Q_ARG(unsigned int, rate));
-		}
-
-		static void InitMic(StreamSession *session, uint32_t channels, uint32_t rate)
-		{
-			QMetaObject::invokeMethod(session, "InitMic", Qt::ConnectionType::BlockingQueuedConnection, Q_ARG(unsigned int, channels), Q_ARG(unsigned int, rate));
+			// Must not wait for the GUI thread: the caller holds the stream connection's lock, which Stop() needs there
+			QMetaObject::invokeMethod(session, "InitAudio", Qt::ConnectionType::QueuedConnection, Q_ARG(unsigned int, channels), Q_ARG(unsigned int, rate));
 		}
 
 		static void PushAudioFrame(StreamSession *session, int16_t *buf, size_t samples_count)	{ session->PushAudioFrame(buf, samples_count); }

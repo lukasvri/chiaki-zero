@@ -24,7 +24,7 @@ function entry(key, loc) {
                  recommended: "H.265" };
     case "autoBitrate":
         return { title: qsTranslate("SettingText", "Adaptive bitrate"),
-                 help: qsTranslate("SettingText", "Automatically lowers bitrate if your connection drops packets, and raises it back up when the network is steady."),
+                 help: qsTranslate("SettingText", "If a stream repeatedly loses packets, the next stream asks for a lower bitrate. After steady streams it goes back up step by step. The bitrate doesn't change during a stream."),
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
     case "upscaling":
         return { title: qsTranslate("SettingText", "Upscaling"),

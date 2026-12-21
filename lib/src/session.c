@@ -162,7 +162,7 @@ CHIAKI_EXPORT const char *chiaki_quit_reason_string(ChiakiQuitReason reason)
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED:
 			return "Remote has disconnected from Stream Connection";
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN:
-			return "Remote has disconnected from Stream Connection the because Server shut down";
+			return "Remote has disconnected from Stream Connection because the Server shut down";
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
 			return "The Console Registration using PSN has failed";
 		case CHIAKI_QUIT_REASON_NONE:
@@ -312,6 +312,40 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_start(ChiakiSession *session)
 	return err;
 }
 
+CHIAKI_EXPORT ChiakiErrorCode chiaki_session_restart(ChiakiSession *session)
+{
+	ChiakiErrorCode err = chiaki_session_join(session);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	if(session->holepunch_session)
+		return CHIAKI_ERR_INVALID_DATA;
+
+	chiaki_ctrl_reset(&session->ctrl);
+	chiaki_stream_connection_reset(&session->stream_connection);
+
+	err = chiaki_mutex_lock(&session->state_mutex);
+	assert(err == CHIAKI_ERR_SUCCESS);
+	// should_stop and stop_pipe are left alone: a stop requested between the attempts must end this one too
+	session->ctrl_failed = false;
+	session->ctrl_session_id_received = false;
+	session->ctrl_login_pin_requested = false;
+	session->ctrl_login_succeeded = false;
+	session->ctrl_first_heartbeat_received = false;
+	session->login_pin_entered = false;
+	free(session->login_pin);
+	session->login_pin = NULL;
+	session->login_pin_size = 0;
+	session->stream_connection_switch_received = false;
+	session->target = session->connect_info.ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10;
+	session->dontfrag = true;
+	session->quit_reason = CHIAKI_QUIT_REASON_NONE;
+	free(session->quit_reason_str);
+	session->quit_reason_str = NULL;
+	chiaki_mutex_unlock(&session->state_mutex);
+
+	return chiaki_session_start(session);
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session)
 {
 	ChiakiErrorCode err = chiaki_mutex_lock(&session->state_mutex);
@@ -321,6 +355,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session)
 	chiaki_stop_pipe_stop(&session->stop_pipe);
 	chiaki_cond_signal(&session->state_cond);
 
+	if(session->senkusha)
+		chiaki_senkusha_stop(session->senkusha);
 	chiaki_stream_connection_stop(&session->stream_connection);
 
 	chiaki_mutex_unlock(&session->state_mutex);
@@ -635,7 +671,14 @@ ctrl_failed:
 	if(err != CHIAKI_ERR_SUCCESS)
 		QUIT(quit_ctrl);
 
+	// Without the lock, which chiaki_session_stop() (GUI thread) and the ctrl thread need meanwhile
+	session->senkusha = &senkusha;
+	if(session->should_stop)
+		chiaki_senkusha_stop(&senkusha);
+	chiaki_mutex_unlock(&session->state_mutex);
 	err = chiaki_senkusha_run(&senkusha, &session->mtu_in, &session->mtu_out, &session->rtt_us, data_sock);
+	chiaki_mutex_lock(&session->state_mutex);
+	session->senkusha = NULL;
 	chiaki_senkusha_fini(&senkusha);
 	CHECK_STOP(quit_ctrl);
 	if(session->ctrl_failed)

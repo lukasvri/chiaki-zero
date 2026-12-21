@@ -789,7 +789,10 @@ public:
     Q_INVOKABLE void exportSettings();
     Q_INVOKABLE QString chooseSteamBasePath();
     Q_INVOKABLE void exportPlaceboSettings();
-    Q_INVOKABLE void importSettings();
+    // Asks for a file: {} if cancelled, else { file, name (without folder), set (settings set it replaces), valid }
+    Q_INVOKABLE QVariantMap chooseSettingsImport();
+    // { ok, backup (file with the settings from before, "" if there were none) }
+    Q_INVOKABLE QVariantMap importSettings(const QString &file);
     Q_INVOKABLE void importPlaceboSettings();
     Q_INVOKABLE void deleteProfile(QString profile);
     Q_INVOKABLE QString stringForDpadShortcut() const;

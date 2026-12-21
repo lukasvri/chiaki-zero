@@ -284,16 +284,18 @@ These library changes are also active in the Android and Switch front-ends, whic
 ## 7. Adaptive bitrate and Home/Away (`gui/src/adaptivebitrate.cpp`, `gui/src/qmlbackend.cpp`)
 - **Pure logic:** `AbrEvaluate`, `AbrIntervalPlausible` (rejects counter wrap), `AbrStoredRejectReason`,
   `AbrConfirmsStored`, `AbrSelfTest`. Lowers the bitrate only on repeated loss that correlates with high
-  bitrate, and steps back up x1.3 after clean sessions.
+  bitrate, and steps back up x1.3 after clean sessions. It decides when a session ends; the running stream
+  is never changed. Floor 30000 kbps (20000 after heavy loss), but 6000 (4000) when the maximum is 50000 or
+  less, or when the session already ran at 30000 or less (then at most down to 40 % per session).
 - **Settings keys:** `settings/auto_bitrate_local` (false), `settings/auto_bitrate_remote` (true),
   `settings/abr_<local|remote>_*` (stored state), `settings/location_mode` (0 auto, 1 Home, 2 Away),
   `settings/last_location`, `settings/stream_profile_{local,remote}_ps5` (`recommended` / `fps30` /
   `stable`), `settings/bitrate_{local,remote}_ps5`, migration flag `settings/home_away_migrated`.
 - **Profile tables:** `gui/src/qml/ui/StreamProfiles.js` must stay in sync with `stream_profile_table` in
   `settings.cpp`.
-  - recommended = 1080p60 HEVC, 120000 kbps, adaptive bitrate on for Away only.
-  - fps30 = 1080p30 HEVC, 120000 kbps, adaptive bitrate on for Away only.
-  - stable = 1080p60 HEVC, 30000 kbps, adaptive bitrate on for Home and Away.
+  - recommended = 1080p60 HEVC, 120000 kbps for Home and 50000 for Away, adaptive bitrate on for Away only.
+  - fps30 = 1080p30 HEVC, same bitrates, adaptive bitrate on for Away only.
+  - stable = 1080p60 HEVC, 30000 kbps for Home and 8000 for Away, adaptive bitrate on for both.
 - **Session-start logs:** `[location] Home|Away (reason, mode N)` and
   `Adaptive bitrate [Away]: cap X, stored Y -> requesting Z`.
 - **Settings group `experiment/`:** keys `min_bw`, `rtt`, `bw_loss`, `enc_profile`, `adaptive`, `cc_ms`,

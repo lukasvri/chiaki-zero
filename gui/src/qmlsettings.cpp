@@ -2262,17 +2262,35 @@ void QmlSettings::exportSettings()
     settings->ExportSettings(std::move(fileName));
 }
 
-void QmlSettings::importSettings()
+QVariantMap QmlSettings::chooseSettingsImport()
 {
-    QString fileName = QFileDialog::getOpenFileName(QApplication::focusWidget(), tr("Import Profile From File"),
+    const QString file = QFileDialog::getOpenFileName(QApplication::focusWidget(), tr("Import Profile From File"),
                                                     QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
                                                     tr("Settings files (*.ini)"),
                                                     nullptr,
                                                     QFileDialog::DontUseNativeDialog);
-    if(fileName.isEmpty())
-        return;
-    settings->ImportSettings(std::move(fileName));
-    refreshAllKeys();
+    if(file.isEmpty())
+        return {};
+    const bool valid = Settings::IsSettingsExport(file);
+    const QString set = valid ? Settings::SettingsExportProfile(file) : QString();
+    return {
+        {"file", file},
+        {"name", QFileInfo(file).fileName()},
+        {"set", set.isEmpty() ? tr("Default") : set},
+        {"valid", valid},
+    };
+}
+
+QVariantMap QmlSettings::importSettings(const QString &file)
+{
+    QString backup;
+    const bool ok = settings->ImportSettings(file, &backup);
+    if(ok || !backup.isEmpty())
+        refreshAllKeys();
+    return {
+        {"ok", ok},
+        {"backup", QDir::toNativeSeparators(backup)},
+    };
 }
 
 QString QmlSettings::chooseSteamBasePath()

@@ -34,7 +34,9 @@ CHIAKI_EXPORT uint64_t chiaki_stream_stats_bitrate(ChiakiStreamStats *stats, uin
 	return (stats->bytes * 8 * framerate) / stats->frames;
 }
 
-#define UNIT_SLOTS_MAX 512
+// What the packet header can express: 11 bits + 1 units, plus the FEC unit alloc_frame assumes if there is none.
+// Frames of more than 512 units are normal at high bitrates (scene changes, 30 fps, small MTU).
+#define UNIT_SLOTS_MAX 2049
 
 struct chiaki_frame_unit_t
 {
@@ -66,7 +68,7 @@ CHIAKI_EXPORT void chiaki_frame_processor_fini(ChiakiFrameProcessor *frame_proce
 	free(frame_processor->unit_slots);
 }
 
-CHIAKI_EXPORT ChiakiErrorCode chiaki_frame_processor_alloc_frame(ChiakiFrameProcessor *frame_processor, ChiakiTakionAVPacket *packet)
+static ChiakiErrorCode frame_processor_alloc_frame(ChiakiFrameProcessor *frame_processor, ChiakiTakionAVPacket *packet)
 {
 	if(packet->units_in_frame_total < packet->units_in_frame_fec)
 	{
@@ -147,6 +149,23 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_frame_processor_alloc_frame(ChiakiFrameProc
 	}
 
 	return CHIAKI_ERR_SUCCESS;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_frame_processor_alloc_frame(ChiakiFrameProcessor *frame_processor, ChiakiTakionAVPacket *packet)
+{
+	ChiakiErrorCode err = frame_processor_alloc_frame(frame_processor, packet);
+	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		// No current frame: the buffers may be missing or belong to a smaller one, so units of this
+		// frame must be refused and there is nothing to flush or to count.
+		frame_processor->units_source_expected = 0;
+		frame_processor->units_fec_expected = 0;
+		frame_processor->units_source_received = 0;
+		frame_processor->units_fec_received = 0;
+		frame_processor->unit_slots_size = 0;
+		frame_processor->flushed = true;
+	}
+	return err;
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_frame_processor_put_unit(ChiakiFrameProcessor *frame_processor, ChiakiTakionAVPacket *packet)

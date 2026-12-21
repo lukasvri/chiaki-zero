@@ -150,7 +150,8 @@ typedef struct chiaki_trigger_effects_event_t
 typedef struct chiaki_video_fec_failure_event_t
 {
 	int32_t frame_index;
-	bool idr_request_sent;
+	bool idr_mode; // the session asks for an IDR frame on such a failure (enable_idr_on_fec_failure)
+	bool idr_request_sent; // only with idr_mode
 } ChiakiVideoFecFailureEvent;
 
 typedef enum {
@@ -278,12 +279,25 @@ typedef struct chiaki_session_t
 
 	ChiakiStreamConnection stream_connection;
 
+	struct senkusha_t *senkusha; // the network test while it runs, protected by state_mutex
+
 	ChiakiControllerState controller_state;
 } ChiakiSession;
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_init(ChiakiSession *session, ChiakiConnectInfo *connect_info, ChiakiLog *log);
 CHIAKI_EXPORT void chiaki_session_fini(ChiakiSession *session);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_start(ChiakiSession *session);
+
+/**
+ * Starts a new attempt after the previous one has sent CHIAKI_EVENT_QUIT: waits for its thread, forgets its
+ * state and starts again. A stop requested in between is kept, the new attempt then quits right away with
+ * CHIAKI_QUIT_REASON_STOPPED. Must not be called from the event callback.
+ *
+ * Not possible for a session over hole punched sockets, which are used up by the first attempt.
+ *
+ * @return on error no thread is running and nothing is left to join
+ */
+CHIAKI_EXPORT ChiakiErrorCode chiaki_session_restart(ChiakiSession *session);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_join(ChiakiSession *session);
 

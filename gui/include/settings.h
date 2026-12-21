@@ -240,12 +240,23 @@ class Settings : public QObject
 
 		void LoadProfiles();
 		void SaveProfiles();
+		static bool BackupSettings(QSettings *store, const QString &profile, const QString &filepath);
 
 	public:
 		explicit Settings(const QString &conf, QObject *parent = nullptr);
 
 		void ExportSettings(QString filepath);
-		void ImportSettings(QString filepath);
+		/** Whether filepath is a file written by ExportSettings (not e.g. exported renderer settings or any other file). */
+		static bool IsSettingsExport(const QString &filepath);
+		/** The settings set filepath was exported from, "" for the default one. */
+		static QString SettingsExportProfile(const QString &filepath);
+		/**
+		 * Replaces the settings set the file was exported from and makes it the current one. What the set held before
+		 * is written to a file in the app's data folder first (importable the same way, path in backup_path).
+		 * @return false if the file is no settings export or the backup could not be written (nothing is changed then,
+		 * backup_path stays empty), or if writing failed halfway (backup_path is set)
+		 */
+		bool ImportSettings(const QString &filepath, QString *backup_path = nullptr);
 
 		void ExportPlaceboSettings(QString filepath);
 		void ImportPlaceboSettings(QString filepath);
@@ -559,6 +570,8 @@ class Settings : public QObject
 		static bool IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason = nullptr);
 		/** --test-stream-profiles: IntelVulkanDecodeChoice cases, logs "Decoder selftest ...: PASS/FAIL". */
 		static bool DecoderSelfTest();
+		/** --test-stream-profiles: which files count as a settings export, and the backup before an import. */
+		static bool ImportSelfTest();
 
 		// Adaptive bitrate per place: the configured bitrate is the cap; after a session with repeated
 		// bitrate-related loss the next session asks for less (see adaptivebitrate.h).

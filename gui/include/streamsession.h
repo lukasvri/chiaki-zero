@@ -319,6 +319,8 @@ class StreamSession : public QObject
 		QString audio_out_device_name;
 		QString audio_in_device_name;
 		SDL_AudioDeviceID audio_out;
+		// Set last by InitAudio (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
+		std::atomic<bool> audio_out_ready{false};
 		SDL_AudioDeviceID audio_in;
 		size_t audio_out_sample_size;
 		QMutex audio_out_ring_mutex;
@@ -414,6 +416,14 @@ class StreamSession : public QObject
 		bool mic_ring_overflow_logged = false;
 		QAtomicInteger<bool> mic_active = true;
 		QElapsedTimer connect_timer;
+		// New attempt after a failed one (GUI thread only)
+		QTimer *retry_timer = nullptr;
+		bool stop_requested = false;
+		ChiakiQuitReason retry_reason = CHIAKI_QUIT_REASON_NONE;
+		QString retry_reason_str;
+		void ScheduleRetry(ChiakiQuitReason reason, const QString &reason_str);
+		void Retry();
+		void FinishQuit(ChiakiQuitReason reason, const QString &reason_str);
 
 		// Keyboard & mouse play (kbminput.h). The mouse capture (pointer lock) is owned here.
 		KbmInput *kbm = nullptr;

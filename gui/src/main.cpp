@@ -116,7 +116,8 @@ int real_main(int argc, char *argv[])
 		const bool profiles = Settings::HomeAwaySelfTest();
 		const bool bitrate = AbrSelfTest();
 		const bool decoder = Settings::DecoderSelfTest();
-		return profiles && bitrate && decoder ? 0 : 1;
+		const bool import = Settings::ImportSelfTest();
+		return profiles && bitrate && decoder && import ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();
 	qRegisterMetaType<RegisteredHost>();

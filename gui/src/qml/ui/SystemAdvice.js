@@ -133,14 +133,14 @@ function streamProfile(sys, loc) {
     if (loc === "home") {
         if (s.link === "wifi")
             return { value: "stable", text: qsTranslate("SystemAdvice", "Weak connection"),
-                     reason: qsTranslate("SystemAdvice", "This PC is on Wi-Fi: 30 Mbps with auto-adjusted quality avoids stutter and dropped frames on wireless connections.") };
+                     reason: qsTranslate("SystemAdvice", "This PC is on Wi-Fi: 30 Mbps with adaptive bitrate avoids stutter and dropped frames on wireless connections.") };
         return { value: "recommended", text: qsTranslate("SystemAdvice", "Recommended"),
                  reason: s.link === "wired"
                      ? qsTranslate("SystemAdvice", "Wired network: the full 120 Mbps gives the cleanest picture.")
                      : "" };
     }
     return { value: "recommended", text: qsTranslate("SystemAdvice", "Recommended"),
-             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps with auto-adjusted quality takes advantage of fast fiber over Tailscale and steps down smoothly on slower networks.") };
+             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps takes advantage of fast fiber over Tailscale. On a slower network, adaptive bitrate makes the next stream ask for less.") };
 }
 
 // Settings > Picture > Match display refresh rate (Windows only).

@@ -107,7 +107,6 @@ class Controller : public QObject
 		bool is_steam_virtual_unmasked;
 		bool is_dualsense_edge;
 		bool has_led;
-		bool micbutton_push;
 		uint16_t firmware_version;
 		bool batch_state_dirty = false;
 		bool batch_discrete_dirty = false;

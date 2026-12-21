@@ -2745,7 +2745,7 @@ QmlMainWindow::QmlMainWindow(const StreamSessionConnectInfo &connect_info)
     else if (connect_info.stretch)
         setVideoMode(VideoMode::Stretch);
 
-    connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+    connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
 }
 
 QmlMainWindow::~QmlMainWindow()
@@ -5815,7 +5815,7 @@ renderer_backend_ready:
         }
         if(session && exit_app_on_stream_exit)
         {
-            connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+            connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
         }
         if(!session)
         {

@@ -168,7 +168,7 @@ function description(name, loc) {
           ? qsTranslate("StreamProfiles", "Sends fewer frames for games that run at 30 fps.")
           : loc === "home"
             ? qsTranslate("StreamProfiles", "For fast local networks. Use Weak connection if Wi-Fi stutters.")
-            : qsTranslate("StreamProfiles", "Up to 50 Mbps with adaptive bitrate for fast fiber over Tailscale, lowering automatically on slower links.");
+            : qsTranslate("StreamProfiles", "Up to 50 Mbps with adaptive bitrate for fast fiber over Tailscale. If a stream loses packets, the next one asks for less.");
     var adaptive = p.abr ? qsTranslate("StreamProfiles", "Adaptive bitrate on")
                          : qsTranslate("StreamProfiles", "Adaptive bitrate off");
     return resolutionName(p.resolution) + " · " + p.fps + " fps · " + codecName(p.codec)

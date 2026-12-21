@@ -298,6 +298,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 	if(err != CHIAKI_ERR_SUCCESS)
 	{
 		CHIAKI_LOGE(takion->log, "Takion failed to create stop pipe");
+		ret = err;
 		goto error_send_buffer_active_mutex;
 	}
 
@@ -316,6 +317,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 		if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_TIMEOUT)
 		{
 			CHIAKI_LOGE(takion->log, "Takion had problem reading extra messages from socket using PSN Connection with error: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+			ret = err;
 			goto error_sock;
 		}
 		takion_set_rcvbuf(takion);
@@ -495,6 +497,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 	}
 
 	err = chiaki_thread_create(&takion->thread, takion_thread_func, takion);
+	if(err != CHIAKI_ERR_SUCCESS)
+	{
+		CHIAKI_LOGE(takion->log, "Takion failed to create its thread");
+		ret = err;
+		goto error_sock;
+	}
 
 	chiaki_thread_set_name(&takion->thread, "Chiaki Takion");
 
@@ -2065,10 +2073,11 @@ static ChiakiErrorCode takion_read_extra_sock_messages(ChiakiTakion *takion)
         {
 #ifdef _WIN32
             int wsa_err = WSAGetLastError();
-            if(wsa_err == WSAEWOULDBLOCK || wsa_err == WSAEINTR)
+            // "Port unreachable" answers to hole punching packets are leftovers too
+            if(wsa_err == WSAEWOULDBLOCK || wsa_err == WSAEINTR || wsa_err == WSAECONNRESET || wsa_err == WSAENETRESET)
                 continue;
 #else
-            if(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
+            if(errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNREFUSED)
                 continue;
 #endif
             return CHIAKI_ERR_NETWORK;

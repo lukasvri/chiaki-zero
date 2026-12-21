@@ -60,6 +60,31 @@ SettingsPage {
         logVerbose: false, logSanitize: true
     })
 
+    function importSettings() {
+        const pick = Chiaki.settings.chooseSettingsImport();
+        if (!pick.file)
+            return;
+        if (!pick.valid) {
+            root.showInfoDialog(qsTr("Can't import this file"),
+                qsTr("%1 is not a settings file exported from this app.\nNothing was changed.").arg(pick.name));
+            return;
+        }
+        root.showConfirmDialog(qsTr("Replace your settings?"),
+            qsTr("All settings and consoles in the settings set \"%1\" are replaced with the ones from\n%2.\nThe current ones are saved to a backup file first.")
+                .arg(pick.set).arg(pick.name),
+            () => {
+                const result = Chiaki.settings.importSettings(pick.file);
+                if (!result.ok)
+                    root.showInfoDialog(qsTr("Import failed"),
+                        result.backup ? qsTr("The settings could not be written completely. The ones from before are saved here:\n%1").arg(result.backup)
+                                      : qsTr("Your current settings could not be backed up, so nothing was changed."));
+                else
+                    root.showInfoDialog(qsTr("Settings imported"), result.backup
+                        ? qsTr("The settings from before are saved here, in case you want them back:\n%1\nKeep this file private, it contains your sign-in.").arg(result.backup)
+                        : qsTr("The settings from the file are now in use."));
+            }, null, { acceptText: qsTr("Replace"), rejectText: qsTr("Cancel"), danger: true });
+    }
+
     function restoreDefaults() {
         const s = Chiaki.settings;
         const restartBefore = [s.rendererBackend, s.directFrameMapping, s.allowJoystickBackgroundEvents].join();
@@ -372,12 +397,12 @@ SettingsPage {
             SettingRow {
                 rowId: "importSettings"
                 title: qsTr("Import settings")
-                help: qsTr("Loads settings from a file exported earlier.")
+                help: qsTr("Loads settings from a file exported earlier. Your current settings are saved to a backup file first.")
                 AppButton {
                     anchors.right: parent.right
                     kind: "secondary"
                     text: qsTr("Import…")
-                    onClicked: Chiaki.settings.importSettings()
+                    onClicked: page.importSettings()
                 }
             }
         }

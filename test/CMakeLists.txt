@@ -29,7 +29,9 @@ set(CHIAKI_UNIT_SOURCES
 				regist.c
 				packetstats.c
 				launchspec.c
-				senkusha.c)
+				senkusha.c
+				frameprocessor.c
+				session.c)
 
 if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 	list(APPEND CHIAKI_UNIT_SOURCES aia.c)

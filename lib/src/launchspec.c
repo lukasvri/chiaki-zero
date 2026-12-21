@@ -31,7 +31,7 @@
 static struct { char name[32]; char value[32]; bool from_file; } exp_table[EXP_MAX];
 static char exp_file_path[EXP_PATH_MAX]; // UTF-8, empty = platform fallback (see exp_open_file)
 
-// Statically initialised on purpose: cli/ and test/ never call chiaki_lib_init.
+// Statically initialised on purpose: cli/ never calls chiaki_lib_init.
 #ifdef _WIN32
 static SRWLOCK exp_lock = SRWLOCK_INIT;
 static void exp_lock_acquire(void) { AcquireSRWLockExclusive(&exp_lock); }

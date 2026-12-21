@@ -2,6 +2,7 @@
 
 #include <settings.h>
 #include <SDL.h>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -14,6 +15,7 @@
 #include <chiaki/config.h>
 #include <chiaki/launchspec.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <QStandardPaths>
@@ -684,6 +686,99 @@ bool Settings::DecoderSelfTest()
 	return all;
 }
 
+bool Settings::ImportSelfTest()
+{
+	bool all = true;
+	auto report = [&all](const char *name, bool ok) {
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Settings import selftest %s: %s", name, ok ? "PASS" : "FAIL");
+	};
+	QTemporaryDir dir;
+	if(!dir.isValid())
+		return false;
+	auto write = [&dir](const char *name, const QByteArray &content) {
+		const QString path = dir.filePath(QLatin1String(name));
+		QFile f(path);
+		if(f.open(QIODevice::WriteOnly))
+			f.write(content);
+		return path;
+	};
+	report("missing file", !IsSettingsExport(dir.filePath("missing.ini")));
+	report("empty file", !IsSettingsExport(write("empty.ini", "")));
+	report("other text", !IsSettingsExport(write("text.ini", "Dear diary,\n[today]\nversion=2\n")));
+	report("renderer export", !IsSettingsExport(write("placebo.ini", "[placebo_settings]\nversion=1\nupscaler=none\n")));
+	report("export of the default set", IsSettingsExport(write("default.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=\n")));
+	const QString couch = write("couch.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=Couch\n");
+	report("export of another set", IsSettingsExport(couch) && SettingsExportProfile(couch) == QLatin1String("Couch"));
+	report("export of an old version", IsSettingsExport(write("old.ini", "[General]\nversion=2\n\n[settings]\nfps_local_ps5=60\n")));
+	{
+		QSettings store(dir.filePath("store.ini"), QSettings::IniFormat);
+		store.setValue("version", 2);
+		store.setValue("settings/bitrate_local_ps5", 42000);
+		store.setValue("settings/blob", QByteArray("\x00\xff\x01", 3));
+		store.beginWriteArray("registered_hosts");
+		store.setArrayIndex(0);
+		store.setValue("server_nickname", "PS5");
+		store.endArray();
+		const QString path = dir.filePath("backup/new/before.ini"); // folders are created
+		const bool written = BackupSettings(&store, QStringLiteral("Couch"), path);
+		QSettings backup(path, QSettings::IniFormat);
+		bool same = backup.allKeys().size() == store.allKeys().size() + 1;
+		for(const QString &k : store.allKeys())
+			same = same && backup.value(k).toByteArray() == store.value(k).toByteArray();
+		report("backup is complete and importable", written && same && IsSettingsExport(path)
+			&& SettingsExportProfile(path) == QLatin1String("Couch"));
+		report("backup that cannot be written", !BackupSettings(&store, QString(), dir.filePath("empty.ini/x/before.ini")));
+	}
+	{
+		// A whole import, in a store of its own that is removed again
+		const QString org = QCoreApplication::organizationName(), app = QCoreApplication::applicationName();
+		QCoreApplication::setOrganizationName(QStringLiteral("ChiakiSelfTest"));
+		QCoreApplication::setApplicationName(QStringLiteral("Import%1").arg(QCoreApplication::applicationPid()));
+		QStandardPaths::setTestModeEnabled(true);
+		const QString name = QCoreApplication::applicationName();
+		auto value = [&name](const QString &set, const char *key) {
+			QSettings s(QCoreApplication::organizationName(), set.isEmpty() ? name : name + QLatin1Char('-') + set);
+			s.setFallbacksEnabled(false);
+			return s.value(QLatin1String(key)).toInt();
+		};
+		QStringList backups;
+		{
+			// The set "Couch" is in use, the file belongs to the default set
+			Settings s(QStringLiteral("Couch"));
+			s.SetCurrentProfile(QStringLiteral("Couch"));
+			s.settings.setValue("settings/bitrate_local_ps5", 11000);
+			s.default_settings.setValue("settings/bitrate_local_ps5", 22000);
+			s.settings.sync();
+			s.default_settings.sync();
+			const QString file = write("import.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=\nbitrate_local_ps5=33000\n");
+			QString backup;
+			report("other files change nothing", !s.ImportSettings(dir.filePath("text.ini"), &backup) && backup.isEmpty()
+				&& value(QString(), "settings/bitrate_local_ps5") == 22000 && s.GetCurrentProfile() == QLatin1String("Couch"));
+			const bool ok = s.ImportSettings(file, &backup);
+			backups.append(backup);
+			report("import replaces the set of the file", ok && value(QString(), "settings/bitrate_local_ps5") == 33000);
+			report("import leaves the set in use alone", value(QStringLiteral("Couch"), "settings/bitrate_local_ps5") == 11000);
+			report("import keeps the list of sets", s.GetCurrentProfile().isEmpty() && value(QString(), "profiles/size") == 1);
+			QString again;
+			const bool undone = s.ImportSettings(backup, &again);
+			backups.append(again);
+			report("importing the backup undoes it", undone && value(QString(), "settings/bitrate_local_ps5") == 22000);
+		}
+		for(const QString &set : { name, name + QStringLiteral("-Couch"), QStringLiteral("pl_render_params") })
+			QSettings(QCoreApplication::organizationName(), set).clear();
+		for(const QString &backup : backups)
+		{
+			if(!backup.isEmpty() && QFile::remove(backup))
+				QDir().rmdir(QFileInfo(backup).absolutePath()); // only if empty
+		}
+		QStandardPaths::setTestModeEnabled(false);
+		QCoreApplication::setOrganizationName(org);
+		QCoreApplication::setApplicationName(app);
+	}
+	return all;
+}
+
 bool Settings::HomeAwaySelfTest()
 {
 	bool all = true;
@@ -987,45 +1082,95 @@ QMap<QString, QString> Settings::GetPlaceboValues()
 	return placeboMap;
 }
 
-void Settings::ImportSettings(QString filepath)
+bool Settings::IsSettingsExport(const QString &filepath)
 {
+	if(!QFileInfo(filepath).isFile())
+		return false;
+	QSettings file(filepath, QSettings::IniFormat);
+	const QStringList keys = file.allKeys();
+	if(file.status() != QSettings::NoError)
+		return false;
+	// Written by every export since there are settings sets; older ones only have the version
+	return keys.contains(QStringLiteral("settings/this_profile"))
+		|| (keys.contains(QStringLiteral("version"))
+			&& std::any_of(keys.begin(), keys.end(), [](const QString &k) { return k.startsWith(QLatin1String("settings/")); }));
+}
+
+QString Settings::SettingsExportProfile(const QString &filepath)
+{
+	return QSettings(filepath, QSettings::IniFormat).value(QStringLiteral("settings/this_profile")).toString();
+}
+
+bool Settings::BackupSettings(QSettings *store, const QString &profile, const QString &filepath)
+{
+	if(!QDir().mkpath(QFileInfo(filepath).absolutePath()))
+		return false;
+	{
+		QSettings backup(filepath, QSettings::IniFormat);
+		for(const QString &key : store->allKeys())
+			backup.setValue(key, store->value(key));
+		backup.setValue(QStringLiteral("settings/this_profile"), profile);
+		backup.sync();
+		if(backup.status() != QSettings::NoError)
+			return false;
+	}
+	// It holds the console keys and the PlayStation sign-in, like the store itself
+	QFile::setPermissions(filepath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+	return IsSettingsExport(filepath);
+}
+
+bool Settings::ImportSettings(const QString &filepath, QString *backup_path)
+{
+	if(!IsSettingsExport(filepath))
+	{
+		CHIAKI_LOGE(NULL, "Settings import: the file is not a settings export, nothing changed");
+		return false;
+	}
 	QSettings settings_backup(filepath, QSettings::IniFormat);
+	const QString profile = SettingsExportProfile(filepath);
+	// The set the file belongs to, which is not always the one in use
+	QSettings target(QCoreApplication::organizationName(), profile.isEmpty()
+		? QCoreApplication::applicationName() : QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), profile));
+	target.setFallbacksEnabled(false);
+
+	if(!target.allKeys().isEmpty())
+	{
+		const QString path = QStringLiteral("%1/settings-backup/before-import-%2.ini")
+			.arg(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
+				QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
+		if(!BackupSettings(&target, profile, path))
+		{
+			CHIAKI_LOGE(NULL, "Settings import: could not back up the current settings, nothing changed");
+			return false;
+		}
+		if(backup_path)
+			*backup_path = path;
+	}
+
 	LoadRegisteredHosts(&settings_backup);
 	LoadHiddenHosts(&settings_backup);
 	LoadManualHosts(&settings_backup);
 	LoadControllerMappings(&settings_backup);
-	QString profile = settings_backup.value("settings/this_profile").toString();
+	target.clear();
+	SaveRegisteredHosts(&target);
+	SaveHiddenHosts(&target);
+	SaveManualHosts(&target);
+	SaveControllerMappings(&target);
+	for(const QString &key : settings_backup.allKeys())
+	{
+		// The list of sets lives in the default one and describes this PC, not the file
+		if(!key.startsWith(QLatin1String("profiles/")))
+			target.setValue(key, settings_backup.value(key));
+	}
+	MigrateLegacyFrameMixerSetting(&target, &placebo_settings, nullptr, true);
+	target.sync();
+	const bool written = target.status() == QSettings::NoError;
+	if(!written)
+		CHIAKI_LOGE(NULL, "Settings import: the settings could not be written completely");
 	if(profile.isEmpty())
-	{
-		settings.clear();
-		SaveRegisteredHosts();
-		SaveHiddenHosts();
-		SaveManualHosts();
-		SaveControllerMappings();
-		QStringList keys = settings_backup.allKeys();
-		for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-		{
-			settings.setValue( *i, settings_backup.value( *i ) );
-		}
-		MigrateLegacyFrameMixerSetting(&settings, &placebo_settings, nullptr, true);
-		SetCurrentProfile(std::move(profile));
-	}
-	else
-	{
-		QSettings profile_settings(QCoreApplication::organizationName(), QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), profile));
-		profile_settings.clear();
-		SaveRegisteredHosts(&profile_settings);
-		SaveHiddenHosts(&profile_settings);
-		SaveManualHosts(&profile_settings);
-		SaveControllerMappings(&profile_settings);
-		QStringList keys = settings_backup.allKeys();
-		for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-		{
-			profile_settings.setValue( *i, settings_backup.value( *i ) );
-		}
-		MigrateLegacyFrameMixerSetting(&profile_settings, &placebo_settings, nullptr, true);
-		SetCurrentProfile(std::move(profile));
-	}
+		SaveProfiles();
+	SetCurrentProfile(profile);
+	return written;
 }
 
 void Settings::ImportPlaceboSettings(QString filepath)

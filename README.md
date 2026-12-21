@@ -26,7 +26,7 @@
 | **Sound sync** | **Tightly synced** with video, no sudden cutouts | Can lag slightly behind video | Good |
 | **Intel laptops & GPUs** | **Works smoothly out of the box** (no driver crashes) | Can crash with Intel Vulkan decode | Works well |
 | **Wireless DualSense haptics** | **Full Bluetooth haptics** + clean touchpad clicks | Basic rumble over Bluetooth (USB for full) | Basic rumble over Bluetooth (USB for full) |
-| **Playing away from home** | **Connects in 1-3 sec** with Tailscale, up to **50 Mbps**, auto-adjusts to your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
+| **Playing away from home** | **Connects in 1-3 sec** with Tailscale, up to **50 Mbps**, learns a bitrate that fits your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
 | **Updates** | **1-click update** inside the app | Manual download each time | Built-in updater |
 
 ---
@@ -68,7 +68,7 @@ Want to play your PS5 from another house or on the road without waiting ~30 seco
 1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on a PC at home on the same network as your PS5.
 2. Approve the route in your Tailscale dashboard.
 3. Add your PS5's home IP in **Chiaki-Zero** once.
-4. Chiaki-Zero automatically recognizes your Tailscale connection, optimizes packet sizes for VPNs, and adjusts video quality smoothly if your internet slows down.
+4. Chiaki-Zero automatically recognizes your Tailscale connection, optimizes packet sizes for VPNs, and starts the next stream at a lower bitrate if the last one lost packets.
 
 ---
 

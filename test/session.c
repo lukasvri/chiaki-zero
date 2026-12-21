@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+
+/*
+ * Session life cycle without a console, on loopback and on every platform: a new
+ * attempt after a failed one, cancelling while connecting, leftovers on a hole
+ * punching socket, and what is reported when a video frame cannot be rebuilt.
+ */
+
+#include <munit.h>
+
+#include <chiaki/session.h>
+#include <chiaki/senkusha.h>
+#include <chiaki/streamconnection.h>
+#include <chiaki/videoreceiver.h>
+#include <chiaki/random.h>
+#include <chiaki/takion.h>
+#include <chiaki/thread.h>
+#include <chiaki/time.h>
+
+#include "test_log.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+typedef struct
+{
+	ChiakiSession session;
+	ChiakiMutex mutex;
+	ChiakiCond cond;
+	unsigned int quits;
+	ChiakiQuitReason quit_reason;
+	unsigned int fec_failures;
+	ChiakiVideoFecFailureEvent fec_failure;
+	bool run_done;
+	ChiakiErrorCode run_result;
+} Fixture;
+
+static void event_cb(ChiakiEvent *event, void *user)
+{
+	Fixture *f = user;
+	chiaki_mutex_lock(&f->mutex);
+	if(event->type == CHIAKI_EVENT_QUIT)
+	{
+		f->quits++;
+		f->quit_reason = event->quit.reason;
+	}
+	else if(event->type == CHIAKI_EVENT_VIDEO_FEC_FAILURE)
+	{
+		f->fec_failures++;
+		f->fec_failure = event->video_fec_failure;
+	}
+	chiaki_mutex_unlock(&f->mutex);
+	chiaki_cond_signal(&f->cond);
+}
+
+static void *setup(const MunitParameter params[], void *user_data)
+{
+	(void)params; (void)user_data;
+	Fixture *f = calloc(1, sizeof(Fixture));
+	munit_assert_not_null(f);
+	chiaki_mutex_init(&f->mutex, false);
+	chiaki_cond_init(&f->cond);
+	ChiakiConnectInfo info;
+	memset(&info, 0, sizeof(info));
+	info.ps5 = true;
+	info.host = "127.0.0.1"; // no console there
+	info.video_profile.width = 1280;
+	info.video_profile.height = 720;
+	info.video_profile.max_fps = 60;
+	info.video_profile.bitrate = 10000;
+	info.video_profile.codec = CHIAKI_CODEC_H264;
+	munit_assert_int(chiaki_session_init(&f->session, &info, get_test_log()), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_session_set_event_cb(&f->session, event_cb, f);
+	return f;
+}
+
+static void tear_down(void *data)
+{
+	Fixture *f = data;
+	chiaki_session_fini(&f->session);
+	chiaki_cond_fini(&f->cond);
+	chiaki_mutex_fini(&f->mutex);
+	free(f);
+}
+
+static bool pred_quit(void *user) { return ((Fixture *)user)->quits > 0; }
+static bool pred_run_done(void *user) { return ((Fixture *)user)->run_done; }
+
+static ChiakiQuitReason wait_quit(Fixture *f)
+{
+	chiaki_mutex_lock(&f->mutex);
+	munit_assert_int(chiaki_cond_timedwait_pred(&f->cond, &f->mutex, 20000, pred_quit, f), ==, CHIAKI_ERR_SUCCESS);
+	f->quits = 0;
+	ChiakiQuitReason reason = f->quit_reason;
+	chiaki_mutex_unlock(&f->mutex);
+	return reason;
+}
+
+static chiaki_socket_t udp_loopback_socket(struct sockaddr_in *addr)
+{
+	chiaki_socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(sock));
+	memset(addr, 0, sizeof(*addr));
+	addr->sin_family = AF_INET;
+	addr->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	munit_assert_int(bind(sock, (struct sockaddr *)addr, sizeof(*addr)), ==, 0);
+	socklen_t len = sizeof(*addr);
+	munit_assert_int(getsockname(sock, (struct sockaddr *)addr, &len), ==, 0);
+	return sock;
+}
+
+/** Leaves the session as a failed attempt does (control channel gone, stream connection torn down). */
+static void fail_attempt(ChiakiSession *session)
+{
+	session->quit_reason = CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED;
+	session->quit_reason_str = strdup("old reason");
+	session->ctrl_failed = true;
+	session->ctrl_session_id_received = true;
+	session->ctrl_login_pin_requested = true;
+	session->login_pin_entered = true;
+	session->login_pin = malloc(4);
+	session->login_pin_size = 4;
+	session->dontfrag = false;
+	session->target = CHIAKI_TARGET_PS4_9;
+	session->stream_connection.remote_disconnected = true;
+	session->stream_connection.remote_disconnect_reason = strdup("old reason");
+	session->stream_connection.takion_disconnected = true;
+	session->stream_connection.ecdh_secret = malloc(CHIAKI_ECDH_SECRET_SIZE);
+	uint8_t payload[4] = { 0 };
+	munit_assert_int(chiaki_ctrl_send_message(&session->ctrl, 0x1234, payload, sizeof(payload)), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_ctrl_stop(&session->ctrl);
+}
+
+// A retry starts from a clean state: what ended the last attempt must not end the new one.
+static MunitResult test_restart(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiSession *session = &f->session;
+	munit_assert_int(chiaki_session_start(session), ==, CHIAKI_ERR_SUCCESS);
+	const ChiakiQuitReason first = wait_quit(f);
+	munit_assert_true(chiaki_quit_reason_is_error(first));
+	fail_attempt(session);
+
+	munit_assert_int(chiaki_session_restart(session), ==, CHIAKI_ERR_SUCCESS);
+	const ChiakiQuitReason second = wait_quit(f);
+	munit_assert_int(chiaki_session_join(session), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(second, ==, first); // its own reason, not CTRL_CONNECT_FAILED
+
+	munit_assert_false(session->ctrl_failed);
+	munit_assert_false(session->ctrl_session_id_received);
+	munit_assert_false(session->ctrl_login_pin_requested);
+	munit_assert_false(session->login_pin_entered);
+	munit_assert_null(session->login_pin);
+	munit_assert_null(session->quit_reason_str);
+	munit_assert_true(session->dontfrag);
+	munit_assert_int(session->target, ==, CHIAKI_TARGET_PS5_1);
+	munit_assert_false(session->ctrl.should_stop);
+	munit_assert_null(session->ctrl.msg_queue);
+	munit_assert_false(session->stream_connection.remote_disconnected);
+	munit_assert_null(session->stream_connection.remote_disconnect_reason);
+	munit_assert_false(session->stream_connection.takion_disconnected);
+	munit_assert_null(session->stream_connection.ecdh_secret);
+	return MUNIT_OK;
+}
+
+// Cancelled between two attempts: the next one ends at once and says "stopped".
+static MunitResult test_restart_after_stop(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	munit_assert_int(chiaki_session_start(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	wait_quit(f);
+	fail_attempt(&f->session);
+	munit_assert_int(chiaki_session_stop(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(chiaki_session_restart(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(wait_quit(f), ==, CHIAKI_QUIT_REASON_STOPPED);
+	munit_assert_int(chiaki_session_join(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	return MUNIT_OK;
+}
+
+typedef struct
+{
+	Fixture *f;
+	chiaki_socket_t sock;
+} RunArg;
+
+static void *run_thread_func(void *user)
+{
+	RunArg *arg = user;
+	ChiakiErrorCode err = chiaki_stream_connection_run(&arg->f->session.stream_connection, &arg->sock);
+	chiaki_mutex_lock(&arg->f->mutex);
+	arg->f->run_result = err;
+	arg->f->run_done = true;
+	chiaki_mutex_unlock(&arg->f->mutex);
+	chiaki_cond_signal(&arg->f->cond);
+	return NULL;
+}
+
+// Cancel while the console has not answered yet: the congestion control thread, which uses the Takion
+// connection, must be gone before that connection is closed.
+static MunitResult test_cancel_while_connecting(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	struct sockaddr_in client_addr, console_addr;
+	RunArg arg = { f, udp_loopback_socket(&client_addr) };
+	chiaki_socket_t console = udp_loopback_socket(&console_addr); // bound, but it never answers
+	munit_assert_int(connect(arg.sock, (struct sockaddr *)&console_addr, sizeof(console_addr)), ==, 0);
+
+	ChiakiThread thread;
+	munit_assert_int(chiaki_thread_create(&thread, run_thread_func, &arg), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_mutex_lock(&f->mutex);
+	// The leftover check on a handed over socket takes 200 ms, then the handshake waits 2 s for an answer.
+	munit_assert_int(chiaki_cond_timedwait_pred(&f->cond, &f->mutex, 700, pred_run_done, f), ==, CHIAKI_ERR_TIMEOUT);
+	chiaki_mutex_unlock(&f->mutex);
+	chiaki_stream_connection_stop(&f->session.stream_connection);
+	chiaki_mutex_lock(&f->mutex);
+	munit_assert_int(chiaki_cond_timedwait_pred(&f->cond, &f->mutex, 5000, pred_run_done, f), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_mutex_unlock(&f->mutex);
+	chiaki_thread_join(&thread, NULL);
+
+	munit_assert_int(f->run_result, ==, CHIAKI_ERR_CANCELED);
+	munit_assert_true(!f->session.stream_connection.congestion_control.thread.thread);
+	CHIAKI_SOCKET_CLOSE(console);
+	return MUNIT_OK;
+}
+
+typedef struct
+{
+	ChiakiSenkusha senkusha;
+	chiaki_socket_t sock;
+	ChiakiErrorCode result;
+} SenkushaRun;
+
+static void *senkusha_thread_func(void *user)
+{
+	SenkushaRun *run = user;
+	uint32_t mtu_in, mtu_out;
+	uint64_t rtt_us;
+	run->result = chiaki_senkusha_run(&run->senkusha, &mtu_in, &mtu_out, &rtt_us, &run->sock);
+	return NULL;
+}
+
+// Cancel during the network test, through the session like the app does: neither the call nor the test may
+// wait for a console that does not answer (30 s).
+static MunitResult test_cancel_network_test(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	SenkushaRun run;
+	memset(&run, 0, sizeof(run));
+	munit_assert_int(chiaki_senkusha_init(&run.senkusha, &f->session), ==, CHIAKI_ERR_SUCCESS);
+	struct sockaddr_in client_addr, console_addr;
+	run.sock = udp_loopback_socket(&client_addr);
+	chiaki_socket_t console = udp_loopback_socket(&console_addr);
+	munit_assert_int(connect(run.sock, (struct sockaddr *)&console_addr, sizeof(console_addr)), ==, 0);
+	f->session.senkusha = &run.senkusha;
+	ChiakiThread thread;
+	munit_assert_int(chiaki_thread_create(&thread, senkusha_thread_func, &run), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_mutex_lock(&f->mutex);
+	chiaki_cond_timedwait(&f->cond, &f->mutex, 600); // into the wait for the console
+	chiaki_mutex_unlock(&f->mutex);
+
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	munit_assert_int(chiaki_session_stop(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(chiaki_thread_join(&thread, NULL), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, <, 3000);
+	munit_assert_int(run.result, ==, CHIAKI_ERR_CANCELED);
+
+	f->session.senkusha = NULL;
+	chiaki_senkusha_fini(&run.senkusha);
+	CHIAKI_SOCKET_CLOSE(run.sock);
+	CHIAKI_SOCKET_CLOSE(console);
+	return MUNIT_OK;
+}
+
+typedef struct
+{
+	ChiakiMutex mutex;
+	ChiakiCond cond;
+	bool disconnected;
+} TakionTest;
+
+static void takion_cb(ChiakiTakionEvent *event, void *user)
+{
+	TakionTest *t = user;
+	if(event->type != CHIAKI_TAKION_EVENT_TYPE_DISCONNECT)
+		return;
+	chiaki_mutex_lock(&t->mutex);
+	t->disconnected = true;
+	chiaki_mutex_unlock(&t->mutex);
+	chiaki_cond_signal(&t->cond);
+}
+
+static bool pred_disconnected(void *user) { return ((TakionTest *)user)->disconnected; }
+
+// Hole punching leaves "port unreachable" replies on the socket it hands over. They say nothing about the
+// console, and connect must never report success without a running connection.
+static MunitResult test_takion_socket_leftovers(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	TakionTest t = { 0 };
+	chiaki_mutex_init(&t.mutex, false);
+	chiaki_cond_init(&t.cond);
+	struct sockaddr_in client_addr, closed_addr;
+	chiaki_socket_t sock = udp_loopback_socket(&client_addr);
+	chiaki_socket_t closed = udp_loopback_socket(&closed_addr);
+	CHIAKI_SOCKET_CLOSE(closed);
+	munit_assert_int(connect(sock, (struct sockaddr *)&closed_addr, sizeof(closed_addr)), ==, 0);
+	munit_assert_int(send(sock, (const char *)"x", 1, 0), ==, 1);
+
+	ChiakiTakion takion;
+	memset(&takion, 0, sizeof(takion));
+	ChiakiTakionConnectInfo info = { 0 };
+	info.log = get_test_log();
+	info.cb = takion_cb;
+	info.cb_user = &t;
+	info.protocol_version = 12;
+	info.close_socket = true;
+	munit_assert_int(chiaki_takion_connect(&takion, &info, &sock), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_mutex_lock(&t.mutex);
+	munit_assert_int(chiaki_cond_timedwait_pred(&t.cond, &t.mutex, 15000, pred_disconnected, &t), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_mutex_unlock(&t.mutex);
+	chiaki_takion_close(&takion);
+	chiaki_cond_fini(&t.cond);
+	chiaki_mutex_fini(&t.mutex);
+	return MUNIT_OK;
+}
+
+static void push_unit(ChiakiVideoReceiver *vr, uint16_t frame, uint16_t unit)
+{
+	uint8_t data[34] = { 0 };
+	ChiakiTakionAVPacket packet = { 0 };
+	packet.is_video = true;
+	packet.frame_index = frame;
+	packet.unit_index = unit;
+	packet.units_in_frame_total = 4;
+	packet.units_in_frame_fec = 1;
+	packet.data = data;
+	packet.data_size = sizeof(data);
+	chiaki_video_receiver_av_packet(vr, &packet);
+}
+
+// The app counts these failures for the adaptive bitrate, so they are reported with the default settings
+// too (no IDR request on failure), once per frame, and without asking for an IDR.
+static MunitResult test_fec_failure_reported(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiSession *session = &f->session;
+	munit_assert_false(session->connect_info.enable_idr_on_fec_failure);
+
+	// Enough of a Takion connection to refuse the "corrupt frame" message.
+	ChiakiTakion *takion = &session->stream_connection.takion;
+	takion->log = get_test_log();
+	takion->sock = CHIAKI_INVALID_SOCKET;
+	chiaki_mutex_init(&takion->gkcrypt_local_mutex, true);
+	chiaki_mutex_init(&takion->seq_num_local_mutex, false);
+	chiaki_mutex_init(&takion->send_buffer_active_mutex, false);
+
+	ChiakiVideoReceiver vr;
+	memset(&vr, 0, sizeof(vr));
+	chiaki_video_receiver_init(&vr, session, NULL);
+	ChiakiVideoProfile profile = { 0 };
+	profile.width = 1280;
+	profile.height = 720;
+	chiaki_video_receiver_stream_info(&vr, &profile, 1);
+
+	// Frame 1 loses two of three source units and has one FEC unit: it cannot be rebuilt.
+	push_unit(&vr, 1, 0);
+	munit_assert_uint(f->fec_failures, ==, 0);
+	push_unit(&vr, 1, 3);
+	munit_assert_uint(f->fec_failures, ==, 1);
+	munit_assert_int32(f->fec_failure.frame_index, ==, 1);
+	munit_assert_false(f->fec_failure.idr_mode);
+	munit_assert_false(f->fec_failure.idr_request_sent);
+	munit_assert_false(chiaki_video_receiver_get_waiting_for_idr(&vr));
+	push_unit(&vr, 1, 3); // late duplicate
+	munit_assert_uint(f->fec_failures, ==, 1);
+	push_unit(&vr, 2, 0);
+	push_unit(&vr, 2, 3);
+	munit_assert_uint(f->fec_failures, ==, 2);
+	munit_assert_int32(f->fec_failure.frame_index, ==, 2);
+
+	chiaki_video_receiver_fini(&vr);
+	chiaki_mutex_fini(&takion->send_buffer_active_mutex);
+	chiaki_mutex_fini(&takion->seq_num_local_mutex);
+	chiaki_mutex_fini(&takion->gkcrypt_local_mutex);
+	return MUNIT_OK;
+}
+
+MunitTest tests_session[] = {
+	{ "/restart", test_restart, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/restart_after_stop", test_restart_after_stop, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cancel_network_test", test_cancel_network_test, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/takion_socket_leftovers", test_takion_socket_leftovers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fec_failure_reported", test_fec_failure_reported, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
+};
