@@ -59,6 +59,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_discovery_service_init(ChiakiDiscoveryServi
 		service->options.broadcast_addrs = malloc(service->options.broadcast_num * sizeof(struct sockaddr_storage));
 		if(!service->options.broadcast_addrs)
 		{
+			free(service->options.send_addr); // not error_send_addr: send_host still belongs to the caller here
 			err = CHIAKI_ERR_MEMORY;
 			goto error_state_mutex;
 		}

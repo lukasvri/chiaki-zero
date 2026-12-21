@@ -8,6 +8,7 @@
 
 #include "test_log.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -16,6 +17,41 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #endif
+
+// The service with memory that can run out: allocation number alloc_fail_at fails, and what is not freed is counted.
+// Only while alloc_fail_at is set, because the other tests use the service from several threads.
+static int alloc_fail_at, alloc_calls, alloc_live;
+
+static bool alloc_fails(void)
+{
+	if(!alloc_fail_at)
+		return false;
+	if(++alloc_calls == alloc_fail_at)
+		return true;
+	alloc_live++;
+	return false;
+}
+
+static void *test_malloc(size_t size) { return alloc_fails() ? NULL : malloc(size); }
+static void *test_calloc(size_t count, size_t size) { return alloc_fails() ? NULL : calloc(count, size); }
+static char *test_strdup(const char *str) { return alloc_fails() ? NULL : strdup(str); }
+static void test_free(void *ptr)
+{
+	if(ptr && alloc_fail_at)
+		alloc_live--;
+	free(ptr);
+}
+
+#undef strdup
+#define malloc test_malloc
+#define calloc test_calloc
+#define strdup test_strdup
+#define free test_free
+#include "../lib/src/discoveryservice.c"
+#undef malloc
+#undef calloc
+#undef strdup
+#undef free
 
 static const char standby_response[] =
 	"HTTP/1.1 620 Server Standby\r\n"
@@ -206,6 +242,41 @@ static MunitResult test_service_log_has_no_id(const MunitParameter params[], voi
 	return MUNIT_OK;
 }
 
+// A service that could not start leaves nothing behind, wherever it failed: the caller has nothing to clean up.
+static MunitResult test_service_init_fails(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+	struct sockaddr_storage addr, broadcast_addr;
+	memset(&addr, 0, sizeof(addr)); // no address family, so that the socket fails when the memory did not
+	memset(&broadcast_addr, 0, sizeof(broadcast_addr));
+	char host[] = "127.0.0.1";
+	ChiakiDiscoveryServiceOptions options;
+	memset(&options, 0, sizeof(options));
+	options.hosts_max = 1;
+	options.send_addr = &addr;
+	options.send_addr_size = sizeof(struct sockaddr_in);
+	options.send_host = host;
+	options.broadcast_addrs = &broadcast_addr;
+	options.broadcast_num = 1;
+
+	ChiakiErrorCode err = CHIAKI_ERR_MEMORY;
+	int fail_at = 0;
+	while(err == CHIAKI_ERR_MEMORY)
+	{
+		alloc_calls = alloc_live = 0;
+		alloc_fail_at = ++fail_at;
+		ChiakiDiscoveryService service;
+		err = chiaki_discovery_service_init(&service, &options, get_test_log());
+		alloc_fail_at = 0;
+		if(alloc_live)
+			munit_errorf("%d allocations left when number %d failed", alloc_live, fail_at);
+	}
+	munit_assert_int(err, ==, CHIAKI_ERR_INVALID_DATA);
+	munit_assert_int(fail_at, ==, 6); // each of the five allocations has failed once
+	return MUNIT_OK;
+}
+
 /** One bad packet must not end the search: a console found by its address would stay lost until the app restarts. */
 static MunitResult test_discovery_survives_recv_error(const MunitParameter params[], void *user)
 {
@@ -298,6 +369,14 @@ MunitTest tests_discovery[] = {
 	{
 		"/service_log_has_no_id",
 		test_service_log_has_no_id,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/service_init_fails",
+		test_service_init_fails,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,

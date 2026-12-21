@@ -28,24 +28,26 @@ Q_DECLARE_METATYPE(DiscoveryHost)
 
 struct ManualService
 {
-	~ManualService() { chiaki_discovery_service_fini(&service); }
+	~ManualService() { if(service_active) chiaki_discovery_service_fini(&service); }
 
 	class DiscoveryManager *manager;
 	bool discovered = false;
 	DiscoveryHost discovery_host;
 	ChiakiDiscoveryService service;
+	bool service_active = false; // only a service that started may be cleaned up
 };
 
 // One-shot unicast discovery of a single address (the "enter an IP" probe). Same discovery service as the
 // manual hosts use, so no extra socket type competes for the discovery ports.
 struct ProbeService
 {
-	~ProbeService() { chiaki_discovery_service_fini(&service); }
+	~ProbeService() { if(service_active) chiaki_discovery_service_fini(&service); }
 
 	class DiscoveryManager *manager;
 	int probe_id;
 	QString address;
 	ChiakiDiscoveryService service;
+	bool service_active = false; // only a service that started may be cleaned up
 };
 
 class Settings;
@@ -96,5 +98,8 @@ class DiscoveryManager : public QObject
 		void HostsUpdated();
 		void ProbeFinished(const QString &address, bool found, const DiscoveryHost &host);
 };
+
+// Runs in chiaki.exe --test-stream-profiles
+bool DiscoverySelfTest();
 
 #endif //CHIAKI_DISCOVERYMANAGER_H

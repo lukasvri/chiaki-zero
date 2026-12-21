@@ -171,6 +171,7 @@ int real_main(int argc, char *argv[])
 		ok &= PlayerTextSelfTest();
 		ok &= PlayerErrorSelfTest();
 		ok &= DevicePlanSelfTest();
+		ok &= DiscoverySelfTest();
 		return ok ? 0 : 1;
 	}
 	if(argc == 2 && QByteArray(argv[1]) == "--check-start")
