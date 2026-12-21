@@ -198,7 +198,7 @@ SettingsPage {
             }
         }
 
-        // Third-party credits (full list and licence texts: THIRD-PARTY.md and LICENSES/ in the source)
+        // Third-party credits (full list and licence texts: THIRD-PARTY.md and LICENSES/, also in the package)
         AppButton {
             id: creditsButton
             property bool expanded: false
@@ -218,7 +218,7 @@ SettingsPage {
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontSmall
                 color: Theme.textSubtle
-                text: qsTr("Material Icons by Google, Apache License 2.0.\nRCAS sharpening based on AMD FidelityFX FSR 1.0 (RCAS), MIT licence.\nChroma from luma (CfL) based on work by Artoriuz (João Chrisóstomo), MIT licence.\nSAxense by Sdore, Mozilla Public License 2.0: used only as a protocol reference for DualSense Bluetooth haptics; no SAxense code is included.\nQt, FFmpeg, libplacebo, SDL, OpenSSL, Opus and the other libraries keep their own licences.\nFull list and licence texts: THIRD-PARTY.md and LICENSES/ in the source code.")
+                text: qsTr("Material Icons by Google, Apache License 2.0.\nRCAS sharpening based on AMD FidelityFX FSR 1.0 (RCAS), MIT licence.\nChroma from luma (CfL) based on work by Artoriuz (João Chrisóstomo), MIT licence.\nSAxense by Sdore, Mozilla Public License 2.0: used only as a protocol reference for DualSense Bluetooth haptics; no SAxense code is included.\nQt, FFmpeg, libplacebo, SDL, OpenSSL, Opus and the other libraries keep their own licences.\nFull list and licence texts: THIRD-PARTY.md and the LICENSES folder, next to the app.")
             }
         }
     }
