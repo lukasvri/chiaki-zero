@@ -596,6 +596,7 @@ private:
     VkPhysicalDeviceProperties vk_device_props = {};
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
     pl_options renderparams_opts = {};
+    QTimer *vulkan_video_proven_timer = nullptr; // runs from the first picture of a stream
     bool renderparams_changed = false;
     const struct pl_hook *rcas_hook = nullptr;
     // Chroma-from-luma 4:2:0 chroma upsampling (Balanced and Best presets, gui/res/shaders/CfL.glsl)

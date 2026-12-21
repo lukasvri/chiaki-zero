@@ -5708,10 +5708,14 @@ renderer_backend_ready:
     if (render_backend == RenderBackend::Vulkan) {
         vulkan_video_startup_timer = new QTimer(this);
         vulkan_video_startup_timer->setSingleShot(true);
-        connect(vulkan_video_startup_timer, &QTimer::timeout, this, [this]() {
-            finishVulkanVideoStartup();
-            // Only a stream that got through its start proves that Vulkan works. The menu does not: if it reset
-            // the count, a crash at every stream start would never lead to OpenGL.
+        connect(vulkan_video_startup_timer, &QTimer::timeout, this, &QmlMainWindow::finishVulkanVideoStartup);
+        // Only a stream that has shown its picture for a while proves that Vulkan works. The menu does not: if it
+        // reset the count, a crash at every stream start would never lead to OpenGL. Counted from the first picture,
+        // because a console that wakes slowly can take longer than the timer above.
+        vulkan_video_proven_timer = new QTimer(this);
+        vulkan_video_proven_timer->setSingleShot(true);
+        vulkan_video_proven_timer->setInterval(15000);
+        connect(vulkan_video_proven_timer, &QTimer::timeout, this, [this]() {
             if (session && has_video && vulkan_startup_confirmed.loadAcquire()) {
                 this->settings->SetVulkanStartupFailures(0);
                 this->settings->Sync();
@@ -5734,6 +5738,8 @@ renderer_backend_ready:
             finishVulkanVideoStartup();
         stream_session_active.storeRelease(s ? 1 : 0);
         // reconnectSession(): the old session ended, the new one follows. Keep the monitor refresh
+        if (vulkan_video_proven_timer)
+            vulkan_video_proven_timer->stop();
         // match, fullscreen and the stream window geometry (decision A12).
         const bool reconnecting = !s && backend && backend->reconnecting();
         if (!s && !reconnecting)
@@ -6497,6 +6503,8 @@ void QmlMainWindow::completeStartupVideoVisibility(quint64 generation)
     has_video = true;
     // The library has (re)read chiaki_exp.txt by the first frame of a session.
     refreshBalancedScalerCache();
+    if (vulkan_video_proven_timer)
+        vulkan_video_proven_timer->start();
     startup_first_real_frame_queued_pending_visibility.storeRelease(0);
     if (!grab_input && settings->GetHideCursor() && qml_mouse_region.isEmpty())
         setCursor(Qt::BlankCursor);

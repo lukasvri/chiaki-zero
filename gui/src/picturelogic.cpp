@@ -177,7 +177,7 @@ static bool QuickHoldSelfTest()
 }
 
 // Plays runs of the app against the rule. Steps: 's' start, 'm' the menu is up (clears the marker, not the
-// count), 'v' a stream starts (sets the marker), 'V' it has shown video for a while (clears both), 'q' normal
+// count), 'v' a stream starts (sets the marker), 'V' it has shown video for 15 s (clears both), 'q' normal
 // exit, 'x' the process dies.
 static bool VulkanStartupSelfTest()
 {
