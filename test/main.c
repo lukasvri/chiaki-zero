@@ -20,6 +20,8 @@ extern MunitTest tests_launchspec[];
 extern MunitTest tests_senkusha[];
 extern MunitTest tests_frame_processor[];
 extern MunitTest tests_session[];
+extern MunitTest tests_ctrl[];
+extern MunitTest tests_rudp[];
 extern MunitTest tests_discovery[];
 #ifndef CHIAKI_LIB_ENABLE_MBEDTLS
 extern MunitTest tests_aia[];
@@ -44,6 +46,20 @@ static MunitSuite suites[] = {
 	{
 		"/session",
 		tests_session,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/ctrl",
+		tests_ctrl,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/rudp",
+		tests_rudp,
 		NULL,
 		1,
 		MUNIT_SUITE_OPTION_NONE

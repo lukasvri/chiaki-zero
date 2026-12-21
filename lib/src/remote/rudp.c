@@ -209,6 +209,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_ack_message(RudpInstance *rudp, u
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_ctrl_message(RudpInstance *rudp, uint8_t *ctrl_message, size_t ctrl_message_size)
 {
+    if(ctrl_message_size > CHIAKI_RUDP_CTRL_MESSAGE_SIZE_MAX)
+        return CHIAKI_ERR_BUF_TOO_SMALL;
     RudpMessage message;
     uint16_t counter = get_then_increase_counter(rudp);
     uint16_t counter_ack = rudp->counter;

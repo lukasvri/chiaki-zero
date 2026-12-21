@@ -711,6 +711,18 @@ static ChiakiErrorCode ctrl_message_send(ChiakiCtrl *ctrl, uint16_t type, const 
 	if(!(payload_size == 0 || payload))
 		return CHIAKI_ERR_INVALID_DATA;
 
+#ifdef __GNUC__
+	__attribute__((aligned(__alignof__(uint32_t))))
+#endif
+	uint8_t header[8];
+
+	// Before the payload is encrypted: a refused message must not use up a counter the console never sees
+	if(ctrl->session->rudp && payload_size > CHIAKI_RUDP_CTRL_MESSAGE_SIZE_MAX - sizeof(header))
+	{
+		CHIAKI_LOGE(ctrl->session->log, "Ctrl message type %#x with size %zu is too long to send", (unsigned int)type, payload_size);
+		return CHIAKI_ERR_BUF_TOO_SMALL;
+	}
+
 	CHIAKI_LOGV(ctrl->session->log, "Ctrl sending message type %x, size %llx\n",
 			(unsigned int)type, (unsigned long long)payload_size);
 	// The login PIN reply carries the PIN in plain text, so keep it out of even verbose logs
@@ -739,24 +751,26 @@ static ChiakiErrorCode ctrl_message_send(ChiakiCtrl *ctrl, uint16_t type, const 
 		}
 	}
 
-#ifdef __GNUC__
-	__attribute__((aligned(__alignof__(uint32_t))))
-#endif
-	uint8_t header[8];
 	*((uint32_t *)header) = htonl((uint32_t)payload_size);
 	*((uint16_t *)(header + 4)) = htons(type);
 	*((uint16_t *)(header + 6)) = 0;
 
 	if(ctrl->session->rudp)
 	{
-		uint8_t buf_size = 8 + payload_size;
-		uint8_t buf[buf_size];
-		memcpy(buf, header, 8);
+		size_t buf_size = sizeof(header) + payload_size;
+		uint8_t *buf = malloc(buf_size);
+		if(!buf)
+		{
+			free(enc);
+			return CHIAKI_ERR_MEMORY;
+		}
+		memcpy(buf, header, sizeof(header));
 		if(enc)
-			memcpy(buf + 8, enc, payload_size);
+			memcpy(buf + sizeof(header), enc, payload_size);
 		free(enc);
 		ChiakiErrorCode err;
 		err = chiaki_rudp_send_ctrl_message(ctrl->session->rudp, buf, buf_size);
+		free(buf);
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(ctrl->session->log, "Failed to send Ctrl Message");
