@@ -269,6 +269,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, Chiaki
 		return ret;
 	takion->key_pos_local = 0;
 	takion->gkcrypt_remote = NULL;
+	chiaki_key_state_init(&takion->key_state); // or a new connection counts on from the position of the last one
 	takion->cb = info->cb;
 	takion->cb_user = info->cb_user;
 	takion->a_rwnd = TAKION_A_RWND;

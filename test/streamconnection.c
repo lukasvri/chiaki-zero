@@ -551,12 +551,73 @@ static chiaki_socket_t udp_loopback_socket(struct sockaddr_in *addr)
 	return sock;
 }
 
+/** Waits for the stream connection to return, stopping it if it does not on its own. */
+static bool client_wait_done(Client *client, uint64_t timeout_ms)
+{
+	chiaki_mutex_lock(&client->mutex);
+	chiaki_cond_timedwait_pred(&client->cond, &client->mutex, timeout_ms, pred_done, client);
+	bool done = client->done;
+	chiaki_mutex_unlock(&client->mutex);
+	if(!done)
+	{
+		chiaki_stream_connection_stop(&client->session.stream_connection);
+		chiaki_mutex_lock(&client->mutex);
+		chiaki_cond_timedwait_pred(&client->cond, &client->mutex, CONNECT_TIMEOUT_MS, pred_done, client);
+		chiaki_mutex_unlock(&client->mutex);
+	}
+	return done;
+}
+
+/** Starts a console and connects the client to it, like one connection attempt of a session. */
+static void fixture_connect(Fixture *f, ConsoleStage stage)
+{
+	Client *client = &f->client;
+	Console *console = &f->console;
+	client->connected = false;
+	client->done = false;
+	memset(console, 0, sizeof(*console));
+
+	munit_assert_int(chiaki_random_bytes_crypt(client->session.handshake_key, sizeof(client->session.handshake_key)), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(chiaki_ecdh_init(&client->session.ecdh), ==, CHIAKI_ERR_SUCCESS);
+
+	// A connected socket pair, like the one hole punching hands over.
+	struct sockaddr_in client_addr, console_addr;
+	client->sock = udp_loopback_socket(&client_addr);
+	console->sock = udp_loopback_socket(&console_addr);
+	munit_assert_int(connect(client->sock, (struct sockaddr *)&console_addr, sizeof(console_addr)), ==, 0);
+	munit_assert_int(connect(console->sock, (struct sockaddr *)&client_addr, sizeof(client_addr)), ==, 0);
+
+	console->session = &client->session;
+	console->log = &client->log;
+	console->stage = stage;
+	console->tag_local = 0x1000 + (munit_rand_uint32() & 0xffff);
+	console->seq_num_local = console->tag_local;
+	munit_assert_int(chiaki_ecdh_init(&console->ecdh), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(chiaki_thread_create(&console->thread, console_thread_func, console), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(chiaki_thread_create(&client->thread, client_thread_func, client), ==, CHIAKI_ERR_SUCCESS);
+}
+
+/** Waits for both sides of a connection to end, stopping them if needed. */
+static void fixture_disconnect(Fixture *f)
+{
+	Client *client = &f->client;
+	Console *console = &f->console;
+	client_wait_done(client, 0);
+	chiaki_thread_join(&client->thread, NULL);
+	atomic_store(&console->stop, true);
+	chiaki_thread_join(&console->thread, NULL);
+	if(!CHIAKI_SOCKET_IS_INVALID(console->sock))
+		CHIAKI_SOCKET_CLOSE(console->sock);
+	chiaki_gkcrypt_free(console->gkcrypt_local);
+	chiaki_ecdh_fini(&console->ecdh);
+	chiaki_ecdh_fini(&client->session.ecdh);
+}
+
 static void *fixture_setup(ConsoleStage stage)
 {
 	Fixture *f = calloc(1, sizeof(Fixture));
 	munit_assert_not_null(f);
 	Client *client = &f->client;
-	Console *console = &f->console;
 
 	client->log_stats.print = getenv("CHIAKI_TEST_VERBOSE") != NULL;
 	chiaki_log_init(&client->log, CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE, log_cb, &client->log_stats);
@@ -580,24 +641,7 @@ static void *fixture_setup(ConsoleStage stage)
 	client->session.mtu_out = 1454;
 	client->session.rtt_us = 1000;
 	client->session.dontfrag = false;
-	munit_assert_int(chiaki_random_bytes_crypt(client->session.handshake_key, sizeof(client->session.handshake_key)), ==, CHIAKI_ERR_SUCCESS);
-	munit_assert_int(chiaki_ecdh_init(&client->session.ecdh), ==, CHIAKI_ERR_SUCCESS);
-
-	// A connected socket pair, like the one hole punching hands over.
-	struct sockaddr_in client_addr, console_addr;
-	client->sock = udp_loopback_socket(&client_addr);
-	console->sock = udp_loopback_socket(&console_addr);
-	munit_assert_int(connect(client->sock, (struct sockaddr *)&console_addr, sizeof(console_addr)), ==, 0);
-	munit_assert_int(connect(console->sock, (struct sockaddr *)&client_addr, sizeof(client_addr)), ==, 0);
-
-	console->session = &client->session;
-	console->log = &client->log;
-	console->stage = stage;
-	console->tag_local = 0x1000 + (munit_rand_uint32() & 0xffff);
-	console->seq_num_local = console->tag_local;
-	munit_assert_int(chiaki_ecdh_init(&console->ecdh), ==, CHIAKI_ERR_SUCCESS);
-	munit_assert_int(chiaki_thread_create(&console->thread, console_thread_func, console), ==, CHIAKI_ERR_SUCCESS);
-	munit_assert_int(chiaki_thread_create(&client->thread, client_thread_func, client), ==, CHIAKI_ERR_SUCCESS);
+	fixture_connect(f, stage);
 	return f;
 }
 
@@ -619,37 +663,11 @@ static void *setup_refuse(const MunitParameter params[], void *user_data)
 	return fixture_setup(CONSOLE_STAGE_REFUSE);
 }
 
-/** Waits for the stream connection to return, stopping it if it does not on its own. */
-static bool client_wait_done(Client *client, uint64_t timeout_ms)
-{
-	chiaki_mutex_lock(&client->mutex);
-	chiaki_cond_timedwait_pred(&client->cond, &client->mutex, timeout_ms, pred_done, client);
-	bool done = client->done;
-	chiaki_mutex_unlock(&client->mutex);
-	if(!done)
-	{
-		chiaki_stream_connection_stop(&client->session.stream_connection);
-		chiaki_mutex_lock(&client->mutex);
-		chiaki_cond_timedwait_pred(&client->cond, &client->mutex, CONNECT_TIMEOUT_MS, pred_done, client);
-		chiaki_mutex_unlock(&client->mutex);
-	}
-	return done;
-}
-
 static void fixture_tear_down(void *data)
 {
 	Fixture *f = data;
 	Client *client = &f->client;
-	Console *console = &f->console;
-	client_wait_done(client, 0);
-	chiaki_thread_join(&client->thread, NULL);
-	atomic_store(&console->stop, true);
-	chiaki_thread_join(&console->thread, NULL);
-	if(!CHIAKI_SOCKET_IS_INVALID(console->sock))
-		CHIAKI_SOCKET_CLOSE(console->sock);
-	chiaki_gkcrypt_free(console->gkcrypt_local);
-	chiaki_ecdh_fini(&console->ecdh);
-	chiaki_ecdh_fini(&client->session.ecdh);
+	fixture_disconnect(f);
 	chiaki_session_fini(&client->session);
 	chiaki_cond_fini(&client->cond);
 	chiaki_mutex_fini(&client->mutex);
@@ -853,6 +871,31 @@ static MunitResult test_console_refuses_handshake(const MunitParameter params[],
 	return MUNIT_OK;
 }
 
+/**
+ * A session that connects again after gigabytes of stream starts at key
+ * position 0 like the first time. Counting on from the old position gives
+ * every packet a wrong MAC, so nothing after BANG would be accepted.
+ */
+static MunitResult test_reconnect_after_long_stream(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiStreamConnection *stream_connection = &f->client.session.stream_connection;
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.send_disconnect, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	fixture_disconnect(f);
+
+	stream_connection->takion.key_state.prev = 0x90000000; // about 2.4 GB received
+	chiaki_stream_connection_reset(stream_connection);
+	fixture_connect(f, CONSOLE_STAGE_FULL);
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.send_disconnect, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_assert_int(f->client.result, ==, CHIAKI_ERR_DISCONNECTED);
+	return MUNIT_OK;
+}
+
 MunitTest tests_stream_connection[] = {
 	{ "/stop", test_stop, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/remote_disconnect", test_remote_disconnect, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
@@ -863,5 +906,6 @@ MunitTest tests_stream_connection[] = {
 	{ "/lost_data_burst", test_lost_data_burst, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/late_data_delivered", test_late_data_delivered, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/duplicate_data_acked", test_duplicate_data_acked, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reconnect_after_long_stream", test_reconnect_after_long_stream, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
