@@ -28,7 +28,7 @@ function entry(key, loc) {
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
     case "upscaling":
         return { title: qsTranslate("SettingText", "Upscaling"),
-                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to your screen. Fast: least GPU work. Balanced: spline16 with sharper colour edges, recommended. Best: lanczos with anti-ringing and sharper colour edges, measured closest to real 1440p (the difference is small)."),
+                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to your screen. Fast: lightweight bicubic. Balanced: spline16 with anti-ringing and sharper colour edges, recommended for gaming. Best: cylindrical EWA Lanczos Sharp with strong anti-ringing for the cleanest diagonal edges in motion."),
                  recommended: qsTranslate("SettingText", "Balanced") };
     // Fast, Balanced and Best. The default lives only in gui/src/settings.cpp (kUpscaleSharpnessDefault);
     // the UI shows it via Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.

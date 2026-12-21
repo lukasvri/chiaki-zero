@@ -3238,14 +3238,14 @@ void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
         bool deband_log = deband;
         if (video_preset == VideoPreset::Fast) {
             preset_name = QStringLiteral("fast");
-            scaler_name = QStringLiteral("bilinear");
+            scaler_name = QStringLiteral("bicubic");
             chroma_log = false;
             deband_log = false;
         } else if (video_preset == VideoPreset::HighQualitySpatial) {
             preset_name = QStringLiteral("balanced");
         } else if (video_preset == VideoPreset::HighQualityAdvancedSpatial) {
             preset_name = QStringLiteral("best");
-            scaler_name = QStringLiteral("lanczos");
+            scaler_name = QStringLiteral("ewa_lanczossharp");
             chroma_log = false;
         }
         qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 rcas=%2 scaler=%3 chroma=%4 deband=%6 preset=%5")
@@ -3281,17 +3281,17 @@ QString QmlMainWindow::renderChainLabel() const
     if (!(f & RenderValid)) {
         // No frame rendered yet: the preset's plan.
         switch (video_preset) {
-        case VideoPreset::Fast: return pct ? QStringLiteral("bilinear + RCAS %1 %").arg(pct) : QStringLiteral("bilinear");
+        case VideoPreset::Fast: return pct ? QStringLiteral("bicubic + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral("bicubic");
         case VideoPreset::Custom: return QStringLiteral("custom");
         default: break;
         }
         const struct pl_filter_config *cfg = balanced_upscaler_cfg.load(std::memory_order_acquire);
-        const char *name = video_preset == VideoPreset::HighQualityAdvancedSpatial ? "lanczos AR"
+        const char *name = video_preset == VideoPreset::HighQualityAdvancedSpatial ? "ewa_lanczossharp AR"
             : video_preset == VideoPreset::HighQualitySpatial ? (cfg && cfg->name ? cfg->name : "spline16")
             : video_preset == VideoPreset::HighQuality ? "high quality (libplacebo)" : "default (libplacebo)";
         QString s = QString::fromLatin1(name);
         if (slider)
-            s += pct ? QStringLiteral(" + RCAS %1 %").arg(pct) : QStringLiteral(" (no sharpening)");
+            s += pct ? QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral(" (no sharpening)");
         return s;
     }
     const char *up = render_upscaler_name.load(std::memory_order_acquire);
@@ -7376,11 +7376,14 @@ void QmlMainWindow::render()
     const PlaceboUpscaler configured_upscaler = settings->GetPlaceboUpscaler();
     switch (video_preset) {
     case VideoPreset::Fast: {
-        // Fast: the least GPU work. Plain bilinear for luma and chroma, no sigmoid and no deband; RCAS at the
-        // sharpness slider (below) still sharpens. Dithering stays (cheap; avoids banding on the 8-bit output).
+        // Fast: lowest GPU work while keeping HUD text and edges clean in motion.
+        // 4-tap bicubic upscaler + Hermite downscaler, no sigmoid and no deband;
+        // output sharpening still applies at the sharpness slider.
         static const struct pl_render_params fast_params = []() {
             struct pl_render_params p = pl_render_default_params;
-            p.upscaler = &pl_filter_bilinear;
+            const struct pl_filter_config *bicubic = pl_find_filter_config("bicubic", PL_FILTER_UPSCALING);
+            p.upscaler = bicubic ? bicubic : &pl_filter_bilinear;
+            p.downscaler = &pl_filter_hermite;
             p.plane_upscaler = &pl_filter_bilinear;
             p.sigmoid_params = nullptr;
             p.deband_params = nullptr;
@@ -7423,6 +7426,9 @@ void QmlMainWindow::render()
             // refreshBalancedScalerCache() on the GUI thread instead of being looked up per frame.
             const struct pl_filter_config *up_cfg = balanced_upscaler_cfg.load(std::memory_order_acquire);
             balanced_params.upscaler = up_cfg ? up_cfg : &pl_filter_spline16;
+            balanced_params.downscaler = &pl_filter_hermite;
+            // Suppress negative-lobe halo shimmer on thin foliage/wires during camera pans.
+            balanced_params.antiringing_strength = pl_filter_config_eq(balanced_params.upscaler, &pl_filter_spline16) ? 0.35f : 0.60f;
             balanced_params.plane_upscaler = balanced_chroma_lanczos.load(std::memory_order_acquire) ? nullptr : &pl_filter_bilinear;
             // Deband (settings balancedDeband, default on): libplacebo's default deband removes the stripes the
             // PS5's 8-bit stream leaves in dark skies (user screenshot 2026-12-06). Offline on the city/bamboo
@@ -7451,9 +7457,12 @@ void QmlMainWindow::render()
         // chroma-from-luma hook and the RCAS overshoot clamp: +0.25 dB over the old Best, halo -53 %.
         static struct pl_render_params best_params = []() {
             struct pl_render_params p = pl_render_default_params;
-            p.upscaler = &pl_filter_lanczos;
+            // Cylindrical EWA Jinc (ewa_lanczossharp) avoids diagonal stair-step shimmer in 3D camera motion.
+            const struct pl_filter_config *ewa = pl_find_filter_config("ewa_lanczossharp", PL_FILTER_UPSCALING);
+            p.upscaler = ewa ? ewa : &pl_filter_lanczos;
+            p.downscaler = &pl_filter_hermite;
             p.plane_upscaler = &pl_filter_bilinear;
-            p.antiringing_strength = 0.5f;
+            p.antiringing_strength = 0.65f;
             return p;
         }();
         static const struct pl_deband_params best_deband_params = []() {

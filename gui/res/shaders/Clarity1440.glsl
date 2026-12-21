@@ -16,7 +16,7 @@
 //!BIND HOOKED
 //!DESC Clarity1440 adaptive detail (output, clamped)
 
-#define OVERSHOOT 0.04
+#define OVERSHOOT 0.03
 #define SHARPNESS 0.0 // 0.0 = strongest (100 %), each +1.0 halves strength (replaced at load time)
 
 float c1440_luma(vec3 c)
@@ -46,10 +46,10 @@ vec4 hook()
 	float bL  = c1440_luma(b),  dL  = c1440_luma(d),  fL  = c1440_luma(f),  hL  = c1440_luma(h);
 	float q0L = c1440_luma(q0), q1L = c1440_luma(q1), q2L = c1440_luma(q2), q3L = c1440_luma(q3);
 
-	// Dual-scale high-pass: fine edge crispness + 1080p-scale texture clarity
+	// Dual-scale high-pass: weighted toward 1080p-scale detail to avoid foliage shimmer in camera motion
 	float d_fine = eL - 0.25 * (bL + dL + fL + hL);
 	float d_mid  = eL - 0.25 * (q0L + q1L + q2L + q3L);
-	float detail = 0.45 * d_fine + 0.55 * d_mid;
+	float detail = 0.35 * d_fine + 0.65 * d_mid;
 
 	// Inverse-sharpness curve: back off on already-sharp high-contrast edges (HUD/text),
 	// focus boost on soft/blurry 1080p textures.

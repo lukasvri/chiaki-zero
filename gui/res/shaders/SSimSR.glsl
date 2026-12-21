@@ -72,14 +72,14 @@ vec4 hook()
 	float sigma = st.y;
 	float eL = ssim_luma2(e);
 
-	// Structural contrast relative to local mean, damped on already-strong edges (high sigma)
-	// and gated out on flat codec surfaces (very low sigma).
-	float gate = smoothstep(0.008, 0.032, sigma);
+	// Structural contrast relative to local mean, damped on already-strong edges (high sigma),
+	// gated out on flat codec surfaces and dark skies, and applied with luma-preserving scaling.
+	float gate = smoothstep(0.008, 0.032, sigma) * smoothstep(0.02, 0.12, eL);
 	float damp = 1.0 / (1.0 + sigma * 6.0);
 	float strength = 1.10 * exp2(-SHARPNESS);
 	float delta = (eL - mu) * strength * damp * gate;
 
-	vec3 pix = e + vec3(delta);
+	vec3 pix = e * (1.0 + delta / max(eL, 0.10));
 	vec3 mn = min(e, min(min(b, d), min(f, h)));
 	vec3 mx = max(e, max(max(b, d), max(f, h)));
 	vec3 m = OVERSHOOT * (mx - mn);
