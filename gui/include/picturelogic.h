@@ -17,11 +17,13 @@ bool RefreshFits(unsigned int hz, unsigned int fps);
 unsigned int BestRefreshHz(unsigned int cur_hz, const std::vector<unsigned int> &modes, unsigned int fps);
 
 // What to do when libplacebo does not hand back the texture Qt draws the menu and overlay into
-// (QmlMainWindow::beginFrame). failures in a row, this one included; failing_us since the first of them.
-enum class QuickHoldAction { Retry, DeviceLost, GiveUp };
-// Retry builds a new texture. GiveUp takes three failures and at least 3 s: a hold can also fail at once, and
-// three attempts would then be over before anything had time to recover.
-QuickHoldAction AfterQuickHoldFailure(bool device_lost, int failures, int64_t failing_us);
+// (QmlMainWindow::beginFrame). timed_out: the hand-over was submitted, but the GPU has not finished it; otherwise
+// it was refused. failures in a row, this one included; failing_us since the first of them.
+enum class QuickHoldAction { WaitAgain, Rebuild, DeviceLost, GiveUp };
+// Rebuild makes a new swapchain and texture. Never after a timeout: destroying a swapchain waits without a limit for
+// everything submitted, the unfinished hand-over included. GiveUp takes three failures and at least 3 s: a refusal
+// comes at once, and three attempts would then be over before anything had time to recover.
+QuickHoldAction AfterQuickHoldFailure(bool timed_out, bool device_lost, int failures, int64_t failing_us);
 
 // What to do at a start with the Vulkan renderer. pending: the last run ended while Vulkan or a stream was
 // starting (settings/vulkan_startup_pending); failures: how often that has happened already.
@@ -45,9 +47,9 @@ struct VideoPathState
 	bool hdr = false;
 	QString cpu_reason;      // why frames go through the CPU, when known
 	int frames = 0, gpu_frames = 0; // last second: all frames, and those that stayed on the GPU
+	int smooth_frames = 0, vpp_frames = 0; // and those that came out of Smooth or Intel VPP
 };
 QString VideoPathText(const VideoPathState &s);
-	int smooth_frames = 0, vpp_frames = 0; // and those that came out of Smooth or Intel VPP
 
 // The output filter that restores detail (Fast, Balanced and Best). The first two are the values of the Detail
 // filter setting (QmlMainWindow::sharpen_mode_idx).
@@ -62,12 +64,12 @@ enum class DetailFilter
 // fast: the Fast preset, which always gets the single RCAS pass. sdr_converted: an SDR stream whose colours
 // libplacebo converts for the screen. Sizes: the picture in the stream and on screen.
 DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h);
-QString DetailFilterLabel(DetailFilter filter);
-// The last pass of ZeroWave43.glsl as a shader of its own, or an empty string if the file is not as expected.
-// libplacebo prepares the whole linear-light scaling chain as soon as a shader has a LINEAR pass, even if none of
 // The same choice before the picture sizes are known, for a picture that is enlarged. slider_preset: Fast, Balanced
 // or Best, the only presets with a detail filter.
 DetailFilter PlannedDetailFilter(bool slider_preset, bool fast, bool zerowave_wanted, int sharpness_pct);
+QString DetailFilterLabel(DetailFilter filter);
+// The last pass of ZeroWave43.glsl as a shader of its own, or an empty string if the file is not as expected.
+// libplacebo prepares the whole linear-light scaling chain as soon as a shader has a LINEAR pass, even if none of
 // those passes will run. At 1:1 this pass alone needs half the GPU passes.
 QString ZeroWaveNativeShader(const QString &zerowave);
 

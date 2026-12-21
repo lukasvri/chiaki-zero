@@ -25,11 +25,13 @@ unsigned int BestRefreshHz(unsigned int cur_hz, const std::vector<unsigned int> 
 	return best;
 }
 
-QuickHoldAction AfterQuickHoldFailure(bool device_lost, int failures, int64_t failing_us)
+QuickHoldAction AfterQuickHoldFailure(bool timed_out, bool device_lost, int failures, int64_t failing_us)
 {
 	if (device_lost)
 		return QuickHoldAction::DeviceLost;
-	return failures >= 3 && failing_us >= 3000000 ? QuickHoldAction::GiveUp : QuickHoldAction::Retry;
+	if (failures >= 3 && failing_us >= 3000000)
+		return QuickHoldAction::GiveUp;
+	return timed_out ? QuickHoldAction::WaitAgain : QuickHoldAction::Rebuild;
 }
 
 VulkanStartupPlan PlanVulkanStartup(bool pending, int failures)
@@ -73,14 +75,14 @@ QString VideoPathText(const VideoPathState &s)
 static bool Enlarged(float src, float dst) { return dst / src > 1.0f + 1e-6f; }
 static bool Shrunk(float src, float dst) { return dst / src < 1.0f - 1e-6f; }
 
-DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h)
-{
-	if (sharpness_pct <= 0)
 DetailFilter PlannedDetailFilter(bool slider_preset, bool fast, bool zerowave_wanted, int sharpness_pct)
 {
 	return slider_preset ? DetailFilterFor(fast, zerowave_wanted, sharpness_pct, true, 1.0f, 1.0f, 2.0f, 2.0f) : DetailFilter::None;
 }
 
+DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h)
+{
+	if (sharpness_pct <= 0)
 		return DetailFilter::None;
 	if (fast || !zerowave_wanted)
 		return DetailFilter::Rcas;
@@ -157,19 +159,21 @@ static bool RefreshSelfTest()
 
 static bool QuickHoldSelfTest()
 {
-	struct Case { const char *name; bool device_lost; int failures; int64_t failing_us; QuickHoldAction want; };
+	struct Case { const char *name; bool timed_out, device_lost; int failures; int64_t failing_us; QuickHoldAction want; };
 	const Case cases[] = {
-		{ "first failure", false, 1, 0, QuickHoldAction::Retry },
-		{ "device lost", true, 1, 0, QuickHoldAction::DeviceLost },
-		{ "device lost on the third", true, 3, 15000000, QuickHoldAction::DeviceLost },
-		{ "second timeout", false, 2, 10000000, QuickHoldAction::Retry },
-		{ "third timeout", false, 3, 15000000, QuickHoldAction::GiveUp },
-		{ "three quick failures", false, 3, 20000, QuickHoldAction::Retry },
-		{ "quick failures for 3 s", false, 90, 3000000, QuickHoldAction::GiveUp },
+		{ "first refusal", false, false, 1, 0, QuickHoldAction::Rebuild },
+		{ "first timeout", true, false, 1, 5000000, QuickHoldAction::WaitAgain },
+		{ "second timeout", true, false, 2, 10000000, QuickHoldAction::WaitAgain },
+		{ "third timeout", true, false, 3, 15000000, QuickHoldAction::GiveUp },
+		{ "device lost", false, true, 1, 0, QuickHoldAction::DeviceLost },
+		{ "device lost during a wait", true, true, 1, 2000000, QuickHoldAction::DeviceLost },
+		{ "device lost on the third", true, true, 3, 15000000, QuickHoldAction::DeviceLost },
+		{ "three quick refusals", false, false, 3, 20000, QuickHoldAction::Rebuild },
+		{ "quick refusals for 3 s", false, false, 90, 3000000, QuickHoldAction::GiveUp },
 	};
 	bool all = true;
 	for (const Case &c : cases) {
-		const bool ok = AfterQuickHoldFailure(c.device_lost, c.failures, c.failing_us) == c.want;
+		const bool ok = AfterQuickHoldFailure(c.timed_out, c.device_lost, c.failures, c.failing_us) == c.want;
 		all = all && ok;
 		CHIAKI_LOGI(NULL, "Picture selftest texture hold, %s: %s", c.name, ok ? "PASS" : "FAIL");
 	}
@@ -296,20 +300,6 @@ static bool DetailFilterSelfTest()
 		CHIAKI_LOGI(NULL, "Picture selftest detail filter, %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(DetailFilterLabel(got)));
 	}
 
-	// Only the labels of the whole chain may say that it runs
-	const QString full = DetailFilterLabel(D::ZeroWave);
-	const bool label_ok = DetailFilterLabel(D::ZeroWaveNative) != full && DetailFilterLabel(D::ZeroWaveWhole) != full;
-	CHIAKI_LOGI(NULL, "Picture selftest detail filter, label at 1:1: %s", label_ok ? "PASS" : "FAIL");
-
-	QFile file(QStringLiteral(":/shaders/ZeroWave43.glsl"));
-	QString zerowave;
-	if (file.open(QIODevice::ReadOnly | QIODevice::Text))
-		zerowave = QString::fromUtf8(file.readAll());
-	const QString native = ZeroWaveNativeShader(zerowave);
-	const bool shader_ok = native.count(QLatin1String("//!HOOK ")) == 1 && native.contains(QLatin1String("//!HOOK OUTPUT\n"))
-		&& !native.contains(QLatin1String("//!WHEN")) && native.count(QLatin1String("#define SHARPNESS ")) == 1
-		&& zerowave.contains(native.mid(native.indexOf(QLatin1String("//!DESC")))) && ZeroWaveNativeShader(QString()).isEmpty();
-	CHIAKI_LOGI(NULL, "Picture selftest detail filter, 1:1 shader is one output pass: %s", shader_ok ? "PASS" : "FAIL");
 	struct Plan { const char *name; bool slider_preset, fast, zerowave; int pct; D want; };
 	const Plan plans[] = {
 		{ "Balanced", true, false, true, 50, D::ZeroWave },
@@ -324,6 +314,20 @@ static bool DetailFilterSelfTest()
 		CHIAKI_LOGI(NULL, "Picture selftest detail filter plan, %s: %s", p.name, ok ? "PASS" : "FAIL");
 	}
 
+	// Only the labels of the whole chain may say that it runs
+	const QString full = DetailFilterLabel(D::ZeroWave);
+	const bool label_ok = DetailFilterLabel(D::ZeroWaveNative) != full && DetailFilterLabel(D::ZeroWaveWhole) != full;
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, label at 1:1: %s", label_ok ? "PASS" : "FAIL");
+
+	QFile file(QStringLiteral(":/shaders/ZeroWave43.glsl"));
+	QString zerowave;
+	if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+		zerowave = QString::fromUtf8(file.readAll());
+	const QString native = ZeroWaveNativeShader(zerowave);
+	const bool shader_ok = native.count(QLatin1String("//!HOOK ")) == 1 && native.contains(QLatin1String("//!HOOK OUTPUT\n"))
+		&& !native.contains(QLatin1String("//!WHEN")) && native.count(QLatin1String("#define SHARPNESS ")) == 1
+		&& zerowave.contains(native.mid(native.indexOf(QLatin1String("//!DESC")))) && ZeroWaveNativeShader(QString()).isEmpty();
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, 1:1 shader is one output pass: %s", shader_ok ? "PASS" : "FAIL");
 	return all && label_ok && shader_ok;
 }
 

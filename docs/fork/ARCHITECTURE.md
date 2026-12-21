@@ -172,8 +172,8 @@ The renderer re-applies the preset after a profile switch or import.
 - `[render] active: preset= picture_mode= scaler= chroma= antiring= deband= sigmoid= hooks=`: one line
   each time the active chain changes.
 - `[upscale] sharpness= filter= define= scaler= chroma= deband= preset=`: the plan, once per stream start.
-- `[colour] stream tags: range= space= trc= primaries= chroma_loc= fmt= -> placebo ...`. The first line of
   `filter=none define=off` at sharpness 0 % and for presets without a detail filter.
+- `[colour] stream tags: range= space= trc= primaries= chroma_loc= fmt= -> placebo ...`. The first line of
   a session comes from a synthetic warm-up frame; the second shows the real stream.
 - `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
   every 5 s.
@@ -185,11 +185,18 @@ The renderer re-applies the preset after a profile switch or import.
   every stream. A launch that finds it knows that the last run ended there.
 - **Two strikes** (`PlanVulkanStartup`): such a launch adds one to `settings/vulkan_startup_failures`. The first
   time Vulkan is tried again and a dialog says so; the second time OpenGL is saved. On Windows only a stream that
-  shows video when the 15 s are over resets the count. The menu does not, or a crash at every stream start would
-  loop. Choosing a renderer or `--opengl` resets it too.
-- **Menu texture** (`beginFrame`): Qt draws the menu and overlay into a texture that libplacebo hands over. A
-  failed hand-over, or no answer within 5 s, rebuilds the swapchain; after three failures over at least 3 s the
-  app restarts with OpenGL for that run (`AfterQuickHoldFailure`).
+  has shown its picture for 15 s resets the count, however late the first picture came. The menu does not, or a
+  crash at every stream start would loop. Choosing a renderer or `--opengl` resets it too.
+- **Menu texture** (`beginFrame`): Qt draws the menu and overlay into a texture that libplacebo hands over
+  (`AfterQuickHoldFailure` decides what follows a failure).
+  - Refused: the swapchain and the texture are rebuilt.
+  - Submitted, but not finished within 5 s: nothing is drawn or rebuilt, and the app waits for the same hand-over
+    again. The window handles its events between the waits. Rebuilding would freeze it for good, because
+    `pl_swapchain_destroy` waits without a limit for everything submitted.
+  - After three failures over at least 3 s the app restarts with OpenGL for that run. If the GPU still does not
+    answer, the old process ends itself after 10 s (`endProcessSoon`), because its clean-up waits for the GPU too.
+  - Not covered: a stall that libplacebo meets first, in `pl_swapchain_start_frame` or `pl_swapchain_swap_buffers`.
+    Those waits have no limit and freeze the window.
 - **Restarts** use `RestartEnvironment()` (`gui/src/restartenv.cpp`), which drops the variables meant for one run.
 
 ---

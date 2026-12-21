@@ -312,6 +312,9 @@ private:
     void drainRenderThread();
     void sync();
     void beginFrame();
+    void handleQuickHoldFailure(VkResult result, bool submitted, qint64 begin_us);
+    void retryQuickHold();
+    void endProcessSoon();
     void endFrame();
     void render();
     // Clears the Vulkan startup marker once Vulkan has presented a frame; callable from any thread
@@ -557,6 +560,7 @@ private:
     QOpenGLFramebufferObject *quick_fbo = {};
     VkSemaphore quick_sem = VK_NULL_HANDLE;
     uint64_t quick_sem_value = 0;
+    QAtomicInteger<int> quick_hold_timed_out = 0; // the GPU has not finished the hand-over that signals quick_sem_value
     int quick_hold_failures = 0; // in a row, render thread only (beginFrame)
     qint64 quick_hold_failure_first_us = 0;
     VkImage quick_vk_image = VK_NULL_HANDLE;
@@ -592,11 +596,11 @@ private:
     QString renderer_fallback_reason;
     QString startup_notice; // Vulkan is tried again after an unclean exit, shown by show()
     QTimer *vulkan_video_startup_timer = nullptr;
+    QTimer *vulkan_video_proven_timer = nullptr; // runs from the first picture of a stream
     QAtomicInteger<int> vulkan_startup_confirmed = 0;
     VkPhysicalDeviceProperties vk_device_props = {};
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
     pl_options renderparams_opts = {};
-    QTimer *vulkan_video_proven_timer = nullptr; // runs from the first picture of a stream
     bool renderparams_changed = false;
     const struct pl_hook *rcas_hook = nullptr;
     // Chroma-from-luma 4:2:0 chroma upsampling (Balanced and Best presets, gui/res/shaders/CfL.glsl)
