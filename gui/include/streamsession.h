@@ -243,7 +243,10 @@ class StreamSession : public QObject
 		QList<double> packet_loss_history;
 		QAtomicInteger<quint64> decoder_flush_generation{0};
 		bool cant_display = false;
-		int haptics_handheld;
+		// Written by UpdateGamepads (GUI thread), read by PushHapticsFrame (network thread), which must not
+		// touch the controllers themselves
+		std::atomic<int> haptics_handheld;
+		std::atomic<bool> rumble_from_haptics_target{false}; // a controller here can rumble instead of playing haptics
 		float rumble_multiplier;
 		int ps5_rumble_intensity;
 		int ps5_trigger_intensity;
@@ -396,13 +399,17 @@ class StreamSession : public QObject
 		QQueue<QByteArray> echo_to_cancel;
 #endif
 		SDL_AudioDeviceID haptics_output;
+		// Held while the GUI thread changes haptics_output and while PushHapticsFrame (network thread) uses it.
+		// The network thread only tries it. Opening and closing the device happen outside it.
+		QMutex haptics_output_mutex;
 		// A connected controller restarts the retries; older ones stop
 		quint64 haptics_retry_generation = 0;
 		size_t haptics_retry_attempt = 0;
 		SDL_AudioCVT haptics_cvt;
 		uint8_t *haptics_resampler_buf;
 		// DualSense over Bluetooth: haptics streamed in HID report 0x32 (dualsensebthaptics.h)
-		DualSenseBtHaptics *bt_haptics = nullptr;
+		// Created on the GUI thread, pushed to by the network thread, deleted after that has ended.
+		std::atomic<DualSenseBtHaptics *> bt_haptics{nullptr};
 		int bt_haptics_controller = -1;
 		std::atomic<float> bt_haptics_gain{1.0f};
 		bool bt_haptics_enabled = true;

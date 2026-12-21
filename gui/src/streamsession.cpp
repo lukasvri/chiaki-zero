@@ -936,8 +936,8 @@ StreamSession::~StreamSession()
 	StopSdeckHaptics();
 #endif
 	// Stop the sender now (it logs); it is deleted once the session threads that push into it are joined
-	if(bt_haptics)
-		bt_haptics->Stop();
+	if(auto bt = bt_haptics.load())
+		bt->Stop();
 
 	// Prepare log for shutdown BEFORE joining session threads
 	// This prevents crashes from log callbacks during shutdown
@@ -951,8 +951,7 @@ StreamSession::~StreamSession()
 		chiaki_session_join(&session);
 	}
 	chiaki_session_fini(&session);
-	delete bt_haptics;
-	bt_haptics = nullptr;
+	delete bt_haptics.exchange(nullptr);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
 #if CHIAKI_GUI_ENABLE_SPEEX
@@ -1523,6 +1522,18 @@ void StreamSession::UpdateGamepads()
 			}
 		}
 	}
+	bool rumble_target = false;
+	for(auto controller : controllers)
+	{
+#if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
+		if(haptics_handheld < 1 && (controller->IsHandheld() || (sdeck && controller->IsSteamVirtualUnmasked())))
+#else
+		if(haptics_handheld < 1 && controller->IsHandheld())
+#endif
+			continue;
+		rumble_target = true;
+	}
+	rumble_from_haptics_target = rumble_target;
 	UpdateClickToCapture();
 	SendFeedbackState();
 #endif
@@ -1530,7 +1541,8 @@ void StreamSession::UpdateGamepads()
 
 void StreamSession::StartBtHaptics(int controller_id)
 {
-	if(bt_haptics && bt_haptics->IsRunning())
+	DualSenseBtHaptics *bt = bt_haptics.load();
+	if(bt && bt->IsRunning())
 		return;
 	auto controller = controllers.value(controller_id);
 	if(!controller || !controller->IsBluetoothDualSense())
@@ -1547,10 +1559,10 @@ void StreamSession::StartBtHaptics(int controller_id)
 		CHIAKI_LOGW(log.GetChiakiLog(), "[bt-haptics] the DualSense has no HID path, using rumble from haptics");
 		return;
 	}
-	if(!bt_haptics)
+	if(!bt)
 	{
 		ChiakiLog *clog = log.GetChiakiLog();
-		bt_haptics = new DualSenseBtHaptics([clog](int level, const std::string &msg) {
+		bt = new DualSenseBtHaptics([clog](int level, const std::string &msg) {
 			if(level >= 2)
 				CHIAKI_LOGE(clog, "%s", msg.c_str());
 			else if(level == 1)
@@ -1558,9 +1570,10 @@ void StreamSession::StartBtHaptics(int controller_id)
 			else
 				CHIAKI_LOGI(clog, "%s", msg.c_str());
 		});
+		bt_haptics = bt;
 	}
 	controller->SetDualSenseAudioHaptics(muted);
-	if(bt_haptics->Start(path.toStdString()))
+	if(bt->Start(path.toStdString()))
 	{
 		bt_haptics_controller = controller_id;
 		CHIAKI_LOGI(log.GetChiakiLog(), "[bt-haptics] controller %d, gain %.2f x intensity %.2f", controller_id, (double)bt_haptics_gain.load(), (double)haptic_override.load());
@@ -1569,8 +1582,8 @@ void StreamSession::StartBtHaptics(int controller_id)
 
 void StreamSession::StopBtHaptics()
 {
-	if(bt_haptics)
-		bt_haptics->Stop();
+	if(auto bt = bt_haptics.load())
+		bt->Stop();
 	bt_haptics_controller = -1;
 }
 
@@ -2153,11 +2166,13 @@ void StreamSession::InitHaptics()
 void StreamSession::DisconnectHaptics()
 {
 	haptics_retry_generation++;
-	if (this->haptics_output > 0)
+	SDL_AudioDeviceID device;
 	{
-		SDL_CloseAudioDevice(haptics_output);
-		this->haptics_output = 0;
+		QMutexLocker locker(&haptics_output_mutex);
+		device = std::exchange(haptics_output, 0);
 	}
+	if(device > 0)
+		SDL_CloseAudioDevice(device);
 }
 
 void StreamSession::ConnectRumbleHaptics()
@@ -2262,13 +2277,17 @@ void StreamSession::ConnectHaptics()
 		{
 			continue;
 		}
-		haptics_output = SDL_OpenAudioDevice(device_name, 0, &want, &have, 0);
-		if (haptics_output == 0)
+		const SDL_AudioDeviceID device = SDL_OpenAudioDevice(device_name, 0, &want, &have, 0);
+		if (device == 0)
 		{
 			CHIAKI_LOGE(log.GetChiakiLog(), "Could not open SDL Audio Device %s for haptics output: %s", device_name, SDL_GetError());
 			continue;
 		}
-		SDL_PauseAudioDevice(haptics_output, 0);
+		SDL_PauseAudioDevice(device, 0);
+		{
+			QMutexLocker locker(&haptics_output_mutex);
+			haptics_output = device;
+		}
 		CHIAKI_LOGI(log.GetChiakiLog(), "Haptics Audio Device '%s' opened with %d channels @ %d Hz, buffer size %u (driver=%s)", device_name, have.channels, have.freq, have.size, SDL_GetCurrentAudioDriver());
 		QMetaObject::invokeMethod(this, [this]() {
 			const uint8_t clear_effect[10] = { 0 };
@@ -2883,7 +2902,8 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		return;
 	}
 #endif
-	if(bt_haptics && bt_haptics->IsRunning())
+	DualSenseBtHaptics *bt = bt_haptics.load();
+	if(bt && bt->IsRunning())
 	{
 		if(ps5_rumble_intensity < 0)
 			return;
@@ -2896,13 +2916,16 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 			});
 		}
 		stat_haptic_pkts++;
-		if(bt_haptics->Push(reinterpret_cast<const int16_t *>(buf), buf_size / (2 * sizeof(int16_t)), bt_haptics_gain.load(std::memory_order_relaxed) * haptic_override))
+		if(bt->Push(reinterpret_cast<const int16_t *>(buf), buf_size / (2 * sizeof(int16_t)), bt_haptics_gain.load(std::memory_order_relaxed) * haptic_override))
 		{
 			stat_haptic_passed++;
 			bt_haptics_last_signal_ms = static_cast<qint64>(chiaki_time_now_monotonic_ms());
 		}
 		return;
 	}
+	std::unique_lock<QMutex> haptics_output_lock(haptics_output_mutex, std::try_to_lock);
+	if(!haptics_output_lock.owns_lock())
+		return; // the device is being changed: drop these 10 ms
 	if((rumble_haptics_intensity != RumbleHapticsIntensity::Off) && haptics_output == 0)
 	{
 		int16_t amplitudel = 0, amplituder = 0;
@@ -2976,18 +2999,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 		left = ((left > 0 && left < (1 << 9)) ? (1 << 9) : left);
 		right = ((right > 0 && right < (1 << 9)) ? (1 << 9) : right);
 		uint16_t strength = (left > right) ? left : right;
-		bool send_rumble_haptics = false;
-		for(auto controller : controllers)
-		{
-#if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
-			if(haptics_handheld < 1 && (controller->IsHandheld() || (sdeck && controller->IsSteamVirtualUnmasked())))
-#else
-			if(haptics_handheld < 1 && controller->IsHandheld())
-#endif
-				continue;
-			send_rumble_haptics = true;
-		}
-		if(send_rumble_haptics)
+		if(rumble_from_haptics_target)
 			emit RumbleHapticPushed(strength);
 		return;
 	}
@@ -3133,7 +3145,8 @@ void StreamSession::Event(ChiakiEvent *event)
 					if(haptics_handheld < 1 && controller->IsHandheld())
 #endif
 						continue;
-					if(bt_haptics && bt_haptics->IsRunning() && controller == controllers.value(bt_haptics_controller))
+					DualSenseBtHaptics *bt = bt_haptics.load();
+					if(bt && bt->IsRunning() && controller == controllers.value(bt_haptics_controller))
 					{
 						// While the waveform plays the actuators belong to it: a rumble report would
 						// switch them out of audio mode. Without haptics (PS4 games) rumble is used and
