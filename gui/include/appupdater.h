@@ -49,7 +49,7 @@ public:
 
 	void setStreamActive(bool active);
 
-	Q_INVOKABLE void checkForUpdates();
+	Q_INVOKABLE virtual void checkForUpdates(); // virtual for UpdateNoticeSelfTest
 	Q_INVOKABLE void downloadAndInstall();
 	Q_INVOKABLE void cancel();
 
@@ -61,8 +61,11 @@ signals:
 	void stateChanged();
 	void downloadProgressChanged();
 
-private:
+protected:
 	void setState(const QString &state, const QString &status);
+	QString m_latest_version;
+
+private:
 	void onCheckFinished(QNetworkReply *reply);
 	void onDownloadReadyRead();
 	void onDownloadProgress(qint64 received, qint64 total);
@@ -91,7 +94,6 @@ private:
 
 	QString m_state = QStringLiteral("idle");
 	QString m_status_text;
-	QString m_latest_version;
 	QString m_release_url;
 	QString m_release_notes;
 	UpdateAsset m_asset;

@@ -470,6 +470,14 @@ class Settings : public QObject
 		// GitHub repository ("owner/repo") checked by the in-app updater; empty = compiled CHIAKI_FORK_SOURCE_URL
 		QString GetUpdateRepo() const			{ return settings.value("settings/update_repo", QString()).toString(); }
 		void SetUpdateRepo(const QString &repo)	{ settings.setValue("settings/update_repo", repo); }
+		// Look for a new version at start (updatenotice.h)
+		bool GetUpdateCheckOnStart() const		{ return settings.value("settings/update_check_on_start", true).toBool(); }
+		void SetUpdateCheckOnStart(bool enabled)	{ settings.setValue("settings/update_check_on_start", enabled); }
+		// Once for this PC, not per settings set, or switching sets would ask GitHub again the same day
+		qint64 GetUpdateLastCheck() const		{ return default_settings.value("settings/update_last_check", 0).toLongLong(); }
+		void SetUpdateLastCheck(qint64 secs)	{ default_settings.setValue("settings/update_last_check", secs); }
+		QString GetUpdateNotifiedVersion() const	{ return default_settings.value("settings/update_notified_version").toString(); }
+		void SetUpdateNotifiedVersion(const QString &version)	{ default_settings.setValue("settings/update_notified_version", version); }
 
 		ChiakiVideoResolutionPreset GetResolutionLocalPS4() const;
 		ChiakiVideoResolutionPreset GetResolutionRemotePS4() const;

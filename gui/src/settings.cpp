@@ -788,6 +788,8 @@ bool Settings::ImportSelfTest()
 				s.SetUpdateRepo(QStringLiteral("test/mine"));
 				s.SetVulkanStartupPending(true);
 				s.SetIntelVkDecodeFailed(true);
+				s.SetUpdateLastCheck(1234567);
+				s.SetUpdateNotifiedVersion(QStringLiteral("v7.7.7"));
 				s.SetAudioOutDevice(QStringLiteral("TESTHEADSET"));
 				s.SetAudioInDevice(QStringLiteral("TESTMIC"));
 				s.settings.setValue("settings/bitrate_local_ps5", 44000);
@@ -805,6 +807,7 @@ bool Settings::ImportSelfTest()
 					&& host.GetRPRegistKey().startsWith("TESTREGIST") && s.GetManualHosts().size() == 1
 					&& s.GetPsnAuthToken() == QLatin1String("TESTAUTH") && s.GetPsnRefreshToken() == QLatin1String("TESTREFRESH")
 					&& s.GetUpdateRepo() == QLatin1String("test/mine") && s.GetVulkanStartupPending() && s.GetIntelVkDecodeFailed()
+					&& s.GetUpdateLastCheck() == 1234567 && s.GetUpdateNotifiedVersion() == QLatin1String("v7.7.7")
 					&& s.GetAudioOutDevice() == QLatin1String("TESTHEADSET") && s.GetAudioInDevice() == QLatin1String("TESTMIC")
 					&& s.GetCurrentProfile() == set;
 			};
@@ -821,7 +824,8 @@ bool Settings::ImportSelfTest()
 				report("export with sign-in is complete", wrote_full && all_in && IsSettingsExport(file) && !SettingsExportWithoutPrivate(file)
 					&& SettingsExportProfile(file) == set);
 				report("export leaves out what belongs to this PC", !raw(file).contains(QLatin1String("vulkan_startup_pending"))
-					&& !raw(file).contains(QLatin1String("intel_vk_decode_failed")));
+					&& !raw(file).contains(QLatin1String("intel_vk_decode_failed")) && !raw(file).contains(QLatin1String("update_last_check"))
+					&& !raw(file).contains(QLatin1String("update_notified_version")));
 
 				// Over the full export, which must not shine through
 				const bool wrote = s.ExportSettings(file, false);

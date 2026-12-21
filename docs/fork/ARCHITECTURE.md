@@ -516,6 +516,16 @@ These library changes are also active in the Android and Switch front-ends, whic
 Files that are not in the package stay where they are. That includes files of an older version that a new release no
 longer has.
 
+**Notice at start** (`updatenotice.cpp`): 5 s after the start `UpdateNotice` calls `checkForUpdates()` and shows one
+notice per version. It never downloads.
+- At most one question a day. The time is saved before the answer, so a PC without internet does not ask at every
+  start. The time and the version told about belong to the PC, not to the settings set.
+- It waits while a stream runs or is starting (`QmlBackend::streamRunningOrStarting`), with the question and with the
+  notice, and looks again every 30 s. A card that is already up goes away when a stream starts and comes back after it.
+- It only asks while the updater is `idle`, so it never replaces the result of the player's own check. If its question
+  fails, only the log and the About page say so.
+- `settings/update_check_on_start` (default on) switches it off.
+
 ---
 
 ## 10. Self-tests
@@ -525,7 +535,7 @@ longer has.
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, the notice about a new version, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
@@ -566,7 +576,7 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
 | `[render]` `[upscale]` `[gpu_pass]` `[display]` `[colour]` `[pace]` `[drop]` `[present]` | `gui/src/qmlmainwindow.cpp` |
 | `[latency]` | `qmlbackend.cpp`, `qmlmainwindow.cpp`, `intelvpp.cpp` |
 | `[decode]` `[zerocopy]` `[location]`, `Frame pacing: jitter grid`, `Adaptive bitrate [...]` | `gui/src/qmlbackend.cpp` |
-| `[updater]` | `appupdater.cpp`, `updateinstall.cpp` |
+| `[updater]` | `appupdater.cpp`, `updateinstall.cpp`, `updatenotice.cpp` |
 | `ABR selftest` | `gui/src/adaptivebitrate.cpp` |
 | `Picture selftest`, `Frame pacer selftest` | `gui/src/picturelogic.cpp`, `gui/src/framepacer.cpp` |
 | `[audio]` `[haptics]` | `gui/src/streamsession.cpp` |

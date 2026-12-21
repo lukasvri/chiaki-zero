@@ -13,7 +13,7 @@ import "."
 //   push(level, title, text, action)   level: error | warning | info | success
 //                                      action: "" | "signIn" | "retry" | "openSettings:<page>"
 // Errors stay 10 s, others 6 s (paused while hovered). Cards with an action stay until used or
-// closed. While streaming they hide after a while and come back when the stream ends.
+// closed. While streaming they hide after a while (info cards at once) and come back when the stream ends.
 // Listens to Chiaki.error(title, text) (as "error") and Chiaki.notice(level, title, text, action).
 // The host does not route actions itself: actionRequested(action) is handled by Main.
 Item {
@@ -136,7 +136,14 @@ Item {
     }
 
     onCompactChanged: {
-        if (!compact && deferred.length > 0) {
+        if (compact) {
+            // Tips such as "Update available" wait for the home screen, so they never lie over a starting stream.
+            for (let i = cards.count - 1; i >= 0; --i) {
+                const c = cards.get(i);
+                if (c.level === "info" && c.sticky)
+                    defer(c.uid);
+            }
+        } else if (deferred.length > 0) {
             const list = deferred;
             deferred = [];
             for (let i = 0; i < list.length; ++i)

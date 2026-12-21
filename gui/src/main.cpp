@@ -27,6 +27,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <qmlmainwindow.h>
 #include <qmlbackend.h>
 #include <updateinstall.h>
+#include <updatenotice.h>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QKeyEvent>
@@ -168,6 +169,7 @@ int real_main(int argc, char *argv[])
 		ok &= Settings::ImportSelfTest();
 		ok &= SessionLogSelfTest();
 		ok &= UpdateInstallSelfTest();
+		ok &= UpdateNoticeSelfTest();
 		ok &= PlayerTextSelfTest();
 		ok &= PlayerErrorSelfTest();
 		ok &= DevicePlanSelfTest();

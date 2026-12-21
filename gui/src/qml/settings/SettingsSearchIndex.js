@@ -127,6 +127,7 @@ var entries = [
 
     // ---- About ----
     { page: "about", rowId: "checkForUpdates", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "App updates"), keywords: "update updates upgrade github release download version oppdater oppdatering" },
+    { page: "about", rowId: "updateCheckOnStart", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Check for updates at start"), keywords: "automatic update notice privacy github daily oppdatering automatisk" },
     { page: "about", rowId: "updateRepo", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "GitHub repository"), keywords: "update repo github url oppdatering" },
     { page: "about", rowId: "logDirectory", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Log folder"), keywords: "log logs folder directory open" },
     { page: "about", rowId: "logVerbose", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Verbose logging"), keywords: "verbose debug log" },
