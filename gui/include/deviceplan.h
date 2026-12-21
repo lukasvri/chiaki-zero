@@ -3,6 +3,8 @@
 #ifndef CHIAKI_DEVICEPLAN_H
 #define CHIAKI_DEVICEPLAN_H
 
+#include <QString>
+
 #include <vector>
 
 // What a stream does when controllers and audio devices come and go. Only the decisions, without SDL or a
@@ -24,6 +26,19 @@ struct HapticsPlan
 
 // After a controller left. pads: the ones that stay. bt_id: the pad playing haptics over Bluetooth, or -1.
 HapticsPlan PlanHaptics(const std::vector<HapticsPad> &pads, int bt_id);
+
+struct AudioOutState
+{
+	QString wanted;    // the output device from the settings, empty for the system default
+	quint32 device;    // the open SDL_AudioDeviceID, 0 when none could be opened
+	bool on_fallback;  // the wanted device was not there, so the system default is open instead
+};
+
+// Whether the sound of a running stream must be opened again (the wanted device first, else the default).
+// The system default moves by itself: SDL follows it.
+bool ReopenForSetting(const AudioOutState &state, const QString &new_wanted);
+bool ReopenForAddedDevice(const AudioOutState &state, const QString &name);
+bool ReopenForRemovedDevice(const AudioOutState &state, quint32 id);
 
 // Runs in chiaki.exe --test-stream-profiles
 bool DevicePlanSelfTest();

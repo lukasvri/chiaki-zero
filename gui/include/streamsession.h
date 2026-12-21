@@ -34,6 +34,7 @@
 #include "exception.h"
 #include "sessionlog.h"
 #include "controllermanager.h"
+#include "deviceplan.h"
 #include "settings.h"
 #include "dualsensebthaptics.h"
 #include "kbminput.h"
@@ -319,10 +320,13 @@ class StreamSession : public QObject
 		ChiakiPiDecoder *pi_decoder;
 #endif
 
-		QString audio_out_device_name;
+		QString audio_out_device_name; // the wanted one, empty for the system default
+		bool audio_out_on_fallback = false; // the wanted one was not there, the default is open
+		unsigned int audio_out_channels = 0; // from the audio header, 0 before the first one
+		QTimer *audio_out_reopen_timer = nullptr;
 		QString audio_in_device_name;
 		SDL_AudioDeviceID audio_out;
-		// Set last by InitAudio (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
+		// Set last by OpenAudioOut (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
 		std::atomic<bool> audio_out_ready{false};
 		// Held by the GUI thread while it opens or closes audio_out and by PushAudioFrame while it uses it.
 		// PushAudioFrame only tries it, so the network thread never waits; the drain thread must not take it,
@@ -451,6 +455,10 @@ class StreamSession : public QObject
 		void BuildAndSendState(bool from_dpad_timer);
 		void UpdateAudioStats();
 
+		// Opens the wanted output device, or the default if it is not there, and closes the one before.
+		// Changes nothing about the microphone.
+		void OpenAudioOut();
+		AudioOutState GetAudioOutState() const { return { audio_out_device_name, audio_out, audio_out_on_fallback }; }
 		void StartAudioOutDrainThread();
 		void StopAudioOutDrainThread();
 		void AudioOutDrainThreadMain();
@@ -515,6 +523,7 @@ class StreamSession : public QObject
 		bool GetMuted()	{ return muted; }
 		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
+		void SetAudioOutDevice(const QString &name);
 		bool GetCantDisplay()	{ return cant_display; }
 		ChiakiErrorCode ConnectPsnConnection(QString duid, bool ps5);
 		void CancelPsnConnection(bool stop_thread);

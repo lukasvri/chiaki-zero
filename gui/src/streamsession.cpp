@@ -12,7 +12,6 @@
 #include <chiaki/launchspec.h>
 #include "../../lib/src/utils.h"
 
-#include "deviceplan.h"
 #include "kbmbindings.h"
 #include "kbminput.h"
 #include "qmlsettings.h"
@@ -732,9 +731,15 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 
 	chiaki_session_set_event_cb(&session, EventCb, this);
 
+	audio_out_reopen_timer = new QTimer(this);
+	audio_out_reopen_timer->setSingleShot(true);
+	connect(audio_out_reopen_timer, &QTimer::timeout, this, &StreamSession::OpenAudioOut);
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &StreamSession::UpdateGamepads);
 	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceAdded, this, [this](const QString &name) {
+		// The device may not open for a moment after it appears
+		if(audio_out_channels && ReopenForAddedDevice(GetAudioOutState(), name))
+			audio_out_reopen_timer->start(1000);
 		// haptics_resampler_buf is only allocated when DualSense features are on
 		if(haptics_output > 0 || !haptics_resampler_buf || !name.contains(DUALSENSE_AUDIO_DEVICE_NEEDLE))
 			return;
@@ -750,6 +755,12 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		}
 	});
 	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceRemoved, this, [this](quint32 id) {
+		if(ReopenForRemovedDevice(GetAudioOutState(), id))
+		{
+			CHIAKI_LOGW(log.GetChiakiLog(), "The audio output device is gone, switching to the default");
+			// A Bluetooth headset sends several of these at once
+			audio_out_reopen_timer->start(200);
+		}
 		if(id != haptics_output)
 			return;
 		// With two wired pads it is not known which one the device belonged to, so look for the other's.
@@ -1723,10 +1734,35 @@ void StreamSession::BuildAndSendState(bool from_dpad_timer)
 
 void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
-	audio_out_ready.store(false);
+	{
+		audio_out_ready.store(false);
+		QMutexLocker locker(&audio_out_mutex);
+		audio_out_channels = channels;
+		audio_out_rate = rate;
+	}
+	// Only the first connection applies "mic on at start". A later audio header must keep what the player
+	// chose since: toggling again could open a microphone that was muted.
+	const bool first_connection = !allow_unmute;
 	allow_unmute = true;
-	if(start_mic_unmuted)
+	if(first_connection && start_mic_unmuted)
 		ToggleMute();
+	OpenAudioOut();
+}
+
+void StreamSession::SetAudioOutDevice(const QString &name)
+{
+	const bool reopen = ReopenForSetting(GetAudioOutState(), name);
+	audio_out_device_name = name;
+	if(reopen && audio_out_channels)
+		OpenAudioOut();
+}
+
+void StreamSession::OpenAudioOut()
+{
+	const unsigned int channels = audio_out_channels, rate = audio_out_rate;
+	audio_out_reopen_timer->stop();
+	audio_out_ready.store(false);
+	audio_out_on_fallback = false;
 	QMutexLocker audio_out_locker(&audio_out_mutex);
 	StopAudioOutDrainThread();
 	if(audio_out)
@@ -1745,7 +1781,6 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 
 	SDL_AudioSpec spec = {0};
 	spec.freq = rate;
-	audio_out_rate = rate;
 	spec.channels = channels;
 	spec.format = AUDIO_S16SYS;
 	audio_out_sample_size = sizeof(int16_t) * channels;
@@ -1777,6 +1812,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	}
 	else
 		spec.samples = audio_buffer_size / audio_out_sample_size;
+	audio_stat_last_push_us = 0; // the time this takes is not a network gap
 	audio_out_device_bytes = (size_t)spec.samples * audio_out_sample_size;
 	audio_out_target_bytes = (size_t)(audio_target_ms * rate / 1000.0) * audio_out_sample_size;
 
@@ -1787,7 +1823,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open Audio Output Device '%s': %s", qPrintable(audio_out_device_name), SDL_GetError());
 		if(audio_out_device_name.isEmpty())
 			return;
-		audio_out_device_name.clear();
+		audio_out_on_fallback = true;
 		audio_out = SDL_OpenAudioDevice(nullptr, false, &spec, &obtained, allowed_changes);
 		if(!audio_out)
 		{
@@ -1795,8 +1831,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 			return;
 		}
 	}
-	if(audio_out_device_name.isEmpty())
-		audio_out_device_name = "Auto";
+	const QString opened_name = audio_out_on_fallback || audio_out_device_name.isEmpty() ? QStringLiteral("Auto") : audio_out_device_name;
 	if(allowed_changes & SDL_AUDIO_ALLOW_SAMPLES_CHANGE)
 	{
 		if(obtained.samples)
@@ -1807,7 +1842,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	if(obtained.format != spec.format || obtained.channels != spec.channels || obtained.freq != spec.freq)
 		CHIAKI_LOGW(log.GetChiakiLog(),
 			"Audio output '%s' opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
-			qPrintable(audio_out_device_name), obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
+			qPrintable(opened_name), obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
 
 	{
 		QMutexLocker locker(&audio_out_ring_mutex);
@@ -1823,7 +1858,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 	audio_out_ready.store(true);
 
 	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u (%s)",
-				qPrintable(audio_out_device_name), obtained.channels, obtained.freq, obtained.size,
+				qPrintable(opened_name), obtained.channels, obtained.freq, obtained.size,
 				audio_lowlat ? "low latency: 10 ms device buffer, adaptive queue" : "fixed queue");
 }
 

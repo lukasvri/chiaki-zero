@@ -25,6 +25,21 @@ HapticsPlan PlanHaptics(const std::vector<HapticsPad> &pads, int bt_id)
 	return plan;
 }
 
+bool ReopenForSetting(const AudioOutState &state, const QString &new_wanted)
+{
+	return state.wanted != new_wanted;
+}
+
+bool ReopenForAddedDevice(const AudioOutState &state, const QString &name)
+{
+	return !state.device || (state.on_fallback && name == state.wanted);
+}
+
+bool ReopenForRemovedDevice(const AudioOutState &state, quint32 id)
+{
+	return id && id == state.device;
+}
+
 bool DevicePlanSelfTest()
 {
 	bool all = true;
@@ -49,6 +64,29 @@ bool DevicePlanSelfTest()
 		all = false;
 		qCWarning(chiakiGui) << "Device plan selftest FAIL:" << c.name << "-> keep wired" << got.keep_wired
 			<< "stop bt" << got.stop_bt << "start bt" << got.start_bt_id;
+	}
+	const QString headset = QStringLiteral("Headset"), speakers = QStringLiteral("Speakers");
+	const AudioOutState on_headset = { headset, 2, false }, on_default = { QString(), 2, false };
+	const AudioOutState fallback = { headset, 3, true }, silent = { QString(), 0, false };
+	const struct { const char *name; bool got, want; } audio[] = {
+		{ "setting unchanged", ReopenForSetting(on_headset, headset), false },
+		{ "setting changed to another device", ReopenForSetting(on_headset, speakers), true },
+		{ "setting changed to the default", ReopenForSetting(on_headset, QString()), true },
+		{ "our device is gone", ReopenForRemovedDevice(on_headset, 2), true },
+		{ "another device is gone", ReopenForRemovedDevice(on_headset, 3), false },
+		{ "a device we never opened is gone", ReopenForRemovedDevice(silent, 0), false },
+		{ "the wanted device is back", ReopenForAddedDevice(fallback, headset), true },
+		{ "another device appears during the fallback", ReopenForAddedDevice(fallback, speakers), false },
+		{ "the wanted device appears twice", ReopenForAddedDevice(on_headset, headset), false },
+		{ "a device appears while the default plays", ReopenForAddedDevice(on_default, speakers), false },
+		{ "a device appears while nothing could be opened", ReopenForAddedDevice(silent, speakers), true },
+	};
+	for(const auto &c : audio)
+	{
+		if(c.got == c.want)
+			continue;
+		all = false;
+		qCWarning(chiakiGui) << "Device plan selftest FAIL: audio output," << c.name << "-> reopen" << c.got;
 	}
 	qCInfo(chiakiGui) << "Device plan selftest:" << (all ? "PASS" : "FAIL");
 	return all;

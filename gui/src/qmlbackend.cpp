@@ -368,6 +368,10 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
 
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
+    connect(settings_qml, &QmlSettings::audioOutDeviceChanged, this, [this]() {
+        if (session)
+            session->SetAudioOutDevice(this->settings->GetAudioOutDevice());
+    });
     // Host names that are addresses follow streamer mode at once
     connect(settings_qml, &QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged);
     connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
@@ -5052,7 +5056,7 @@ void QmlBackend::snapshotSessionStartSettings()
         const QByteArray codec_name = QByteArray("codec") + where + "PS5";
         m[QString::fromLatin1(codec_name)] = settings_qml->property(codec_name.constData());
     }
-    for (const char *name : {"audioOutDevice", "audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
+    for (const char *name : {"audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
                              "intelSharpen", "smoothFrames", "framePacing", "pacerHoldUs", "videoPreset",
                              "vulkanDecodeMode", "d3d11VkBridge", "autoBitrateLocal", "autoBitrateRemote",
                              "iDROnFECFailureEnabled", "packetLossReportedMax", "btHaptics", "ps5KeyboardTyping",
@@ -5074,7 +5078,7 @@ void QmlBackend::setLastVideoPipeline(const QString &text)
 bool QmlBackend::isLiveSetting(const QString &name) const
 {
     static const QSet<QString> live = {
-        QStringLiteral("audioVolume"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
+        QStringLiteral("audioVolume"), QStringLiteral("audioOutDevice"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
         QStringLiteral("vSync"), QStringLiteral("balancedUpscaler"), QStringLiteral("balancedChromaLanczos"),
         QStringLiteral("balancedDeband"), QStringLiteral("upscaleSharpness"),
         QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"), QStringLiteral("showStreamStats"),
@@ -5087,7 +5091,7 @@ bool QmlBackend::isLiveSetting(const QString &name) const
     for (const char *prefix : {"placebo", "kbm", "mouse", "streamMenu"})
         if (name.startsWith(QLatin1String(prefix)))
             return true;
-    // Intel VPP, Smooth frames, pacing, audio, resolution / fps / bitrate / codec, decoder: next session (A4)
+    // Intel VPP, Smooth frames, pacing, other audio, resolution / fps / bitrate / codec, decoder: next session (A4)
     return false;
 }
 
