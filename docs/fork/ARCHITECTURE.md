@@ -244,7 +244,8 @@ The renderer re-applies the preset after a profile switch or import.
     `[reorder] early_releases held_ms_saved timeouts rebuildable_skips dropped`.
   - After an outage in which the 16-bit packet index moved on by more than half its range, new packets look
     old. When nothing usable came for 500 ms, a packet more than 64 behind therefore starts the queue again
-    (both modes) instead of being dropped.
+    (both modes) instead of being dropped. The picture then returns with the first new frame, or up to 500 ms
+    later if some old packets still arrive after the outage, because the 500 ms count from the last of them.
   - Side effects: "attempting FEC" lines can appear without real loss, and reordering more than 2 ms late
     counts as loss.
   - Tests: `test/takionvideoqueue.c`, suite `/chiaki/takion_video_queue` in `chiaki-unit`.

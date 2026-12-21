@@ -713,6 +713,7 @@ typedef struct
 	int64_t now;
 	uint16_t frame_index;
 	int delivered;
+	uint16_t first_frame_index; // of what was delivered since delivered was 0
 	uint16_t last_packet_index;
 	uint16_t last_frame_index;
 } OutageSim;
@@ -720,7 +721,8 @@ typedef struct
 static void outage_cb(ChiakiTakionAVPacket *p, void *user)
 {
 	OutageSim *s = user;
-	s->delivered++;
+	if(s->delivered++ == 0)
+		s->first_frame_index = p->frame_index;
 	s->last_packet_index = p->packet_index;
 	s->last_frame_index = p->frame_index;
 }
@@ -785,27 +787,38 @@ static MunitResult test_outage(const MunitParameter params[], void *user)
 	return MUNIT_OK;
 }
 
-// The end of the old packets was still on the way when the network came back: the new ones follow without a pause.
+// The end of the old packets was still on the way when the network came back. They count as a sign of life, so the
+// new ones are dropped until 500 ms after the last old one, but no longer. From then on every frame is complete.
 static MunitResult test_outage_with_leftovers(const MunitParameter params[], void *user)
 {
-	OutageSim s;
-	memset(&s, 0, sizeof(s));
-	s.now = 1000;
-	chiaki_takion_video_queue_init(&s.q, get_test_log(), outage_cb, &s);
-	uint16_t next = outage_push_frames(&s, 0, 20);
-	s.now += 8000000;
-	next = outage_push_frames(&s, next, 1);
-	int delivered = s.delivered;
-	s.frame_index += 480;
-	next = (uint16_t)(next + 40000);
-	for(int k = 0; k < 60; k++) // one second
+	for(int legacy = 0; legacy < 2; legacy++)
 	{
-		next = outage_push_frames(&s, next, 1);
-		s.now += 16667 - OUTAGE_UNITS * 100;
+		OutageSim s;
+		memset(&s, 0, sizeof(s));
+		s.now = 1000;
+		chiaki_takion_video_queue_init(&s.q, get_test_log(), outage_cb, &s);
+		chiaki_takion_video_queue_set_legacy(&s.q, legacy);
+		uint16_t next = outage_push_frames(&s, 0, 20);
+		s.now += 8000000;
+		next = outage_push_frames(&s, next, 3);
+		munit_assert_int(s.delivered, ==, 23 * OUTAGE_UNITS);
+
+		s.delivered = 0;
+		s.frame_index += 480;
+		const uint16_t first_new = s.frame_index;
+		next = (uint16_t)(next + 40000);
+		for(int k = 0; k < 60; k++) // one second at 60 fps
+		{
+			next = outage_push_frames(&s, next, 1);
+			s.now += 16667 - OUTAGE_UNITS * 100;
+		}
+		munit_assert_int(s.delivered, >, 0);
+		const int frames_dropped = (uint16_t)(s.first_frame_index - first_new);
+		munit_assert_int(frames_dropped, <=, 30); // 500 ms
+		munit_assert_int(s.delivered, ==, (60 - frames_dropped) * OUTAGE_UNITS);
+		munit_assert_uint16(s.last_packet_index, ==, (uint16_t)(next - 1));
+		chiaki_takion_video_queue_fini(&s.q);
 	}
-	munit_assert_int(s.delivered, >, delivered);
-	munit_assert_uint16(s.last_packet_index, ==, (uint16_t)(next - 1));
-	chiaki_takion_video_queue_fini(&s.q);
 	return MUNIT_OK;
 }
 
