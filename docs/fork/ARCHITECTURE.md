@@ -522,7 +522,10 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **Import of a marked file** goes into the settings set in use, which keeps its own private keys. A file without
   the mark replaces the set it came from and switches to it. Both write a backup first.
 - **Never taken from a file:** `settings/update_repo`, because it decides whose program the updater installs.
-- **Never exported or imported:** the state of this PC (`IsPerPcKey`). Add new keys of that kind there.
+- **Never exported or imported:** the state of this PC and whether it looks for updates (`IsPerPcKey`). Add new keys
+  of that kind there.
+- **Refused** (`Settings::CanImport`): a file of a set with a backslash or control character in its name. In the
+  registry it would be a place inside another set, where none of these lists apply.
 - Versions up to 2.2.0 don't know the mark: importing such a file there clears consoles and sign-in, with a backup.
 
 ### 9.2 Updates

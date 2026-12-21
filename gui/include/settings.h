@@ -254,6 +254,8 @@ class Settings : public QObject
 		bool ExportSettings(const QString &filepath, bool include_private);
 		/** Whether filepath is a file written by ExportSettings (not e.g. exported renderer settings or any other file). */
 		static bool IsSettingsExport(const QString &filepath);
+		/** Whether ImportSettings would take the file: an export, and not of a set whose name leads into another one. */
+		static bool CanImport(const QString &filepath);
 		/** The settings set filepath was exported from, "" for the default one. */
 		static QString SettingsExportProfile(const QString &filepath);
 		/** Whether filepath was exported without consoles and sign-in. */
