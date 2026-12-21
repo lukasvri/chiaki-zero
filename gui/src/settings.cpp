@@ -765,6 +765,108 @@ bool Settings::ImportSelfTest()
 			backups.append(again);
 			report("importing the backup undoes it", undone && value(QString(), "settings/bitrate_local_ps5") == 22000);
 		}
+		{
+			// Exports: one to share, one with consoles and sign-in for the player's own use
+			const QStringList secrets = { "TESTAUTH", "TESTREFRESH", "TESTACCOUNT", "TESTONLINEID", "TESTREGIST", "TESTRPKEY",
+				"TESTCONSOLE", "98127634", "198.51.100.7" };
+			ChiakiRegisteredHost console = {};
+			console.target = CHIAKI_TARGET_PS5_1;
+			strcpy(console.server_nickname, "TESTCONSOLE");
+			memcpy(console.server_mac, "\x02\x11\x22\x33\x44\x55", 6);
+			memcpy(console.rp_regist_key, "TESTREGIST", 10);
+			memcpy(console.rp_key, "TESTRPKEY1234567", 16);
+			console.console_pin = 98127634;
+			auto fill = [&](Settings &s, const QString &set) {
+				s.SetCurrentProfile(set);
+				s.AddRegisteredHost(RegisteredHost(console));
+				if(s.GetManualHosts().isEmpty())
+					s.SetManualHost(ManualHost(-1, QStringLiteral("198.51.100.7"), false, HostMAC()));
+				s.SetPsnAuthToken(QStringLiteral("TESTAUTH"));
+				s.SetPsnRefreshToken(QStringLiteral("TESTREFRESH"));
+				s.SetPsnAccountId(QStringLiteral("TESTACCOUNT"));
+				s.SetPsnOnlineId(QStringLiteral("TESTONLINEID"));
+				s.SetUpdateRepo(QStringLiteral("test/mine"));
+				s.SetVulkanStartupPending(true);
+				s.settings.setValue("settings/bitrate_local_ps5", 44000);
+				s.Sync();
+			};
+			auto raw = [](const QString &path) {
+				QFile f(path);
+				return f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()) : QString();
+			};
+			// Consoles, sign-in, updater repository and set in use, read back from the store
+			auto kept = [&](const QString &set) {
+				Settings s(set);
+				const RegisteredHost host = s.GetRegisteredHost(HostMAC((const uint8_t *)console.server_mac));
+				return s.GetRegisteredHosts().size() == 1 && host.GetServerNickname() == QLatin1String("TESTCONSOLE")
+					&& host.GetRPRegistKey().startsWith("TESTREGIST") && s.GetManualHosts().size() == 1
+					&& s.GetPsnAuthToken() == QLatin1String("TESTAUTH") && s.GetPsnRefreshToken() == QLatin1String("TESTREFRESH")
+					&& s.GetUpdateRepo() == QLatin1String("test/mine") && s.GetVulkanStartupPending() && s.GetCurrentProfile() == set;
+			};
+			const QString couch_set = QStringLiteral("Couch");
+			const QString file = dir.filePath("export.ini"), full = dir.filePath("full.ini");
+			for(const QString &set : { QString(), couch_set })
+			{
+				Settings s(set);
+				fill(s, set);
+				const bool wrote_full = s.ExportSettings(file, true) && s.ExportSettings(full, true);
+				bool all_in = true;
+				for(const QString &secret : secrets)
+					all_in = all_in && raw(file).contains(secret);
+				report("export with sign-in is complete", wrote_full && all_in && IsSettingsExport(file) && !SettingsExportWithoutPrivate(file)
+					&& SettingsExportProfile(file) == set);
+				report("export leaves out what belongs to this PC", !raw(file).contains(QLatin1String("vulkan_startup_pending")));
+
+				// Over the full export, which must not shine through
+				const bool wrote = s.ExportSettings(file, false);
+				bool none_in = !raw(file).isEmpty();
+				for(const QString &secret : secrets)
+					none_in = none_in && !raw(file).contains(secret);
+				report("export to share has no keys, tokens or addresses", wrote && none_in);
+				report("export to share does not name sets or the updater's repository", !raw(file).contains(QLatin1String("this_profile"))
+					&& !raw(file).contains(couch_set) && !raw(file).contains(QLatin1String("update_repo")));
+				report("export to share can be imported", IsSettingsExport(file) && SettingsExportWithoutPrivate(file));
+				report("export that cannot be written", !s.ExportSettings(dir.filePath("empty.ini/x.ini"), false));
+			}
+			for(const QString &set : { QString(), couch_set })
+			{
+				// From another set, and with private keys someone added by hand
+				Settings s(set);
+				fill(s, set);
+				const QString shared = write("shared.ini", QByteArray("[General]\nversion=2\n\n[export]\nwithout_private=true\n\n"
+					"[registered_hosts]\nsize=0\n\n[settings]\nbitrate_local_ps5=33000\npsn_auth_token=OTHER\nvulkan_startup_pending=false\n"
+					"this_profile=") + (set.isEmpty() ? "Couch" : "") + "\n");
+				QString backup;
+				const bool ok = s.ImportSettings(shared, &backup);
+				backups.append(backup);
+				report("shared file goes into the set in use", ok && value(set, "settings/bitrate_local_ps5") == 33000);
+				report("shared file keeps consoles, sign-in and set", kept(set));
+			}
+			for(const char *line : { "update_repo=evil/repo\n", "\\update_repo=evil/repo\n", "\n[Settings]\nUpdate_Repo=evil/repo\n" })
+			{
+				Settings s((QString()));
+				fill(s, QString());
+				const QString evil = write("evil.ini", QByteArray("[General]\nversion=2\n\n[settings]\nthis_profile=\n") + line);
+				QString backup;
+				const bool ok = s.ImportSettings(evil, &backup);
+				backups.append(backup);
+				report("import does not redirect the updater", ok && Settings((QString())).GetUpdateRepo() == QLatin1String("test/mine"));
+			}
+			{
+				Settings s(couch_set);
+				fill(s, couch_set);
+				s.RemoveRegisteredHost(HostMAC((const uint8_t *)console.server_mac));
+				s.SetPsnAuthToken(QString());
+				s.SetPsnRefreshToken(QString());
+				s.settings.setValue("settings/bitrate_local_ps5", 11000);
+				s.Sync();
+				QString backup;
+				const bool ok = s.ImportSettings(full, &backup); // the last full export is the one of "Couch"
+				backups.append(backup);
+				report("export with sign-in restores consoles and sign-in", ok && kept(couch_set)
+					&& value(couch_set, "settings/bitrate_local_ps5") == 44000);
+			}
+		}
 		for(const QString &set : { name, name + QStringLiteral("-Couch"), QStringLiteral("pl_render_params") })
 			QSettings(QCoreApplication::organizationName(), set).clear();
 		for(const QString &backup : backups)
@@ -1025,30 +1127,71 @@ void Settings::SetAbrLast(bool remote, const QVariantMap &last)
 		QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(last)).toJson(QJsonDocument::Compact)));
 }
 
-void Settings::ExportSettings(QString filepath)
+// The registry ignores case, so a key from a file can differ from ours in that and still land on it
+static bool KeyIn(const QString &key, std::initializer_list<const char *> prefixes)
 {
-	// append ini if not already added
-	QFileInfo info(filepath);
-	if(info.suffix().isEmpty())
-		filepath += ".ini";
-	QFile file(filepath);
-	file.open(QIODevice::ReadWrite);
-	file.close();
-	QSettings settings_backup(filepath, QSettings::IniFormat);
-	SaveRegisteredHosts(&settings_backup);
-	SaveHiddenHosts(&settings_backup);
-	SaveManualHosts(&settings_backup);
-	SaveControllerMappings(&settings_backup);
-    QStringList keys = settings.allKeys();
-    for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-    {
-        settings_backup.setValue( *i, settings.value( *i ) );
-    }
-	// set hw decoder to auto since it's recommended and a platform specific decoder could cause a crash if imported on another platform
-	settings_backup.setValue("settings/hw_decoder", "auto");
-	settings_backup.setValue("settings/this_profile", GetCurrentProfile());
+	return std::any_of(prefixes.begin(), prefixes.end(), [&key](const char *p) {
+		return key.startsWith(QLatin1String(p), Qt::CaseInsensitive);
+	});
 }
 
+// Consoles with their keys and addresses, and the PlayStation sign-in: only in an export the player asked for
+static bool IsPrivateKey(const QString &key)
+{
+	return KeyIn(key, { "registered_hosts/", "hidden_hosts/", "manual_hosts/", "settings/psn_", "settings/auto_connect_mac" });
+}
+
+// State of this PC and this installation: never exported, never imported
+static bool IsPerPcKey(const QString &key)
+{
+	return KeyIn(key, { "settings/vulkan_startup_pending", "settings/vulkan_startup_failures",
+		"settings/update_last_check", "settings/update_notified_version" });
+}
+
+// Decides whose program the updater installs, so a file must not set it
+static bool IsUpdateRepoKey(const QString &key)
+{
+	return KeyIn(key, { "settings/update_repo" });
+}
+
+bool Settings::ExportSettings(const QString &filepath, bool include_private)
+{
+	// Empty the file first: QSettings merges into one that exists, and the keys of an older export would stay in it
+	{
+		QFile file(filepath);
+		if(!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+			return false;
+	}
+	QSettings settings_backup(filepath, QSettings::IniFormat);
+	settings_backup.clear();
+	if(include_private)
+	{
+		SaveRegisteredHosts(&settings_backup);
+		SaveHiddenHosts(&settings_backup);
+		SaveManualHosts(&settings_backup);
+	}
+	SaveControllerMappings(&settings_backup);
+	for(const QString &key : settings.allKeys())
+	{
+		// "export/" describes a file; an older version may have imported it into the store
+		if(IsPerPcKey(key) || KeyIn(key, { "export/" }))
+			continue;
+		if(!include_private && (IsPrivateKey(key) || IsUpdateRepoKey(key)
+			|| KeyIn(key, { "profiles/", "settings/current_profile", "settings/this_profile" })))
+			continue;
+		settings_backup.setValue(key, settings.value(key));
+	}
+	// set hw decoder to auto since it's recommended and a platform specific decoder could cause a crash if imported on another platform
+	settings_backup.setValue("settings/hw_decoder", "auto");
+	if(include_private)
+		settings_backup.setValue("settings/this_profile", GetCurrentProfile());
+	else
+		settings_backup.setValue("export/without_private", true);
+	settings_backup.sync();
+	if(include_private)
+		QFile::setPermissions(filepath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+	return settings_backup.status() == QSettings::NoError;
+}
 
 void Settings::ExportPlaceboSettings(QString filepath)
 {
@@ -1101,6 +1244,11 @@ QString Settings::SettingsExportProfile(const QString &filepath)
 	return QSettings(filepath, QSettings::IniFormat).value(QStringLiteral("settings/this_profile")).toString();
 }
 
+bool Settings::SettingsExportWithoutPrivate(const QString &filepath)
+{
+	return QSettings(filepath, QSettings::IniFormat).value(QStringLiteral("export/without_private")).toBool();
+}
+
 bool Settings::BackupSettings(QSettings *store, const QString &profile, const QString &filepath)
 {
 	if(!QDir().mkpath(QFileInfo(filepath).absolutePath()))
@@ -1108,7 +1256,10 @@ bool Settings::BackupSettings(QSettings *store, const QString &profile, const QS
 	{
 		QSettings backup(filepath, QSettings::IniFormat);
 		for(const QString &key : store->allKeys())
-			backup.setValue(key, store->value(key));
+		{
+			if(!KeyIn(key, { "export/" })) // describes a file, see ExportSettings
+				backup.setValue(key, store->value(key));
+		}
 		backup.setValue(QStringLiteral("settings/this_profile"), profile);
 		backup.sync();
 		if(backup.status() != QSettings::NoError)
@@ -1127,8 +1278,10 @@ bool Settings::ImportSettings(const QString &filepath, QString *backup_path)
 		return false;
 	}
 	QSettings settings_backup(filepath, QSettings::IniFormat);
-	const QString profile = SettingsExportProfile(filepath);
-	// The set the file belongs to, which is not always the one in use
+	// The set the file belongs to, which is not always the one in use. A file without consoles and sign-in belongs to
+	// none: it goes into the set in use, which keeps its own.
+	const bool without_private = SettingsExportWithoutPrivate(filepath);
+	const QString profile = without_private ? GetCurrentProfile() : SettingsExportProfile(filepath);
 	QSettings target(QCoreApplication::organizationName(), profile.isEmpty()
 		? QCoreApplication::applicationName() : QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), profile));
 	target.setFallbacksEnabled(false);
@@ -1147,21 +1300,44 @@ bool Settings::ImportSettings(const QString &filepath, QString *backup_path)
 			*backup_path = path;
 	}
 
-	LoadRegisteredHosts(&settings_backup);
-	LoadHiddenHosts(&settings_backup);
-	LoadManualHosts(&settings_backup);
+	auto stays = [without_private](const QString &key) {
+		return IsPerPcKey(key) || IsUpdateRepoKey(key) || (without_private && IsPrivateKey(key));
+	};
+	QMap<QString, QVariant> kept;
+	for(const QString &key : target.allKeys())
+	{
+		if(stays(key))
+			kept.insert(key, target.value(key));
+	}
+	if(!without_private)
+	{
+		LoadRegisteredHosts(&settings_backup);
+		LoadHiddenHosts(&settings_backup);
+		LoadManualHosts(&settings_backup);
+	}
 	LoadControllerMappings(&settings_backup);
 	target.clear();
-	SaveRegisteredHosts(&target);
-	SaveHiddenHosts(&target);
-	SaveManualHosts(&target);
+	if(!without_private)
+	{
+		SaveRegisteredHosts(&target);
+		SaveHiddenHosts(&target);
+		SaveManualHosts(&target);
+	}
 	SaveControllerMappings(&target);
 	for(const QString &key : settings_backup.allKeys())
 	{
 		// The list of sets lives in the default one and describes this PC, not the file
-		if(!key.startsWith(QLatin1String("profiles/")))
+		if(!KeyIn(key, { "profiles/", "export/" }))
 			target.setValue(key, settings_backup.value(key));
 	}
+	// Checked on what arrived in the store, because it also reads other spellings of a key as the same one
+	for(const QString &key : target.allKeys())
+	{
+		if(stays(key))
+			target.remove(key);
+	}
+	for(auto it = kept.constBegin(); it != kept.constEnd(); it++)
+		target.setValue(it.key(), it.value());
 	MigrateLegacyFrameMixerSetting(&target, &placebo_settings, nullptr, true);
 	target.sync();
 	const bool written = target.status() == QSettings::NoError;

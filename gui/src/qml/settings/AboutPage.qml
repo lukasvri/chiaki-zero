@@ -60,6 +60,13 @@ SettingsPage {
         logVerbose: false, logSanitize: true
     })
 
+    function exportSettings(includePrivate) {
+        const result = Chiaki.settings.exportSettings(includePrivate);
+        if (result.file && !result.ok)
+            root.showInfoDialog(qsTr("Export failed"),
+                qsTr("The settings could not be written to\n%1.\nTry another folder.").arg(result.file));
+    }
+
     function importSettings() {
         const pick = Chiaki.settings.chooseSettingsImport();
         if (!pick.file)
@@ -70,7 +77,9 @@ SettingsPage {
             return;
         }
         root.showConfirmDialog(qsTr("Replace your settings?"),
-            qsTr("All settings and consoles in the settings set \"%1\" are replaced with the ones from\n%2.\nThe current ones are saved to a backup file first.")
+            (pick.keepsSignIn
+                ? qsTr("All settings in the settings set \"%1\" are replaced with the ones from\n%2.\nYour consoles and sign-in are kept. The current settings are saved to a backup file first.")
+                : qsTr("All settings, consoles and the sign-in in the settings set \"%1\" are replaced with the ones from\n%2.\nThe current ones are saved to a backup file first."))
                 .arg(pick.set).arg(pick.name),
             () => {
                 const result = Chiaki.settings.importSettings(pick.file);
@@ -385,12 +394,27 @@ SettingsPage {
             SettingRow {
                 rowId: "exportSettings"
                 title: qsTr("Export settings")
-                help: qsTr("Saves all settings of this set to a file.")
+                help: qsTr("Saves the settings of this set to a file you can share. Your consoles and sign-in are left out.")
                 AppButton {
                     anchors.right: parent.right
                     kind: "secondary"
                     text: qsTr("Export…")
-                    onClicked: Chiaki.settings.exportSettings()
+                    onClicked: page.exportSettings(false)
+                }
+            }
+
+            SettingRow {
+                rowId: "exportSettingsPrivate"
+                title: qsTr("Export with sign-in and consoles")
+                help: qsTr("For moving to another PC of your own. Don't share this file.")
+                AppButton {
+                    anchors.right: parent.right
+                    kind: "secondary"
+                    text: qsTr("Export everything…")
+                    onClicked: root.showConfirmDialog(qsTr("Export with sign-in and consoles?"),
+                        qsTr("Anyone with this file can connect to your consoles and use your PlayStation sign-in.\nOnly use it to move to another PC of your own, and delete it afterwards."),
+                        () => page.exportSettings(true), null,
+                        { acceptText: qsTr("Export everything"), rejectText: qsTr("Cancel"), danger: true })
                 }
             }
 

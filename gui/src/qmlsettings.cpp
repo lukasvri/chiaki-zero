@@ -2247,19 +2247,28 @@ void QmlSettings::refreshAllPlaceboKeys()
     emit placeboChanged();
 }
 
-void QmlSettings::exportSettings()
+QVariantMap QmlSettings::exportSettings(bool includePrivate)
 {
     QString profile = settings->GetCurrentProfile();
     if(profile.isEmpty())
         profile = "Default";
-    QString fileName = QFileDialog::getSaveFileName(QApplication::focusWidget(), tr("Export %1 Profile To File").arg(profile),
-                                                    QStandardPaths::writableLocation(QStandardPaths::DesktopLocation) + "/chiaki-ng-" + profile,
-                                                    tr("Settings files (*.ini)"),
-                                                    nullptr,
-                                                    QFileDialog::DontUseNativeDialog | QFileDialog::DontConfirmOverwrite);
-    if(fileName.isEmpty())
-        return;
-    settings->ExportSettings(std::move(fileName));
+    // The name of a set may have characters that a file name can't
+    QString name = profile;
+    static const QRegularExpression forbidden(QStringLiteral("[<>:\"/\\\\|?*\\x00-\\x1f]"));
+    name.replace(forbidden, QStringLiteral("_"));
+    QFileDialog dialog(QApplication::focusWidget(), tr("Export %1 Profile To File").arg(profile),
+                       QStandardPaths::writableLocation(QStandardPaths::DesktopLocation), tr("Settings files (*.ini)"));
+    dialog.setOption(QFileDialog::DontUseNativeDialog);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setDefaultSuffix(QStringLiteral("ini"));
+    dialog.selectFile(QStringLiteral("chiaki-zero-%1.ini").arg(name));
+    if(dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+        return {};
+    const QString file = dialog.selectedFiles().constFirst();
+    return {
+        {"ok", settings->ExportSettings(file, includePrivate)},
+        {"file", QDir::toNativeSeparators(file)},
+    };
 }
 
 QVariantMap QmlSettings::chooseSettingsImport()
@@ -2272,12 +2281,15 @@ QVariantMap QmlSettings::chooseSettingsImport()
     if(file.isEmpty())
         return {};
     const bool valid = Settings::IsSettingsExport(file);
-    const QString set = valid ? Settings::SettingsExportProfile(file) : QString();
+    const bool keeps_sign_in = valid && Settings::SettingsExportWithoutPrivate(file);
+    const QString set = keeps_sign_in ? settings->GetCurrentProfile()
+        : valid ? Settings::SettingsExportProfile(file) : QString();
     return {
         {"file", file},
         {"name", QFileInfo(file).fileName()},
         {"set", set.isEmpty() ? tr("Default") : set},
         {"valid", valid},
+        {"keepsSignIn", keeps_sign_in},
     };
 }
 
