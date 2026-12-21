@@ -174,7 +174,7 @@ static void *takion_thread_func(void *user);
 static void takion_handle_packet(ChiakiTakion *takion, uint8_t *buf, size_t buf_size);
 static ChiakiErrorCode takion_handle_packet_mac(ChiakiTakion *takion, uint8_t base_type, uint8_t *buf, size_t buf_size);
 static void takion_handle_packet_message(ChiakiTakion *takion, uint8_t *buf, size_t buf_size);
-static void takion_handle_packet_message_data(ChiakiTakion *takion, uint8_t *packet_buf, size_t packet_buf_size, uint8_t type_b, uint8_t *payload, size_t payload_size);
+static void takion_handle_packet_message_data(ChiakiTakion *takion, const uint8_t *packet_buf, size_t packet_buf_size, uint8_t type_b, const uint8_t *payload, size_t payload_size);
 static void takion_handle_packet_message_data_ack(ChiakiTakion *takion, uint8_t flags, uint8_t *buf, size_t buf_size);
 static ChiakiErrorCode takion_parse_message(ChiakiTakion *takion, uint8_t *buf, size_t buf_size, TakionMessage *msg);
 static void takion_write_message_header(uint8_t *buf, uint32_t tag, uint64_t key_pos, uint8_t chunk_type, uint8_t chunk_flags, size_t payload_data_size);
@@ -1529,7 +1529,7 @@ static void takion_data_queue_skip_lost(ChiakiTakion *takion, uint64_t seq_num)
 	}
 }
 
-static void takion_handle_packet_message_data(ChiakiTakion *takion, uint8_t *packet_buf, size_t packet_buf_size, uint8_t type_b, uint8_t *payload, size_t payload_size)
+static void takion_handle_packet_message_data(ChiakiTakion *takion, const uint8_t *packet_buf, size_t packet_buf_size, uint8_t type_b, const uint8_t *payload, size_t payload_size)
 {
 	if(type_b != 1)
 		CHIAKI_LOGW(takion->log, "Takion received data with type_b = %#x (was expecting %#x)", type_b, 1);
@@ -1540,14 +1540,13 @@ static void takion_handle_packet_message_data(ChiakiTakion *takion, uint8_t *pac
 		return;
 	}
 
-	ChiakiSeqNum32 seq_num = ntohl(*((chiaki_unaligned_uint32_t *)(payload + 0)));
+	ChiakiSeqNum32 seq_num = ntohl(*((const chiaki_unaligned_uint32_t *)(payload + 0)));
 	ChiakiReorderQueue *queue = &takion->data_queue;
 	if(queue->seq_num_lt(seq_num, queue->begin))
 	{
 		// Delivered before, so the console did not get our ack: acknowledge
 		// again, or it resends the packet until it gives up.
 		CHIAKI_LOGV(takion->log, "Takion received data with seq num %#x again", (unsigned int)seq_num);
-		free(packet_buf);
 		chiaki_takion_send_message_data_ack(takion, (ChiakiSeqNum32)(queue->begin - 1));
 		return;
 	}
@@ -1569,7 +1568,7 @@ static void takion_handle_packet_message_data(ChiakiTakion *takion, uint8_t *pac
 	entry->packet_size = packet_buf_size;
 	entry->payload = buf_copy + (size_t)(payload - packet_buf);
 	entry->payload_size = payload_size;
-	entry->channel = ntohs(*((chiaki_unaligned_uint16_t *)(payload + 4)));
+	entry->channel = ntohs(*((const chiaki_unaligned_uint16_t *)(payload + 4)));
 
 	takion_data_queue_skip_lost(takion, seq_num);
 	bool fits = takion_data_queue_fits(queue, seq_num);

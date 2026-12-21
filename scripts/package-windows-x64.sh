@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+STAGE="Chiaki-Zero-Windows-x64"
+rm -rf "$STAGE" "${STAGE}.zip"
+mkdir -p "$STAGE"
+cp build/gui/chiaki.exe "$STAGE/"
+# This shared library is built in-tree, outside the UCRT64 dependency search path.
+cp build/third-party/cpp-steam-tools/libcpp-steam-tools.dll "$STAGE/"
+cp README.md COPYING CHANGES-FORK.md THIRD-PARTY.md del-ps5-via-tailscale.ps1 "$STAGE/"
+
+# Deploy Qt6 + QML runtime plugins
+windeployqt6 --release --no-translations --no-compiler-runtime --qmldir gui/src/qml "$STAGE/chiaki.exe"
+
+# Copy all required UCRT64 / FFmpeg / libplacebo / SDL2 / OpenSSL DLLs recursively
+copy_deps() {
+  local target="$1"
+  ldd "$target" 2>/dev/null | awk '/\/ucrt64\/bin\// {print $3}' | while IFS= read -r dll; do
+    if [ -f "$dll" ] && [ ! -f "$STAGE/$(basename "$dll")" ]; then
+      cp "$dll" "$STAGE/"
+      copy_deps "$dll"
+    fi
+  done
+}
+copy_deps "$STAGE/chiaki.exe"
+find "$STAGE" -name '*.dll' | while IFS= read -r d; do
+  copy_deps "$d"
+done
+
+# Ensure SDL3 (used by sdl2-compat) and libplacebo/FFmpeg DLLs are present
+for extra in /ucrt64/bin/SDL3.dll /ucrt64/bin/SDL2.dll /ucrt64/bin/libplacebo-*.dll /ucrt64/bin/avcodec-*.dll /ucrt64/bin/avutil-*.dll /ucrt64/bin/avformat-*.dll /ucrt64/bin/swscale-*.dll /ucrt64/bin/swresample-*.dll; do
+  if [ -f "$extra" ] && [ ! -f "$STAGE/$(basename "$extra")" ]; then
+    cp "$extra" "$STAGE/"
+    copy_deps "$extra"
+  fi
+done
+
+zip -r -9 "${STAGE}.zip" "$STAGE"
+# Check the actual archive, including placement next to the executable.
+unzip -tq "${STAGE}.zip" "$STAGE/chiaki.exe" "$STAGE/libcpp-steam-tools.dll"
+ls -lh "${STAGE}.zip" build/gui/chiaki.exe
