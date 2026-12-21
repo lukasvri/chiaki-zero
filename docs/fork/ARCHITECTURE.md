@@ -438,11 +438,11 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 
 - Requirements: Qt >= 6.6, libplacebo >= 7.349, SDL2 >= 2.24 or sdl2-compat, FFmpeg. See the README and
   upstream's `docs/diy/buildit.md`.
-- Windows (MSYS2 mingw64): `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`, then
-  `ninja -C build chiaki chiaki-unit`; output `build/gui/chiaki.exe`.
+- Windows (MSYS2 UCRT64): `powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 check` builds and runs all
+  checks; output `build/gui/chiaki.exe`. The packages are listed in `.github/workflows/ci.yaml`.
 - QML lint: `qmllint <file>` from `gui/src/qml` (warnings about unqualified access are expected).
-- CI: `.github/workflows/ci.yaml` builds Windows (MSYS2), macOS arm64 and Linux AppImage x64, runs
-  `chiaki-unit`, `qmllint` and a qrc consistency check.
+- CI: `.github/workflows/ci.yaml` builds Windows x64 (MSYS2), runs `chiaki-unit`, the app's self-test,
+  `qmllint` and a qrc consistency check.
 
 ## 13. Design decisions
 
