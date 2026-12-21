@@ -12,6 +12,7 @@
 #include <chiaki/launchspec.h>
 #include "../../lib/src/utils.h"
 
+#include "deviceplan.h"
 #include "kbmbindings.h"
 #include "kbminput.h"
 #include "qmlsettings.h"
@@ -54,6 +55,7 @@
 #define SESSION_RETRY_SECONDS 20
 #define SESSION_RETRY_DELAY_MS 3000
 #define HAPTIC_RUMBLE_MIN_STRENGTH 100
+#define BT_HAPTICS_START_DELAY_MS 1200
 
 #define MICROPHONE_SAMPLES 480
 #ifdef Q_OS_LINUX
@@ -746,6 +748,14 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 				return;
 			}
 		}
+	});
+	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceRemoved, this, [this](quint32 id) {
+		if(id != haptics_output)
+			return;
+		// With two wired pads it is not known which one the device belonged to, so look for the other's.
+		// The retries stop by themselves when no wired pad is left.
+		DisconnectHaptics();
+		WaitHaptics();
 	});
 	connect(this, &StreamSession::DualSenseIntensityChanged, ControllerManager::GetInstance(), &ControllerManager::SetDualSenseIntensity);
 	if(connect_info.buttons_by_pos)
@@ -1445,6 +1455,7 @@ void StreamSession::HandleDpadTouchEvent(ChiakiControllerState *state, bool plac
 void StreamSession::UpdateGamepads()
 {
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	bool controller_left = false;
 	for(auto controller_id : controllers.keys())
 	{
 		auto controller = controllers[controller_id];
@@ -1452,18 +1463,27 @@ void StreamSession::UpdateGamepads()
 		{
 			CHIAKI_LOGI(log.GetChiakiLog(), "Controller %d disconnected", controller->GetDeviceID());
 			controllers.remove(controller_id);
-			if(controller_id == bt_haptics_controller)
-				StopBtHaptics();
-			if (controller->IsDualSense() || controller->IsDualSenseEdge())
-			{
-				DisconnectHaptics();
-			}
+			controller_left = true;
 			if (!controller->IsHandheld() && !controller->IsSteamVirtualUnmasked())
 			{
 				haptics_handheld++;
 			}
 			controller->Unref();
 		}
+	}
+	if(controller_left)
+	{
+		// A DualSense that stays keeps its haptics, or takes them over
+		std::vector<HapticsPad> pads;
+		for(auto controller : controllers)
+			pads.push_back({ controller->GetDeviceID(), controller->IsDualSense() || controller->IsDualSenseEdge(), controller->IsBluetoothDualSense() });
+		const HapticsPlan plan = PlanHaptics(pads, bt_haptics_controller);
+		if(plan.stop_bt)
+			StopBtHaptics();
+		if(!plan.keep_wired)
+			DisconnectHaptics();
+		if(plan.start_bt_id >= 0)
+			QTimer::singleShot(BT_HAPTICS_START_DELAY_MS, this, [this, controller_id = plan.start_bt_id] { StartBtHaptics(controller_id); });
 	}
 
 	const auto available_controllers = ControllerManager::GetInstance()->GetAvailableControllers();
@@ -1512,7 +1532,7 @@ void StreamSession::UpdateGamepads()
 				if(controller->IsBluetoothDualSense())
 				{
 					// Let SDL finish the Bluetooth enhanced-report handshake first
-					QTimer::singleShot(1200, this, [this, controller_id] { StartBtHaptics(controller_id); });
+					QTimer::singleShot(BT_HAPTICS_START_DELAY_MS, this, [this, controller_id] { StartBtHaptics(controller_id); });
 					continue;
 				}
 				if(this->haptics_output > 0)

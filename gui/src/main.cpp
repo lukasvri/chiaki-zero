@@ -17,6 +17,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <settings.h>
 #include <adaptivebitrate.h>
 #include <host.h>
+#include <deviceplan.h>
 #include <playererror.h>
 #include <playertext.h>
 #include <controllermanager.h>
@@ -123,6 +124,7 @@ int real_main(int argc, char *argv[])
 		ok &= Settings::ImportSelfTest();
 		ok &= PlayerTextSelfTest();
 		ok &= PlayerErrorSelfTest();
+		ok &= DevicePlanSelfTest();
 		return ok ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();

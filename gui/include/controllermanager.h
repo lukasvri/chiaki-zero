@@ -72,6 +72,8 @@ class ControllerManager : public QObject
 		void AvailableControllersUpdated();
 		void ControllerMoved();
 		void AudioOutputDeviceAdded(const QString &name);
+		// An output device this app had open is gone. id: its SDL_AudioDeviceID
+		void AudioOutputDeviceRemoved(quint32 id);
 };
 
 class Controller : public QObject

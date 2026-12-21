@@ -44,6 +44,8 @@ set(SOURCE_FILES
 	src/settings.cpp
 	include/host.h
 	src/host.cpp
+	include/deviceplan.h
+	src/deviceplan.cpp
 	include/playererror.h
 	src/playererror.cpp
 	include/playertext.h

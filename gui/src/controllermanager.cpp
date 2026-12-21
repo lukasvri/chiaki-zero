@@ -352,6 +352,11 @@ void ControllerManager::HandleEvents()
 					emit AudioOutputDeviceAdded(name ? QString::fromUtf8(name) : QString());
 				}
 				break;
+			case SDL_AUDIODEVICEREMOVED:
+				// which is 0 for a device this app does not have open
+				if(!event.adevice.iscapture && event.adevice.which)
+					emit AudioOutputDeviceRemoved(event.adevice.which);
+				break;
 			case SDL_JOYAXISMOTION:
 			case SDL_JOYBUTTONDOWN:
 			case SDL_JOYBUTTONUP:
