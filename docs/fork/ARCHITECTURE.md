@@ -369,7 +369,8 @@ The renderer re-applies the preset after a profile switch or import.
   `[netquality] socket rcvbuf requested=N effective=M`.
 - **PSN connect** (ported from other forks):
   - `lib/src/session.c`: over PSN, waits for the control Login success instead of a 10 s Session-ID
-    timeout.
+    timeout. If the RUDP connection or the registration cannot be started, the session quits at once with
+    `CHIAKI_QUIT_REASON_PSN_REGIST_FAILED`.
   - `lib/src/remote/holepunch.c`: asynchronous UPnP (`upnp_wait_discovery` /
     `chiaki_holepunch_upnp_finish`); `state_cond` uses broadcast. It `#define`s `CURLSSLOPT_SCHANNEL_AIA`
     if the curl headers lack it.
@@ -568,7 +569,7 @@ notice per version. It never downloads.
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, the notice about a new version, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, the notice about a new version, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops. Missing icons and settings only give warnings | `test/qml/` |

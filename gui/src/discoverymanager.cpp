@@ -6,6 +6,7 @@
 
 #include <cstring>
 
+#include <QCoreApplication>
 #include <QTimer>
 
 #ifdef _WIN32
@@ -375,9 +376,10 @@ void DiscoveryManager::UpdateManualServices()
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(&log, "DiscoveryManager failed to init manual discovery service for host: %s with error %s", qPrintable(host), chiaki_error_string(err));
-			manual_services.remove(host);
+			delete manual_services.take(host);
 			continue;
 		}
+		s->service_active = true;
 	}
 }
 
@@ -419,6 +421,7 @@ void DiscoveryManager::Probe(const QString &address_in, int timeout_ms)
 		QMetaObject::invokeMethod(this, [this, address]() { emit ProbeFinished(address, false, DiscoveryHost()); }, Qt::QueuedConnection);
 		return;
 	}
+	p->service_active = true;
 	probes.insert(probe_id, p);
 	CHIAKI_LOGI(&log, "Probing %s for a PlayStation console", qPrintable(address));
 	QTimer::singleShot(timeout_ms, this, [this, probe_id]() { FinishProbe(probe_id, false, DiscoveryHost()); });
@@ -504,4 +507,41 @@ static void DiscoveryServiceHostsProbeCallback(ChiakiDiscoveryHost *hosts, size_
 		return;
 	ProbeService *p = reinterpret_cast<ProbeService *>(user);
 	DiscoveryManagerPrivate::DiscoveryServiceProbeHost(p->manager, p->probe_id, CreateHostsList(hosts, hosts_count).at(0));
+}
+
+bool DiscoverySelfTest()
+{
+	bool all = true;
+	auto report = [&all](const char *name, bool ok) {
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Discovery selftest %s: %s", name, ok ? "PASS" : "FAIL");
+	};
+
+	// What both searches of one address leave when their service could not start. A crash is the failure here.
+	delete new ManualService;
+	delete new ProbeService;
+	report("a service that never started is removed", true);
+
+#ifdef _WIN32
+	// Windows has no sockets before chiaki_lib_init, which the self-tests do not call, so nothing is sent and every
+	// search fails to start
+	chiaki_socket_t sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	report("no sockets", CHIAKI_SOCKET_IS_INVALID(sock));
+	if(!CHIAKI_SOCKET_IS_INVALID(sock))
+	{
+		CHIAKI_SOCKET_CLOSE(sock);
+		return false;
+	}
+	DiscoveryManager manager;
+	int answers = 0;
+	bool found = false;
+	QObject::connect(&manager, &DiscoveryManager::ProbeFinished, [&](const QString &, bool probe_found, const DiscoveryHost &) {
+		answers++;
+		found = found || probe_found;
+	});
+	manager.Probe(QStringLiteral("127.0.0.1"), 0);
+	QCoreApplication::processEvents();
+	report("a search that cannot start ends without a console", answers == 1 && !found);
+#endif
+	return all;
 }
