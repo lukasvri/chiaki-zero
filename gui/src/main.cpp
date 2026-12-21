@@ -113,11 +113,13 @@ int real_main(int argc, char *argv[])
 	if(argc == 2 && QByteArray(argv[1]) == "--test-stream-profiles")
 	{
 		QCoreApplication app(argc, argv);
-		const bool profiles = Settings::HomeAwaySelfTest();
-		const bool bitrate = AbrSelfTest();
-		const bool decoder = Settings::DecoderSelfTest();
-		const bool import = Settings::ImportSelfTest();
-		return profiles && bitrate && decoder && import ? 0 : 1;
+		// One per line, and every one runs even if an earlier one failed
+		bool ok = true;
+		ok &= Settings::HomeAwaySelfTest();
+		ok &= AbrSelfTest();
+		ok &= Settings::DecoderSelfTest();
+		ok &= Settings::ImportSelfTest();
+		return ok ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();
 	qRegisterMetaType<RegisteredHost>();
