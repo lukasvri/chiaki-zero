@@ -404,15 +404,37 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the RCAS hook at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window, one line each: Home/Away profiles, adaptive bitrate, decoder choice, settings import, log sanitizer. Uses temporary stores, never the real settings | `main.cpp` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
 | Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
 
 Session logs are written as `chiaki_session_*.log` in the `log` folder of the app's data directory
 (`%APPDATA%\Chiaki\Chiaki\log` on Windows); only the last 6 are kept.
 
+### Releases and upstream
+- `.github/workflows/release-windows.yaml` runs for a tag like `v1.2.3`. It refuses a tag that is already published
+  or belongs to another commit, tests the packaged app without the build tools in PATH, checks that the file version
+  of `chiaki.exe` is the tag (`CHIAKI_VERSION_OVERRIDE`), uploads to a draft, reads the draft back and publishes it.
+- Only `Chiaki-Zero-Windows-x64.zip` is published. Versions up to 2.2.0 put a bare `chiaki.exe` over the old one next
+  to old libraries; without an `.exe` in the release they open the download page.
+- `scripts/package-windows-x64.sh` fails when the exe, `COPYING`, `THIRD-PARTY.md` or `LICENSES/` is not in the zip.
+- `.github/workflows/sync-upstream.yaml` only reads. Red means that chiaki-ng has commits to merge by hand.
+
 ---
 
-## 11. Log tags
+## 11. Log rules and tags
+
+Players share their logs, so these rules hold at every level and with "Sanitize logs" off:
+- Keys, tokens, nonces, ids of the account, the console or the PSN session, and typed text are never written, also not
+  as a hexdump. HTTP headers go through `chiaki_log_http`, JSON through `chiaki_log_json` (`lib/src/log.c`). Both print
+  every name but only the values on their short list, so anything new from Sony is hidden until it is added there.
+- Control messages are dumped only for the types in `ctrl_message_payload_loggable` (`lib/src/ctrl.c`); others, and all
+  RUDP and stream messages, are logged as type and size.
+- `chiaki_log` checks its arguments like `printf`, and text from elsewhere as the format is a build error.
+- `SanitizeLogMessage` (`gui/src/sessionlog.cpp`) takes addresses and ids out of single lines on top of that, for the
+  session log, the registration log and the PSN console list, unless "Sanitize logs" is off.
+- `registReasonFromLog` (`gui/src/qmlbackend.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
+- Still open: `lib/src/takion.c` dumps packets it could not check or did not expect.
 
 | Tag | Written by |
 |---|---|
