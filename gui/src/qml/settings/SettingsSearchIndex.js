@@ -25,7 +25,7 @@ var entries = [
     // ---- Picture ----
     { page: "picture", rowId: "upscaling", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Upscaling"), keywords: "oppskalering skalering upscaler scaler picture profile render preset rcas sharpening fast balanced best bilde skarphet" },
     { page: "picture", rowId: "upscaleSharpness", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Sharpness"), keywords: "sharpness sharpen sharp soft blurry oversharp rcas balanced upscaling skarpheit skarphet skarp uskarp chiaki_exp_upscale_sharpness" },
-    { page: "picture", rowId: "sharpenMode", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Sharpening filter"), keywords: "sharpen filter clarity1440 rcas adaptive detail skarphetsfilter filter" },
+    { page: "picture", rowId: "sharpenMode", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Sharpening filter"), keywords: "sharpen filter zerobp clarity1440 rcas adaptive detail back-projection skarphetsfilter filter" },
     { page: "picture", rowId: "balancedUpscaler", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Scaling filter"), keywords: "scaling filter upscaler spline16 lanczos ewa sharp jinc skaleringsfilter" },
     { page: "picture", rowId: "customRenderer", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Custom renderer settings"), keywords: "libplacebo placebo custom fsr fsrcnnx deband tone mapping" },
     { page: "picture", rowId: "intelVsrMode", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Intel Super Resolution"), keywords: "intel vsr super resolution ai upscaling arc" },

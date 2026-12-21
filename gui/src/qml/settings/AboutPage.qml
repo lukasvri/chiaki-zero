@@ -29,7 +29,7 @@ SettingsPage {
         disconnectAction: 2, suspendAction: 0,
         // Picture
         videoPreset: 3, balancedUpscaler: "spline16", balancedChromaLanczos: false, balancedDeband: true,
-        upscaleSharpness: Chiaki.settings.upscaleSharpnessDefault, sharpenMode: "clarity", // constant in gui/src/settings.cpp
+        upscaleSharpness: Chiaki.settings.upscaleSharpnessDefault, sharpenMode: "zerobp", // constant in gui/src/settings.cpp
         intelVsrMode: 0, intelDenoise: 0, intelSharpen: 0, smoothFrames: false,
         windowType: 3, customResolutionWidth: 1920, customResolutionHeight: 1080, sZoomFactor: -1,
         fullscreenDoubleClick: false, hideCursor: true, vSyncEnabled: false, matchRefresh: true,

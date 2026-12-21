@@ -61,6 +61,7 @@
   <qresource prefix="/shaders">
     <file alias="FSR.glsl">shaders/FSR.glsl</file>
     <file alias="RCAS.glsl">shaders/RCAS.glsl</file>
+    <file alias="ZeroBP1440.glsl">shaders/ZeroBP1440.glsl</file>
     <file alias="Clarity1440.glsl">shaders/Clarity1440.glsl</file>
     <file alias="SSimSR.glsl">shaders/SSimSR.glsl</file>
     <file alias="EdgeDir1440.glsl">shaders/EdgeDir1440.glsl</file>
