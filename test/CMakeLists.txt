@@ -28,7 +28,8 @@ set(CHIAKI_UNIT_SOURCES
 				discovery.c
 				regist.c
 				packetstats.c
-				launchspec.c)
+				launchspec.c
+				senkusha.c)
 
 if(NOT CHIAKI_LIB_ENABLE_MBEDTLS)
 	list(APPEND CHIAKI_UNIT_SOURCES aia.c)

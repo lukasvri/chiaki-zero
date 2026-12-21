@@ -175,6 +175,7 @@ public:
     // PCI vendor of the Vulkan device that renders (0x8086 Intel, 0x10de NVIDIA, 0x1002 AMD); 0 before the
     // Vulkan device exists or with the OpenGL renderer.
     quint32 vulkanVendorId() const { return vk_device_props.vendorID; }
+    QString vulkanDeviceName() const { return QString::fromUtf8(vk_device_props.deviceName); }
     bool wasMaximized() const { return was_maximized; };
     bool isWindowAdjustable() const { return is_window_adjustable; }
     void setWindowAdjustable(bool adjustable) { is_window_adjustable = adjustable; }

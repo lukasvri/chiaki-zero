@@ -63,6 +63,10 @@ jobs:
           if [ "$fail" -ne 0 ]; then exit 1; fi
           echo "qrc files are consistent"
 
+      - name: Test per-PC recommendations (SystemAdvice.js)
+        shell: pwsh
+        run: node test/qml/systemadvice.test.mjs
+
       - name: Run qmllint
         working-directory: gui/src/qml
         run: |

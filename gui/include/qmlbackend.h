@@ -143,6 +143,9 @@ class QmlBackend : public QObject
     Q_PROPERTY(bool embeddedPsnLoginAvailable READ embeddedPsnLoginAvailable CONSTANT)
     // What this build/platform supports (Chiaki.caps.<key>); every key is always present, see caps().
     Q_PROPERTY(QVariantMap caps READ caps CONSTANT)
+    // What this PC is (GPU, display, Wi-Fi or wired) for the per-PC recommendations (SystemAdvice.js);
+    // see DetectSystemInfo. Settings calls refreshSystemInfo() when it opens.
+    Q_PROPERTY(QVariantMap systemInfo READ systemInfo NOTIFY systemInfoChanged)
     Q_PROPERTY(bool registrationActive READ registrationActive NOTIFY registrationActiveChanged)
     Q_PROPERTY(QString lastVideoPipeline READ lastVideoPipeline NOTIFY lastVideoPipelineChanged)
     Q_PROPERTY(QString videoPathDetail READ videoPathDetail NOTIFY lastVideoPipelineChanged)
@@ -195,6 +198,8 @@ public:
     QString psnSignInMessage() const { return psn_signin_message; }
     bool embeddedPsnLoginAvailable() const;
     QVariantMap caps() const;
+    QVariantMap systemInfo();
+    Q_INVOKABLE void refreshSystemInfo();
     bool registrationActive() const { return regist_active; }
     QString lastVideoPipeline() const { return last_video_pipeline; }
     QString videoPathDetail() const { return video_path_detail; }
@@ -330,6 +335,7 @@ public:
 
 signals:
     void sessionChanged(StreamSession *session);
+    void systemInfoChanged();
     void psnConnect(StreamSession *session, const QString &duid, const bool &ps5);
     void showPsnView();
     void connectStateChanged();
@@ -498,6 +504,7 @@ private:
     std::unique_ptr<FramePacer> frame_pacer;
     void setupFramePacer(unsigned int stream_fps);
     mutable QVariantMap caps_map;           // caps(), filled on first use
+    QVariantMap system_info;                // systemInfo(), filled on first use / refreshSystemInfo()
 #ifdef Q_OS_WIN
     bool intelRenderGpu() const;            // Intel decode choices: the Vulkan device, else DXGI adapter 0
     std::unique_ptr<IntelVpp> intel_vpp = std::make_unique<IntelVpp>();

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include "qmlsettings.h"
 #include "qmlmainwindow.h"
+#include "systeminfo.h"
 #include "streamsession.h"
 #include "controllermanager.h"
 #include "psnaccountid.h"
@@ -4505,6 +4506,29 @@ QVariantMap QmlBackend::caps() const
     m[QStringLiteral("upstreamBase")] = QStringLiteral("chiaki-ng 43728af");
     caps_map = m;
     return caps_map;
+}
+
+QVariantMap QmlBackend::systemInfo()
+{
+    if (system_info.isEmpty())
+        refreshSystemInfo();
+    return system_info;
+}
+
+void QmlBackend::refreshSystemInfo()
+{
+    const quint32 vk_vendor = window ? window->vulkanVendorId() : 0;
+    const QString vk_name = vk_vendor ? window->vulkanDeviceName() : QString();
+    QVariantMap m = DetectSystemInfo(window, vk_vendor, vk_name);
+    if (m == system_info)
+        return;
+    system_info = m;
+    qCInfo(chiakiGui).noquote() << "[system]" << m.value(QStringLiteral("gpuVendor")).toString()
+        << m.value(QStringLiteral("gpuName")).toString()
+        << QStringLiteral("%1x%2@%3Hz").arg(m.value(QStringLiteral("displayWidth")).toInt())
+               .arg(m.value(QStringLiteral("displayHeight")).toInt()).arg(m.value(QStringLiteral("displayHz")).toInt())
+        << "link=" + m.value(QStringLiteral("link")).toString();
+    emit systemInfoChanged();
 }
 
 int QmlBackend::kbmNormaliseScanCode(int nativeScanCode) const
