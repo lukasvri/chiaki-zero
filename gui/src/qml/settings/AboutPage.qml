@@ -5,6 +5,7 @@ import QtQuick.Controls
 import org.streetpea.chiaking
 
 import "../ui"
+import "../ui/StreamProfiles.js" as StreamProfiles
 import "../controls" as C
 
 // Settings > About: version and licence, log folder and restore defaults; logging options, user
@@ -20,10 +21,7 @@ SettingsPage {
     // controller mappings, custom renderer (libplacebo) settings and the welcome-screen state.
     readonly property var defaults: ({
         // Stream (Home = Local, Away = Remote; both on the Recommended profile)
-        resolutionLocalPS5: 4, resolutionRemotePS5: 4, fpsLocalPS5: 60, fpsRemotePS5: 60,
-        bitrateLocalPS5: 120000, bitrateRemotePS5: 120000, codecLocalPS5: 1, codecRemotePS5: 1,
-        autoBitrateLocal: false, autoBitrateRemote: true,
-        streamProfileLocalPS5: "recommended", streamProfileRemotePS5: "recommended", locationMode: 0,
+        locationMode: 0,
         resolutionLocalPS4: 3, resolutionRemotePS4: 3, fpsLocalPS4: 60, fpsRemotePS4: 60,
         bitrateLocalPS4: 0, bitrateRemotePS4: 0,
         disconnectAction: 2, suspendAction: 0,
@@ -75,6 +73,8 @@ SettingsPage {
                 ++count;
             }
         }
+        StreamProfiles.apply(s, "recommended", "home");
+        StreamProfiles.apply(s, "recommended", "away");
         Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.HighQualitySpatial;
         // Stored adaptive-bitrate values belong to the old maximum: start both places fresh.
         s.forgetAdaptiveBitrate("home");

@@ -2288,10 +2288,10 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 		return;
 	}
 
-	QByteArray buf((int)(samples_count * audio_out_sample_size), 0);
 	bool drop_frame = false;
 	bool pad_frame = false;
 	size_t compress_frames = 0; // backlog: play this frame slightly faster (see below)
+	Uint32 sdl_queued = 0;
 
 	{
 		// [audio] stats: how much audio waits before it is heard, how evenly packets arrive, gaps.
@@ -2303,7 +2303,7 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 			QMutexLocker locker(&audio_out_ring_mutex);
 			ring_fill = audio_out_ring_fill;
 		}
-		const Uint32 sdl_queued = SDL_GetQueuedAudioSize(audio_out);
+		sdl_queued = SDL_GetQueuedAudioSize(audio_out);
 		const double queued_ms = (sdl_queued + ring_fill) / bytes_per_ms;
 		if(audio_stat_last_push_us && sdl_queued == 0 && ring_fill == 0)
 		{
@@ -2458,9 +2458,8 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 		return;
 	}
 
-	// qDebug() << "Audio queue" << (SDL_GetQueuedAudioSize(audio_out) / audio_out_sample_size / samples_count) * 10 << "ms";
 	// If the SDL queue runs away, drop the stale backlog and resume from the latest frame.
-	if(SDL_GetQueuedAudioSize(audio_out) > AudioOutClearBytes())
+	if(sdl_queued > AudioOutClearBytes())
 	{
 		CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
 		SDL_ClearQueuedAudio(audio_out);
@@ -2471,10 +2470,18 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 		audio_out_ring_fill = 0;
 		audio_out_overflow_logged = false;
 	}
+	const int buf_bytes = (int)(samples_count * audio_out_sample_size);
+	QByteArray buf;
 	if(audio_volume < SDL_MIX_MAXVOLUME)
+	{
+		buf.fill(0, buf_bytes);
 		SDL_MixAudioFormat((uint8_t *)buf.data(), (uint8_t *)og_buf, AUDIO_S16SYS, buf.size(), audio_volume);
+	}
 	else
-		memcpy(buf.data(), og_buf, (size_t)buf.size());
+	{
+		buf.resize(buf_bytes);
+		memcpy(buf.data(), og_buf, (size_t)buf_bytes);
+	}
 	if(audio_splice_pending)
 	{
 		// After a dropped frame: add the step between the last queued sample and this frame's first sample,

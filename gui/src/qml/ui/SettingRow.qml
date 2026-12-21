@@ -22,8 +22,8 @@ import "."
 // Delete/Backspace or controller Square (Key_No), when not accepted by the control, emit
 // resetRequested() while the row is modified.
 //
-// recommendedText / recommendedValue: a "Recommended: X" pill, shown as "✓ Recommended" while
-// value == recommendedValue. location ("home" | "away"): a Home / Away pill next to the title for
+// The control shows the saved selection. Compare it with a named profile or a different suggested
+// value under the help text. location ("home" | "away"): a Home / Away pill next to the title for
 // settings that exist once per place. note: an extra caption under the help (status, warnings).
 // When the row is narrower than 760*s (big Windows scaling) the control moves under the text.
 FocusScope {
@@ -43,6 +43,7 @@ FocusScope {
     property var recommendedValue: undefined
     property string recommendedText: ""
     property string recommendedSource: ""   // "" = "Recommended"; else e.g. the chosen profile name
+    property string recommendedReason: ""   // why the recommendation fits this PC (SystemAdvice.js), always shown
     property string location: ""            // "" | "home" | "away"
     property string note: ""
     property color noteColor: Theme.textSubtle
@@ -184,7 +185,10 @@ FocusScope {
                     iconSize: Theme.iconS
                     iconSource: "qrc:/icons/reset.svg"
                     onClicked: row.resetRequested()
-                    tooltip: row.defaultText.length > 0
+                    tooltip: row.recommendedSource.length > 0 && row.defaultText.length > 0
+                        && row.valuesEqual(row.defaultValue, row.recommendedValue)
+                        ? qsTr("Restore %1 (%2)").arg(row.recommendedSource).arg(row.defaultText)
+                        : row.defaultText.length > 0
                         ? qsTr("Reset to default (%1)").arg(row.defaultText)
                         : qsTr("Reset to default")
                 }
@@ -209,11 +213,25 @@ FocusScope {
                 Layout.fillWidth: true
             }
             RecommendedBadge {
-                visible: row.recommendedText.length > 0 && !row.overridden
-                text: row.recommendedText
+                visible: !row.overridden && row.recommendedText.length > 0
+                    && row.recommendedValue !== undefined && row.value !== undefined
+                    && (row.recommendedSource.length > 0 || !row.recommendedMatches)
+                suggestion: row.recommendedText
+                isDefault: row.defaultValue !== undefined && row.valuesEqual(row.defaultValue, row.recommendedValue)
+                defaultText: row.defaultText
+                Layout.fillWidth: true
                 matches: row.recommendedMatches
                 source: row.recommendedSource
                 Layout.topMargin: 2
+            }
+            Label {
+                visible: !row.overridden && row.recommendedReason.length > 0
+                text: qsTr("For this PC: %1").arg(row.recommendedReason)
+                textFormat: Text.PlainText
+                font.pixelSize: Theme.fontCaption
+                color: row.enabled ? Theme.textSubtle : Theme.textDisabled
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
             Label {
                 visible: row.defaultText.length > 0 && !row.overridden && row.recommendedText.length === 0

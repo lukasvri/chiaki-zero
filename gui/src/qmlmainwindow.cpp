@@ -3098,6 +3098,7 @@ void QmlMainWindow::setVideoPreset(VideoPreset preset)
 
 void QmlMainWindow::setSettings(Settings *new_settings)
 {
+    finishVulkanVideoStartup();
     settings = new_settings;
     QString profile = settings->GetCurrentProfile();
     qCCritical(chiakiGui) << "Current Profile: " << profile;
@@ -3189,7 +3190,7 @@ void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
         bool deband_log = deband;
         if (video_preset == VideoPreset::Fast) {
             preset_name = QStringLiteral("fast");
-            scaler_name = QStringLiteral("bilinear");
+            scaler_name = QStringLiteral("bicubic");
             chroma_log = false;
             deband_log = false;
         } else if (video_preset == VideoPreset::HighQualitySpatial) {
@@ -3232,7 +3233,7 @@ QString QmlMainWindow::renderChainLabel() const
     if (!(f & RenderValid)) {
         // No frame rendered yet: the preset's plan.
         switch (video_preset) {
-        case VideoPreset::Fast: return pct ? QStringLiteral("bilinear + RCAS %1 %").arg(pct) : QStringLiteral("bilinear");
+        case VideoPreset::Fast: return pct ? QStringLiteral("bicubic + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral("bicubic");
         case VideoPreset::Custom: return QStringLiteral("custom");
         default: break;
         }
@@ -3242,7 +3243,7 @@ QString QmlMainWindow::renderChainLabel() const
             : video_preset == VideoPreset::HighQuality ? "high quality (libplacebo)" : "default (libplacebo)";
         QString s = QString::fromLatin1(name);
         if (slider)
-            s += pct ? QStringLiteral(" + RCAS %1 %").arg(pct) : QStringLiteral(" (no sharpening)");
+            s += pct ? QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral(" (no sharpening)");
         return s;
     }
     const char *up = render_upscaler_name.load(std::memory_order_acquire);
@@ -3300,11 +3301,16 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(QGuiApplication::instance(), &QGuiApplication::quit, Qt::QueuedConnection);
         return;
     }
-    if (!pending_renderer_fallback_reason.isEmpty()) {
-        const QString reason = pending_renderer_fallback_reason;
-        pending_renderer_fallback_reason.clear();
+    if (!renderer_fallback_reason.isEmpty()) {
         QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
-                                  Q_ARG(QVariant, QVariant::fromValue(reason)));
+                                  Q_ARG(QVariant, QVariant::fromValue(renderer_fallback_reason)));
+    } else if (qEnvironmentVariableIsSet("CHIAKI_DECODER_FALLBACK_NOTICE")) {
+        // Relaunched by handleVulkanDeviceLost after Vulkan video decode lost the device (renderer kept).
+        const QString notice = qEnvironmentVariable("CHIAKI_DECODER_FALLBACK_NOTICE");
+        qunsetenv("CHIAKI_DECODER_FALLBACK_NOTICE"); // not for processes this one starts
+        QMetaObject::invokeMethod(quick_item, "showInfoDialog",
+                                  Q_ARG(QVariant, QVariant::fromValue(tr("Video decoder changed"))),
+                                  Q_ARG(QVariant, QVariant::fromValue(notice)));
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
@@ -5121,6 +5127,7 @@ AVBufferRef *QmlMainWindow::vulkanHwDeviceCtx()
     if (render_backend != RenderBackend::Vulkan)
         return nullptr;
 
+    guardVulkanVideoStartup();
     if (vulkan_hw_dev_ctx || vk_decode_queue_index < 0)
         return vulkan_hw_dev_ctx;
 
@@ -5236,6 +5243,7 @@ AVBufferRef *QmlMainWindow::d3d11HwDeviceCtx()
 #ifdef Q_OS_WIN
     if (render_backend != RenderBackend::Vulkan || !placebo_vulkan)
         return nullptr;
+    guardVulkanVideoStartup();
     if (d3d11_hw_dev_ctx && D3D11VkBridge::D3D11DeviceUsable(d3d11_hw_dev_ctx))
         return d3d11_hw_dev_ctx;
     av_buffer_unref(&d3d11_hw_dev_ctx); // removed device (TDR): make a new one
@@ -5421,7 +5429,7 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 
     auto fallbackToOpenGL = [&](const QString &reason) {
         qCWarning(chiakiGui) << "Vulkan renderer initialization failed, falling back to OpenGL:" << reason;
-        pending_renderer_fallback_reason = reason;
+        renderer_fallback_reason = reason;
         // Vulkan was given up on without a crash, so the next launch shouldn't count this one
         settings->SetVulkanStartupPending(false);
         settings->Sync();
@@ -5454,11 +5462,10 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         }
 
         if (settings->GetVulkanStartupPending()) {
-            // The last launch closed before Vulkan showed a frame, which is how a crash inside the
-            // Vulkan driver or a third-party Vulkan layer looks; keep OpenGL until switched back
+            // A pending marker means an unclean exit, not proof of a driver fault.
             settings->SetRenderBackend(RenderBackend::OpenGL);
-            fallbackToOpenGL(tr("%1 closed while starting Vulkan last time, so it now uses OpenGL. "
-                                "You can switch back under Settings > Video > Renderer Backend.").arg(AppDisplayName()));
+            fallbackToOpenGL(tr("%1 closed unexpectedly during Vulkan or video startup. OpenGL is now saved. "
+                                "To retry Vulkan, go to Settings > Advanced > Renderer.").arg(AppDisplayName()));
             goto renderer_backend_ready;
         }
         settings->SetVulkanStartupPending(true);
@@ -5683,6 +5690,13 @@ renderer_backend_ready:
         qml_engine->setIncubationController(quick_window->incubationController());
     connect(qml_engine, &QQmlEngine::quit, this, &QWindow::close);
 
+#ifdef Q_OS_WIN
+    if (render_backend == RenderBackend::Vulkan) {
+        vulkan_video_startup_timer = new QTimer(this);
+        vulkan_video_startup_timer->setSingleShot(true);
+        connect(vulkan_video_startup_timer, &QTimer::timeout, this, &QmlMainWindow::finishVulkanVideoStartup);
+    }
+#endif
     backend = new QmlBackend(settings, this);
     stats_overlay_widget = new StatsOverlayWidget(this, backend);
     present_stats_timer = new QTimer(this);
@@ -5692,6 +5706,10 @@ renderer_backend_ready:
         const bool preserve_startup_warmup = s && startup_warmup_preserve_next_session_change;
         startup_warmup_preserve_next_session_change = false;
         session = s;
+        if (s)
+            guardVulkanVideoStartup();
+        else
+            finishVulkanVideoStartup();
         stream_session_active.storeRelease(s ? 1 : 0);
         // reconnectSession(): the old session ended, the new one follows. Keep the monitor refresh
         // match, fullscreen and the stream window geometry (decision A12).
@@ -7018,11 +7036,37 @@ void QmlMainWindow::endFrame()
         logQuickReleaseStats(quick_release_after_us, quick_release_after_us - quick_release_begin_us);
 }
 
+// A working menu does not exercise Windows video decode or D3D11 texture import.
+// Re-arm the durable marker for device setup and the first seconds of streaming.
+void QmlMainWindow::guardVulkanVideoStartup()
+{
+    if (!vulkan_video_startup_timer)
+        return;
+    if (!vulkan_video_startup_timer->isActive()) {
+        settings->SetVulkanStartupPending(true);
+        settings->Sync();
+    }
+    vulkan_video_startup_timer->start(15000);
+}
+
+void QmlMainWindow::finishVulkanVideoStartup()
+{
+    if (!vulkan_video_startup_timer)
+        return;
+    vulkan_video_startup_timer->stop();
+    if (vulkan_startup_confirmed.loadAcquire() && settings->GetVulkanStartupPending()) {
+        settings->SetVulkanStartupPending(false);
+        settings->Sync();
+    }
+}
+
 void QmlMainWindow::confirmVulkanStartup()
 {
     if (render_backend != RenderBackend::Vulkan || vulkan_startup_confirmed.fetchAndStoreRelaxed(1) != 0)
         return;
     QMetaObject::invokeMethod(this, [this]() {
+        if (vulkan_video_startup_timer && vulkan_video_startup_timer->isActive())
+            return;
         settings->SetVulkanStartupPending(false);
         settings->Sync();
     }, Qt::QueuedConnection);
@@ -7038,6 +7082,23 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
         qCWarning(chiakiGui) << "Vulkan video decode was active when the device was lost; using d3d11va from now on"
                              << "(registry settings/intel_vk_decode_failed, CHIAKI_VK_DECODE=1 overrides)";
         settings->SetIntelVkDecodeFailed(true);
+        // The decoder lost the device, not the renderer (2026-12-21 log: 5 ms after the first decoded frame).
+        // Relaunch with Vulkan and Direct3D 11 decode instead of OpenGL with a CPU copy of every frame. Only when
+        // "auto" chose Vulkan decode for the current session: forced on (Always, CHIAKI_VK_DECODE=1, decoder
+        // "vulkan") the next session would decode with Vulkan again.
+        if (intel_auto_vulkan_decode.load()) {
+            // The video-startup marker is still pending this early; it would save OpenGL for good.
+            settings->SetVulkanStartupPending(false);
+            settings->Sync();
+            handleVulkanRendererFallback(
+                tr("Video decoding crashed the GPU driver"),
+                tr("Vulkan video decoding made the Intel GPU driver lose the device. %1 restarts with the Vulkan renderer "
+                   "and decodes with Direct3D 11 from now on. Connect again to continue.\n\nReason: %2").arg(AppDisplayName(), reason),
+                tr("Vulkan video decoding made the Intel GPU driver lose the device, so %1 now decodes with Direct3D 11 "
+                   "(the Vulkan renderer stays on). Connect again to continue. Reason: %2").arg(AppDisplayName(), reason),
+                false);
+            return;
+        }
         settings->Sync();
     }
 #endif
@@ -7047,7 +7108,8 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
         tr("Vulkan device was lost. OpenGL is being used for this launch only. Reason: %1").arg(reason));
 }
 
-void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason)
+void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason,
+                                                 bool relaunch_with_opengl)
 {
     if (render_backend != RenderBackend::Vulkan)
         return;
@@ -7072,7 +7134,7 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
     if (buffered_pace_thread)
         buffered_pace_thread->disarm();
 
-    QMetaObject::invokeMethod(this, [this, title, message, fallback_reason]() {
+    QMetaObject::invokeMethod(this, [this, title, message, fallback_reason, relaunch_with_opengl]() {
         if (backend) {
             QMetaObject::invokeMethod(backend,
                                       "sessionError",
@@ -7086,11 +7148,19 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
         process.setProgram(QCoreApplication::applicationFilePath());
         process.setArguments(QCoreApplication::arguments().mid(1));
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"), QStringLiteral("1"));
-        env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"), fallback_reason);
+        if (relaunch_with_opengl) {
+            env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"), QStringLiteral("1"));
+            env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"), fallback_reason);
+        } else {
+            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
+            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
+            env.insert(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"), fallback_reason);
+        }
         process.setProcessEnvironment(env);
         if (!process.startDetached())
-            qCCritical(chiakiGui) << "Failed to relaunch with OpenGL after Vulkan renderer failure";
+            qCCritical(chiakiGui) << "Failed to relaunch after Vulkan device loss, OpenGL:" << relaunch_with_opengl;
+        else if (!relaunch_with_opengl)
+            settings->ReleaseVulkanStartupMarker(); // the new process owns the marker; teardown here must not clear it
 
         QTimer::singleShot(0, QGuiApplication::instance(), &QGuiApplication::quit);
     }, Qt::QueuedConnection);
@@ -7323,11 +7393,14 @@ void QmlMainWindow::render()
     const PlaceboUpscaler configured_upscaler = settings->GetPlaceboUpscaler();
     switch (video_preset) {
     case VideoPreset::Fast: {
-        // Fast: the least GPU work. Plain bilinear for luma and chroma, no sigmoid and no deband; RCAS at the
-        // sharpness slider (below) still sharpens. Dithering stays (cheap; avoids banding on the 8-bit output).
+        // Fast: lowest GPU work while keeping HUD text and edges clean in motion.
+        // 4-tap bicubic upscaler + Hermite downscaler, no sigmoid and no deband;
+        // output sharpening still applies at the sharpness slider.
         static const struct pl_render_params fast_params = []() {
             struct pl_render_params p = pl_render_default_params;
-            p.upscaler = &pl_filter_bilinear;
+            const struct pl_filter_config *bicubic = pl_find_filter_config("bicubic", PL_FILTER_UPSCALING);
+            p.upscaler = bicubic ? bicubic : &pl_filter_bilinear;
+            p.downscaler = &pl_filter_hermite;
             p.plane_upscaler = &pl_filter_bilinear;
             p.sigmoid_params = nullptr;
             p.deband_params = nullptr;
@@ -7370,6 +7443,9 @@ void QmlMainWindow::render()
             // refreshBalancedScalerCache() on the GUI thread instead of being looked up per frame.
             const struct pl_filter_config *up_cfg = balanced_upscaler_cfg.load(std::memory_order_acquire);
             balanced_params.upscaler = up_cfg ? up_cfg : &pl_filter_spline16;
+            balanced_params.downscaler = &pl_filter_hermite;
+            // Suppress negative-lobe halo shimmer on thin foliage/wires during camera pans.
+            balanced_params.antiringing_strength = pl_filter_config_eq(balanced_params.upscaler, &pl_filter_spline16) ? 0.35f : 0.60f;
             balanced_params.plane_upscaler = balanced_chroma_lanczos.load(std::memory_order_acquire) ? nullptr : &pl_filter_bilinear;
             // Deband (settings balancedDeband, default on): libplacebo's default deband removes the stripes the
             // PS5's 8-bit stream leaves in dark skies (user screenshot 2026-12-06). Offline on the city/bamboo
@@ -7398,9 +7474,12 @@ void QmlMainWindow::render()
         // chroma-from-luma hook and the RCAS overshoot clamp: +0.25 dB over the old Best, halo -53 %.
         static struct pl_render_params best_params = []() {
             struct pl_render_params p = pl_render_default_params;
+            // Verified #1 in 1080p->1440p A/B benchmark: lanczos + AR 0.65 beats ewa_lanczossharp by +0.80 dB
+            // PSNR-Y (+0.64 dB diagonal edges) at ~3x lower GPU cost.
             p.upscaler = &pl_filter_lanczos;
+            p.downscaler = &pl_filter_hermite;
             p.plane_upscaler = &pl_filter_bilinear;
-            p.antiringing_strength = 0.5f;
+            p.antiringing_strength = 0.65f;
             return p;
         }();
         static const struct pl_deband_params best_deband_params = []() {

@@ -212,6 +212,7 @@ class Settings : public QObject
 
 	private:
 		QSettings settings;
+		bool rendererRestarted = false;
 		QSettings default_settings;
 		QSettings placebo_settings;
 		QString time_format;
@@ -537,16 +538,27 @@ class Settings : public QObject
 		/**
 		 * Home or Away for a connection: returns true for Away. Location mode 1/2 force it (reason "forced");
 		 * otherwise Home only without a PSN duid and with a private non-Tailscale host address (reason "lan"),
-		 * else Away (reason "psn" with a duid, "tailscale" for 100.64.0.0/10 or fd7a:115c:a1e0::/48,
+		 * else Away (reason "psn" with a duid, "tailscale" for a Tailscale address or subnet route,
 		 * "internet" for other addresses).
 		 */
 		bool ResolveLocation(const QString &duid, const QString &host, QString *reason = nullptr) const;
-		static bool ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason = nullptr);
+		static bool ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason = nullptr,
+				const QString &source = {});
 		static bool IsLocalAddress(const QString &host);
 		static bool IsTailscaleAddress(const QString &host);
 		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,
 		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
 		static bool HomeAwaySelfTest();
+		/**
+		 * Intel on Windows, decoder "auto": use Vulkan video decode? effective_mode is
+		 * GetEffectiveVulkanDecodeMode() (0 automatic, 1 always, 2 never), exp_set whether chiaki_exp.txt or
+		 * the environment set CHIAKI_VK_DECODE, failed_before GetIntelVkDecodeFailed(). Automatic means
+		 * Direct3D 11 decode with the D3D11 -> Vulkan bridge: Vulkan decode lost the GPU device on Intel's
+		 * Windows driver (laptop log, v2.1.1, 2026-12-21). reason (optional) says why, for the log.
+		 */
+		static bool IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason = nullptr);
+		/** --test-stream-profiles: IntelVulkanDecodeChoice cases, logs "Decoder selftest ...: PASS/FAIL". */
+		static bool DecoderSelfTest();
 
 		// Adaptive bitrate per place: the configured bitrate is the cap; after a session with repeated
 		// bitrate-related loss the next session asks for less (see adaptivebitrate.h).
@@ -588,7 +600,13 @@ class Settings : public QObject
 		// Set while Vulkan starts up and cleared once it has shown a frame, so a launch that
 		// crashed inside the Vulkan driver or a Vulkan layer can be told apart on the next one
 		bool GetVulkanStartupPending() const { return settings.value("settings/vulkan_startup_pending", false).toBool(); }
-		void SetVulkanStartupPending(bool pending) { settings.setValue("settings/vulkan_startup_pending", pending); }
+		// After a successful restart, only the replacement process may clear its startup marker.
+		void ReleaseVulkanStartupMarker() { rendererRestarted = true; }
+		void SetVulkanStartupPending(bool pending)
+		{
+			if(!rendererRestarted)
+				settings.setValue("settings/vulkan_startup_pending", pending);
+		}
 		void Sync();
 
 		float GetZoomFactor() const;

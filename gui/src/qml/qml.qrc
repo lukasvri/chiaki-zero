@@ -35,6 +35,7 @@
     <file>ui/bg_dither_055.png</file>
     <file>ui/bg_dither_060.png</file>
     <file>ui/StreamProfiles.js</file>
+    <file>ui/SystemAdvice.js</file>
     <file>ui/AppButton.qml</file>
     <file>ui/GlyphHint.qml</file>
     <file>ui/HintBar.qml</file>

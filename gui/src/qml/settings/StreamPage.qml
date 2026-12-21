@@ -8,13 +8,14 @@ import "../ui"
 import "../ui/StreamProfiles.js" as StreamProfiles
 import "../ui/SettingText.js" as SettingText
 import "../ui/AbrText.js" as AbrText
+import "../ui/SystemAdvice.js" as SystemAdvice
 import "../controls" as C
 
 // Settings > Stream: Home and Away each have their own stream profile, frame rate, maximum bitrate,
 // codec, resolution and adaptive bitrate. "Settings for" chooses which place the rows edit (kept in
 // the dialog as shell.editLocation). Home = the PS5 is found on your own network; Away = internet / PSN.
-// Shown by default: Settings for, Stream profile, Frame rate, Maximum bitrate and When you disconnect.
-// Codec, resolution, adaptive bitrate, Copy / Choose Home or Away, the Wi-Fi warning, sleep and PS4
+// Shown by default: Settings for, Stream profile, Frame rate, Maximum bitrate, Adaptive bitrate, Choose Home or Away and When you disconnect.
+// Codec, resolution, Copy, the Wi-Fi warning, sleep and PS4
 // live in the folded ExpertSection (search unfolds it; rowIds are unchanged).
 SettingsPage {
     id: page
@@ -39,9 +40,37 @@ SettingsPage {
     // Values of the profile this place is based on: the pills, defaults and reset arrows follow the chosen
     // profile, so a place on "30 fps games" or "Weak connection" does not look wrongly set.
     readonly property var recommended: StreamProfiles.profileValues(profileBase, loc)
-    readonly property bool onProfile: profileBase !== "recommended"
-    readonly property string profileSource: onProfile ? StreamProfiles.profileLabel(profileBase) : ""
+    readonly property string profileSource: StreamProfiles.profileLabel(profileBase)
     readonly property bool openGl: Chiaki.settings.rendererBackend === 1
+    // Per-PC recommendations (GPU, display, Wi-Fi or wired): SystemAdvice.js, Chiaki.systemInfo.
+    readonly property var sys: Chiaki.systemInfo
+    readonly property var profileAdvice: SystemAdvice.streamProfile(sys, loc)
+    readonly property var pcPlan: SystemAdvice.plan(sys, {
+        videoPreset: Chiaki.settings.videoPreset,
+        d3d11VkBridge: Chiaki.caps.d3d11Bridge ? Chiaki.settings.d3d11VkBridge : undefined,
+        vulkanDecodeMode: Chiaki.settings.intelGpu ? Chiaki.settings.vulkanDecodeMode : undefined,
+        matchRefresh: Chiaki.caps.displayRefreshMatch ? Chiaki.settings.matchRefresh : undefined,
+        homeProfile: StreamProfiles.isCustom(Chiaki.settings, "home") ? "custom" : StreamProfiles.base(Chiaki.settings, "home"),
+        awayProfile: StreamProfiles.isCustom(Chiaki.settings, "away") ? "custom" : StreamProfiles.base(Chiaki.settings, "away")
+    })
+    Component.onCompleted: Chiaki.refreshSystemInfo()
+    function applyPcPlan() {
+        for (const c of page.pcPlan) {
+            switch (c.key) {
+            case "videoPreset":
+                Chiaki.settings.videoPreset = c.value;
+                Chiaki.window.videoPreset = c.value === 0 ? ChiakiWindow.VideoPreset.Fast
+                    : (c.value === 4 ? ChiakiWindow.VideoPreset.HighQualityAdvancedSpatial
+                                     : ChiakiWindow.VideoPreset.HighQualitySpatial);
+                break;
+            case "d3d11VkBridge": Chiaki.settings.d3d11VkBridge = c.value; break;
+            case "vulkanDecodeMode": Chiaki.settings.vulkanDecodeMode = c.value; break;
+            case "matchRefresh": Chiaki.settings.matchRefresh = c.value; break;
+            case "homeProfile": StreamProfiles.apply(Chiaki.settings, c.value, "home"); break;
+            case "awayProfile": StreamProfiles.apply(Chiaki.settings, c.value, "away"); break;
+            }
+        }
+    }
     readonly property bool hasPs4Host: {
         const hosts = Chiaki.settings.registeredHosts;
         for (let i = 0; i < hosts.length; ++i) {
@@ -195,15 +224,57 @@ SettingsPage {
         }
     }
 
+    // ---------------- This PC: what was detected and one button for its recommendations ----------------
+    SettingCard {
+        title: qsTr("This PC")
+
+        SettingRow {
+            rowId: "thisPc"
+            title: SystemAdvice.summary(page.sys) || qsTr("This PC")
+            help: page.pcPlan.length > 0
+                ? qsTr("Some settings differ from what suits this PC's GPU, display and network:")
+                : qsTr("Your settings match what suits this PC's GPU, display and network.")
+            note: page.pcPlan.map((c) => "• " + c.label).join("\n")
+            noteColor: Theme.textSubtle
+            controlWidth: 300 * Theme.s
+            AppButton {
+                anchors.right: parent.right
+                visible: page.pcPlan.length > 0
+                kind: "primary"
+                text: qsTr("Use recommended for this PC")
+                onClicked: page.applyPcPlan()
+            }
+        }
+    }
+
     // ---------------- Stream (the few rows a player needs) ----------------
     SettingCard {
         title: qsTr("Stream")
         location: page.loc
 
         SettingRow {
+            rowId: "locationMode"
+            title: qsTr("Choose Home or Away")
+            help: qsTr("Automatic uses Home for local play and Away for internet or Tailscale. Choose Always Away if your VPN is detected as Home.")
+            applies: "next"
+            value: Chiaki.settings.locationMode
+            defaultValue: 0
+            defaultText: qsTr("Automatic")
+            recommendedValue: 0
+            recommendedText: qsTr("Automatic")
+            onResetRequested: Chiaki.settings.locationMode = 0
+            C.ComboBox {
+                width: parent.width
+                model: [qsTr("Automatic"), qsTr("Always Home"), qsTr("Always Away")]
+                currentIndex: Chiaki.settings.locationMode
+                onActivated: (index) => Chiaki.settings.locationMode = index
+            }
+        }
+
+        SettingRow {
             rowId: "settingsFor"
             title: qsTr("Settings for")
-            help: qsTr("Home is used when your PS5 is found on your own network; Away is used over the internet (PSN). Each has its own settings.")
+            help: qsTr("Select which settings to edit. Choose Home or Away controls which settings are used when you connect.")
             note: page.lastStreamText()
             controlWidth: 400 * Theme.s
             SegmentedControl {
@@ -218,14 +289,15 @@ SettingsPage {
             rowId: "streamProfile"
             title: SettingText.title("streamProfile")
             help: SettingText.help("streamProfile")
-            note: page.custom ? StreamProfiles.customText(Chiaki.settings, page.loc)
-                              : StreamProfiles.description(page.profileBase)
+            note: StreamProfiles.explain(Chiaki.settings, page.loc)
             noteColor: page.custom ? Theme.warning : Theme.textSubtle
             location: page.loc
             applies: "next"
             value: page.custom ? "custom" : page.profileBase
-            recommendedValue: "recommended"
-            recommendedText: SettingText.recommended("streamProfile")
+            // No PC advice on "30 fps games": that profile is picked for a game, not for the PC.
+            recommendedValue: page.profileBase === "fps30" ? undefined : page.profileAdvice.value
+            recommendedText: page.profileBase === "fps30" ? "" : page.profileAdvice.text
+            recommendedReason: page.profileBase === "fps30" ? "" : page.profileAdvice.reason
             controlWidth: 480 * Theme.s
             ColumnLayout {
                 width: parent.width
@@ -258,7 +330,7 @@ SettingsPage {
             defaultValue: page.recommended.fps
             defaultText: page.recommended.fps + " fps"
             recommendedValue: page.recommended.fps
-            recommendedText: page.onProfile ? qsTr("%1 fps").arg(page.recommended.fps) : SettingText.recommended("fps")
+            recommendedText: qsTr("%1 fps").arg(page.recommended.fps)
             recommendedSource: page.profileSource
             onResetRequested: page.setValue("fps", page.recommended.fps)
             SegmentedControl {
@@ -280,7 +352,6 @@ SettingsPage {
             defaultValue: page.recommended.kbps
             defaultText: StreamProfiles.mbpsText(page.recommended.kbps)
             recommendedValue: page.recommended.kbps
-            // straight from the profile table, so the pill always matches the profile (Home and Away 120 Mbps)
             recommendedText: StreamProfiles.mbpsText(page.recommended.kbps)
             recommendedSource: page.profileSource
             controlWidth: 480 * Theme.s
@@ -291,6 +362,38 @@ SettingsPage {
                 currentIndex: StreamProfiles.bitrateSteps.indexOf(page.vals.kbps)
                 startIndex: StreamProfiles.nearestStep(page.vals.kbps)
                 onActivated: (i) => page.setValue("kbps", StreamProfiles.bitrateSteps[i])
+            }
+        }
+
+        SettingRow {
+            rowId: "autoBitrate"
+            title: SettingText.title("autoBitrate")
+            help: SettingText.help("autoBitrate")
+            note: AbrText.status(Chiaki.settings, page.loc)
+            location: page.loc
+            applies: "next"
+            value: page.vals.abr
+            defaultValue: page.recommended.abr
+            defaultText: page.recommended.abr ? qsTr("On") : qsTr("Off")
+            recommendedValue: page.recommended.abr
+            recommendedText: page.recommended.abr ? qsTr("On") : qsTr("Off")
+            recommendedSource: page.profileSource
+            controlWidth: 360 * Theme.s
+            onResetRequested: page.setValue("abr", page.recommended.abr)
+            RowLayout {
+                anchors.right: parent.right
+                spacing: Theme.space3
+                AppButton {
+                    visible: AbrText.hasStored(Chiaki.settings, page.loc)
+                    kind: "tertiary"
+                    text: qsTr("Forget")
+                    onClicked: Chiaki.settings.forgetAdaptiveBitrate(page.loc)
+                }
+                C.CheckBox {
+                    text: checked ? qsTr("On") : qsTr("Off")
+                    checked: page.vals.abr
+                    onToggled: page.setValue("abr", checked)
+                }
             }
         }
     }
@@ -342,7 +445,7 @@ SettingsPage {
                 defaultValue: page.recommended.codec
                 defaultText: StreamProfiles.codecName(page.recommended.codec)
                 recommendedValue: page.recommended.codec
-                recommendedText: page.onProfile ? StreamProfiles.codecName(page.recommended.codec) : SettingText.recommended("codec")
+                recommendedText: StreamProfiles.codecName(page.recommended.codec)
                 recommendedSource: page.profileSource
                 onResetRequested: page.setValue("codec", page.recommended.codec)
                 SegmentedControl {
@@ -377,38 +480,6 @@ SettingsPage {
                     onActivated: (i) => page.setValue("resolution", i === 1 ? 4 : 3)
                 }
             }
-
-            SettingRow {
-                rowId: "autoBitrate"
-                title: SettingText.title("autoBitrate")
-                help: SettingText.help("autoBitrate")
-                note: AbrText.status(Chiaki.settings, page.loc)
-                location: page.loc
-                applies: "next"
-                value: page.vals.abr
-                defaultValue: page.recommended.abr
-                defaultText: page.recommended.abr ? qsTr("On") : qsTr("Off")
-                recommendedValue: page.recommended.abr
-                recommendedText: page.onProfile ? (page.recommended.abr ? qsTr("On") : qsTr("Off")) : SettingText.recommended("autoBitrate", page.loc)
-                recommendedSource: page.profileSource
-                controlWidth: 360 * Theme.s
-                onResetRequested: page.setValue("abr", page.recommended.abr)
-                RowLayout {
-                    anchors.right: parent.right
-                    spacing: Theme.space3
-                    AppButton {
-                        visible: AbrText.hasStored(Chiaki.settings, page.loc)
-                        kind: "tertiary"
-                        text: qsTr("Forget")
-                        onClicked: Chiaki.settings.forgetAdaptiveBitrate(page.loc)
-                    }
-                    C.CheckBox {
-                        text: checked ? qsTr("On") : qsTr("Off")
-                        checked: page.vals.abr
-                        onToggled: page.setValue("abr", checked)
-                    }
-                }
-            }
         }
 
         // ---- Home and Away ----
@@ -418,33 +489,14 @@ SettingsPage {
             SettingRow {
                 rowId: "copyLocation"
                 title: page.home ? qsTr("Copy to Away") : qsTr("Copy to Home")
-                help: qsTr("Gives %1 the same profile, frame rate, bitrate, codec, resolution and adaptive bitrate as %2.")
-                    .arg(page.placeLong(page.otherLoc)).arg(page.placeLong(page.loc))
+                help: page.custom ? qsTr("Copies all five customized stream settings to %1.").arg(page.placeLong(page.otherLoc))
+                                  : qsTr("Applies the same profile with the bitrate and adaptive settings for %1.").arg(page.placeLong(page.otherLoc))
                 note: StreamProfiles.placeName(page.otherLoc) + ": " + StreamProfiles.summary(Chiaki.settings, page.otherLoc)
                 AppButton {
                     anchors.right: parent.right
                     kind: "secondary"
                     text: page.home ? qsTr("Copy these settings to Away") : qsTr("Copy these settings to Home")
                     onClicked: StreamProfiles.copy(Chiaki.settings, page.loc, page.otherLoc)
-                }
-            }
-
-            SettingRow {
-                rowId: "locationMode"
-                title: qsTr("Choose Home or Away")
-                help: qsTr("Normally the app picks Home or Away when it connects; force one if it picks wrong.")
-                applies: "next"
-                value: Chiaki.settings.locationMode
-                defaultValue: 0
-                defaultText: qsTr("Automatic")
-                recommendedValue: 0
-                recommendedText: qsTr("Automatic")
-                onResetRequested: Chiaki.settings.locationMode = 0
-                C.ComboBox {
-                    width: parent.width
-                    model: [qsTr("Automatic"), qsTr("Always Home"), qsTr("Always Away")]
-                    currentIndex: Chiaki.settings.locationMode
-                    onActivated: (index) => Chiaki.settings.locationMode = index
                 }
             }
         }

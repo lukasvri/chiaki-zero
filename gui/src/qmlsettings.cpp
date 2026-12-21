@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QFile>
 #include <QRegularExpression>
 
@@ -864,13 +865,34 @@ void QmlSettings::setRendererBackend(int backend)
 
 bool QmlSettings::restartApplication()
 {
+    // The replacement process starts before this window's destructor runs.
+    const bool pending = settings->GetVulkanStartupPending();
+    if (pending)
+        settings->SetVulkanStartupPending(false);
     settings->Sync();
     const QString application = QCoreApplication::applicationFilePath();
-    const QStringList arguments = QCoreApplication::arguments().mid(1);
-    if (!QProcess::startDetached(application, arguments)) {
+    QStringList arguments = QCoreApplication::arguments().mid(1);
+    if (settings->GetRenderBackend() == RenderBackend::Vulkan)
+        arguments.removeAll(QStringLiteral("--opengl"));
+    // A device-loss recovery applies only to the recovery process. An explicit
+    // restart from Settings should try the renderer selected by the user.
+    QProcess process;
+    process.setProgram(application);
+    process.setArguments(arguments);
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
+    env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
+    env.remove(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"));
+    process.setProcessEnvironment(env);
+    if (!process.startDetached()) {
+        if (pending) {
+            settings->SetVulkanStartupPending(true);
+            settings->Sync();
+        }
         qWarning() << "Failed to relaunch application";
         return false;
     }
+    settings->ReleaseVulkanStartupMarker();
     return true;
 }
 

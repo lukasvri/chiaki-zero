@@ -43,6 +43,15 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_init(ChiakiSenkusha *senkusha, Chi
 CHIAKI_EXPORT void chiaki_senkusha_fini(ChiakiSenkusha *senkusha);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_run(ChiakiSenkusha *senkusha, uint32_t *mtu_in, uint32_t *mtu_out, uint64_t *rtt_us, chiaki_socket_t *sock);
 
+/**
+ * The inbound MTU to ask the console for, given both measurements (IP packet sizes, 0 = not measured).
+ * A tunnel the console reaches through a router (Tailscale subnet route, WireGuard, other VPNs)
+ * fragments oversized packets instead of dropping them, so the inbound test passes at 1454 while the
+ * path only carries e.g. 1280, and every video packet would then travel as two fragments. The
+ * outbound test is not fooled (this side refuses oversized packets), so never ask for more than it found.
+ */
+CHIAKI_EXPORT uint32_t chiaki_senkusha_inbound_mtu(uint32_t mtu_in, uint32_t mtu_out);
+
 #ifdef __cplusplus
 }
 #endif

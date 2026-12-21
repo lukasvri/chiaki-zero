@@ -3,39 +3,26 @@ import QtQuick.Controls
 
 import "."
 
-// Small pill with the recommended value of a setting: "Recommended: 100 Mbps", or a check mark and
-// "Recommended" (success colour) when the setting already has that value. Same pattern as ApplyBadge.
-// source: names where the value comes from instead of "Recommended", e.g. the chosen stream profile
-// ("Weak connection: 30 Mbps" / check mark + "Weak connection").
-Item {
-    id: badge
-    property string text: ""            // the recommended value as text ("" hides the pill)
-    property bool matches: false        // the setting currently has the recommended value
-    property string source: ""          // "" = Recommended; otherwise e.g. a profile name
+// The row already shows the explanation and selected control. Keep this caption
+// short enough for a narrow column, and wrap long profile names at high DPI.
+Label {
+    property string suggestion: ""
+    property bool matches: false
+    property string source: ""
+    property bool isDefault: false
+    property string defaultText: ""
 
-    readonly property color tone: matches ? Theme.success : Theme.accent
-
-    visible: text.length > 0
-    implicitWidth: chip.implicitWidth
-    implicitHeight: chip.implicitHeight
-
-    Chip {
-        id: chip
-        anchors.fill: parent
-        tone: badge.tone
-        strong: badge.matches
-        iconSource: badge.matches ? "qrc:/icons/check.svg" : ""
-        text: badge.source.length > 0
-              ? (badge.matches ? badge.source : qsTr("%1: %2").arg(badge.source).arg(badge.text))
-              : (badge.matches ? qsTr("Recommended") : qsTr("Recommended: %1").arg(badge.text))
+    text: {
+        if (source.length > 0)
+            return matches ? qsTr("Matches %1 · %2").arg(source).arg(suggestion)
+                           : qsTr("Custom · %1 uses %2").arg(source).arg(suggestion);
+        if (isDefault && defaultText.length > 0)
+            return qsTr("Default: %1").arg(defaultText);
+        return qsTr("Suggested: %1").arg(suggestion);
     }
-
-    ToolTip.visible: hoverHandler.hovered
-    ToolTip.delay: 500
-    ToolTip.text: badge.source.length > 0
-                  ? (badge.matches ? qsTr("This is the value of your chosen profile, %1 (%2)").arg(badge.source).arg(badge.text)
-                                   : qsTr("Your chosen profile, %1, uses %2").arg(badge.source).arg(badge.text))
-                  : (badge.matches ? qsTr("This is the recommended setting (%1)").arg(badge.text)
-                                   : qsTr("Recommended: %1").arg(badge.text))
-    HoverHandler { id: hoverHandler }
+    textFormat: Text.PlainText
+    wrapMode: Text.Wrap
+    font.pixelSize: Theme.fontCaption
+    font.weight: matches ? Theme.weightMedium : Theme.weightSemibold
+    color: !enabled ? Theme.textDisabled : (matches ? Theme.textSubtle : Theme.accent)
 }

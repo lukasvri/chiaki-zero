@@ -17,6 +17,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <QStandardPaths>
+#include <QUdpSocket>
+#include <QTemporaryDir>
+#include <QJSEngine>
+#include <QNetworkProxy>
 
 QString AppDisplayName()
 {
@@ -306,12 +310,12 @@ struct StreamProfileDef
 	StreamProfileValues home, away;
 };
 const StreamProfileDef stream_profile_table[] = {
-	{ "recommended", { "1080p", 60, 120000, "h265", false }, { "1080p", 60, 120000, "h265", true } },
-	{ "fps30",       { "1080p", 30, 120000, "h265", false }, { "1080p", 30, 120000, "h265", true } },
-	{ "stable",      { "1080p", 60, 30000,  "h265", true  }, { "1080p", 60, 30000,  "h265", true  } },
+	{ "recommended", { "1080p", 60, 120000, "h265", false }, { "1080p", 60, 50000,  "h265", true } },
+	{ "fps30",       { "1080p", 30, 120000, "h265", false }, { "1080p", 30, 50000,  "h265", true } },
+	{ "stable",      { "1080p", 60, 30000,  "h265", true  }, { "1080p", 60, 8000,   "h265", true  } },
 };
-const unsigned bitrate_default_local_ps5 = 120000;
-const unsigned bitrate_default_remote_ps5 = 120000;
+const unsigned bitrate_default_local_ps5 = stream_profile_table[0].home.kbps;
+const unsigned bitrate_default_remote_ps5 = stream_profile_table[0].away.kbps;
 }
 
 // Base profile of this place: the one whose 5 values differ least (ties: the earlier one); *custom when any differs.
@@ -344,11 +348,42 @@ static QString MatchStreamProfile(QSettings *s, bool remote, bool *custom)
 	return QString::fromLatin1(best);
 }
 
-/**
- * Home/Away settings redesign. Unversioned and idempotent (SETTINGS_VERSION stays 2 because the older installed
- * build shares this store and writes version 2 back): every step writes only a missing key (or converts the
- * Automatic bitrate 0), never removes a key the old build reads, and logs each write.
- */
+// Only update old presets whose five values still match the saved base. The old
+// default was implicit in some stores, so materialize it for customized profiles.
+static int MigrateAwayPreset(QSettings *s)
+{
+	if(s->contains("settings/away_preset_revision"))
+		return 0;
+	int writes = 1;
+	const QString name = s->value("settings/stream_profile_remote_ps5").toString();
+	if(!name.isEmpty())
+	{
+		const QString key = QStringLiteral("settings/bitrate_remote_ps5");
+		const unsigned old = s->value(key, 120000u).toUInt();
+		unsigned updated = old;
+		for(const auto &p : stream_profile_table)
+		{
+			if(name != QLatin1String(p.name))
+				continue;
+			const unsigned oldCap = name == QLatin1String("stable") ? 30000u : 120000u;
+			if(old == oldCap && s->value("settings/fps_remote_ps5", 60).toInt() == p.away.fps
+				&& s->value("settings/resolution_remote_ps5", "1080p").toString() == QLatin1String("1080p")
+				&& s->value("settings/codec_remote_ps5", "h265").toString() == QLatin1String("h265")
+				&& s->value("settings/auto_bitrate_remote", true).toBool())
+				updated = p.away.kbps;
+			break;
+		}
+		if(old != updated || !s->contains(key))
+		{
+			s->setValue(key, updated);
+			++writes;
+		}
+	}
+	s->setValue("settings/away_preset_revision", 1);
+	return writes;
+}
+
+// Keep SETTINGS_VERSION at 2 for compatibility with installations sharing this store.
 static int MigrateHomeAway(QSettings *s)
 {
 	int writes = 0;
@@ -374,6 +409,7 @@ static int MigrateHomeAway(QSettings *s)
 		CHIAKI_LOGI(NULL, "Settings migration: Home bitrate %s -> %u", was_auto ? "Automatic (15 Mbps)" : "not set",
 			bitrate_default_local_ps5);
 	}
+	writes += MigrateAwayPreset(s);
 	if(s->contains("settings/bitrate_remote_ps5") && s->value("settings/bitrate_remote_ps5").toUInt() == 0)
 	{
 		++writes;
@@ -539,10 +575,26 @@ bool Settings::IsLocalAddress(const QString &host)
 
 bool Settings::ResolveLocation(const QString &duid, const QString &host, QString *reason) const
 {
-	return ResolveLocationFor(GetLocationMode(), duid, host, reason);
+	const int mode = GetLocationMode();
+	QString source;
+	if(mode == 0 && duid.isEmpty() && IsLocalAddress(host))
+	{
+		// A subnet router preserves the console's LAN address. Ask the OS which
+		// source address it would use. UDP connect sends no discovery or wake packet.
+		const QHostAddress destination(host.trimmed());
+		if(!destination.isNull())
+		{
+			QUdpSocket route;
+			route.setProxy(QNetworkProxy::NoProxy);
+			route.connectToHost(destination, 9302);
+			if(route.state() == QAbstractSocket::ConnectedState)
+				source = route.localAddress().toString();
+		}
+	}
+	return ResolveLocationFor(mode, duid, host, reason, source);
 }
 
-bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason)
+bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason, const QString &source)
 {
 	bool remote;
 	QString why;
@@ -561,7 +613,7 @@ bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &
 		remote = true;
 		why = QStringLiteral("psn");
 	}
-	else if(IsTailscaleAddress(host))
+	else if(IsTailscaleAddress(host) || (IsLocalAddress(host) && IsTailscaleAddress(source)))
 	{
 		remote = true;
 		why = QStringLiteral("tailscale");
@@ -581,6 +633,57 @@ bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &
 	return remote;
 }
 
+static bool StreamProfileTableMatchesUi();
+
+bool Settings::IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason)
+{
+	bool use = false;
+	QString why;
+	if(exp_set)
+	{
+		use = effective_mode == 1;
+		why = QStringLiteral("CHIAKI_VK_DECODE=%1").arg(use ? 1 : 0);
+	}
+	else if(effective_mode == 1)
+	{
+		use = true;
+		why = QStringLiteral("Vulkan decode set to always");
+	}
+	else if(effective_mode == 2)
+		why = QStringLiteral("Vulkan decode set to never");
+	else if(failed_before)
+		why = QStringLiteral("Vulkan decode lost the GPU device in an earlier session");
+	else
+		why = QStringLiteral("default (Direct3D 11 decode + Vulkan bridge; Vulkan decode lost the device on Intel's Windows driver)");
+	if(reason)
+		*reason = why;
+	return use;
+}
+
+bool Settings::DecoderSelfTest()
+{
+	struct Case { int mode; bool exp; bool failed; bool want; const char *name; };
+	const Case cases[] = {
+		{ 0, false, false, false, "automatic -> d3d11va" },
+		{ 0, false, true, false, "automatic after failure -> d3d11va" },
+		{ 1, false, false, true, "always -> vulkan" },
+		{ 1, false, true, true, "always wins over earlier failure" },
+		{ 2, false, false, false, "never -> d3d11va" },
+		{ 1, true, false, true, "CHIAKI_VK_DECODE=1 -> vulkan" },
+		{ 2, true, false, false, "CHIAKI_VK_DECODE=0 -> d3d11va" },
+	};
+	bool all = true;
+	for(const Case &c : cases)
+	{
+		QString why;
+		const bool got = IntelVulkanDecodeChoice(c.mode, c.exp, c.failed, &why);
+		const bool ok = got == c.want && !why.isEmpty();
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Decoder selftest %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(why));
+	}
+	return all;
+}
+
 bool Settings::HomeAwaySelfTest()
 {
 	bool all = true;
@@ -588,13 +691,17 @@ bool Settings::HomeAwaySelfTest()
 		all = all && ok;
 		CHIAKI_LOGI(NULL, "Settings migration selftest %s: %s (%s)", name, ok ? "PASS" : "FAIL", qPrintable(details));
 	};
+	report("UI profiles", StreamProfileTableMatchesUi(), QStringLiteral("bundled presets vs migration table"));
 	auto snapshot = [](QSettings &s) {
 		QMap<QString, QString> m;
 		for(const QString &k : s.allKeys())
 			m.insert(k, s.value(k).toString());
 		return m;
 	};
-	const QString path = QDir::temp().filePath(QStringLiteral("chiaki_home_away_selftest.ini"));
+	QTemporaryDir store;
+	if(!store.isValid())
+		return false;
+	const QString path = store.filePath(QStringLiteral("profiles.ini"));
 	QFile::remove(path);
 	{
 		QSettings s(path, QSettings::IniFormat);
@@ -675,7 +782,7 @@ bool Settings::HomeAwaySelfTest()
 	}
 	QFile::remove(path);
 	{
-		// 4c: a stored Away 1080p60 / 120000 / H.265 / ABR on is Recommended exactly (no longer custom); the value stays
+		// 4c: an explicit legacy bitrate without a saved base must be kept.
 		QSettings s(path, QSettings::IniFormat);
 		s.setValue("version", 2);
 		s.setValue("settings/auto_bitrate", true);
@@ -686,9 +793,33 @@ bool Settings::HomeAwaySelfTest()
 		MigrateHomeAway(&s);
 		bool custom_away = true;
 		const QString base = MatchStreamProfile(&s, true, &custom_away);
-		report("4c away 120 Mbps", base == QLatin1String("recommended") && !custom_away
+		report("4c away 120 Mbps", base == QLatin1String("recommended") && custom_away
 			&& s.value("settings/bitrate_remote_ps5").toUInt() == 120000,
 			QStringLiteral("away base %1 (custom %2)").arg(base, custom_away ? "yes" : "no"));
+	}
+	QFile::remove(path);
+	{
+		// Old Away presets follow the new table once. A later manual change survives.
+		QSettings s(path, QSettings::IniFormat);
+		for(const auto &p : stream_profile_table)
+		{
+			s.clear();
+			s.setValue("settings/stream_profile_remote_ps5", QString::fromLatin1(p.name));
+			s.setValue("settings/fps_remote_ps5", p.away.fps);
+			if(QLatin1String(p.name) == QLatin1String("stable"))
+				s.setValue("settings/bitrate_remote_ps5", 30000);
+			MigrateHomeAway(&s);
+			const bool updated = s.value("settings/bitrate_remote_ps5").toUInt() == p.away.kbps;
+			s.setValue("settings/bitrate_remote_ps5", 120000);
+			report("Away preset update", updated && MigrateHomeAway(&s) == 0
+				&& s.value("settings/bitrate_remote_ps5").toUInt() == 120000, QString::fromLatin1(p.name));
+		}
+		s.clear();
+		s.setValue("settings/stream_profile_remote_ps5", "recommended");
+		s.setValue("settings/auto_bitrate_remote", false);
+		MigrateHomeAway(&s);
+		report("Custom Away kept", s.value("settings/bitrate_remote_ps5").toUInt() == 120000
+			&& !s.value("settings/auto_bitrate_remote").toBool(), QStringLiteral("implicit old cap"));
 	}
 	QFile::remove(path);
 	{
@@ -705,7 +836,7 @@ bool Settings::HomeAwaySelfTest()
 	}
 	QFile::remove(path);
 	{
-		// 14: a fresh store gives Home 120000 / ABR off, Away (default 120000) / ABR on, both Recommended
+		// 14: a fresh store gives Home 120000 / ABR off, Away (default 50000) / ABR on, both Recommended
 		QSettings s(path, QSettings::IniFormat);
 		const int w = MigrateHomeAway(&s);
 		bool ch = true, ca = true;
@@ -717,6 +848,16 @@ bool Settings::HomeAwaySelfTest()
 	}
 	QFile::remove(path);
 	{
+		const QString console = QStringLiteral("10.1.2.3");
+		const QString tunnel = QStringLiteral("100.83.1.2");
+		QString reason;
+		const bool routed = ResolveLocationFor(0, {}, console, &reason, tunnel)
+			&& reason == QLatin1String("tailscale");
+		const bool local = !ResolveLocationFor(0, {}, console, &reason, QStringLiteral("10.1.2.4"))
+			&& reason == QLatin1String("lan");
+		const bool forced = !ResolveLocationFor(1, {}, console, &reason, tunnel)
+			&& reason == QLatin1String("forced");
+		report("subnet route", routed && local && forced, QStringLiteral("Tailscale, LAN and manual override"));
 		// 20: ResolveLocation (incl. Tailscale IPv4/IPv6 ranges)
 		QString r1, r2, r3, r4, r5, r6, r7, r8, r9;
 		const bool a = ResolveLocationFor(1, QStringLiteral("abcd"), QString(), &r1);
@@ -1117,6 +1258,32 @@ ChiakiCodec Settings::GetCodecPS4() const
 	auto v = settings.value("settings/codec_ps4", codecs[codec_default_ps4]).toString();
 	auto codec = codecs.key(v, codec_default_ps4);
 	return codec;
+}
+
+static bool StreamProfileTableMatchesUi()
+{
+	QFile file(QStringLiteral(":/ui/StreamProfiles.js"));
+	if(!file.open(QIODevice::ReadOnly) || file.readLine().trimmed() != ".pragma library")
+		return false;
+	QJSEngine engine;
+	const auto table = engine.evaluate(QString::fromUtf8(file.readAll()) + QStringLiteral("\nprofiles;"));
+	if(table.isError() || !table.isObject())
+		return false;
+	for(const auto &profile : stream_profile_table)
+	{
+		for(bool remote : {false, true})
+		{
+			const auto &expected = remote ? profile.away : profile.home;
+			const auto actual = table.property(QString::fromLatin1(profile.name))
+				.property(remote ? QStringLiteral("away") : QStringLiteral("home"));
+			if(resolutions.value(static_cast<ChiakiVideoResolutionPreset>(actual.property("resolution").toInt())) != QLatin1String(expected.resolution)
+				|| codecs.value(static_cast<ChiakiCodec>(actual.property("codec").toInt())) != QLatin1String(expected.codec)
+				|| actual.property("fps").toInt() != expected.fps || actual.property("kbps").toUInt() != expected.kbps
+				|| !actual.property("abr").isBool() || actual.property("abr").toBool() != expected.abr)
+				return false;
+		}
+	}
+	return true;
 }
 
 ChiakiCodec Settings::GetCodecLocalPS5() const

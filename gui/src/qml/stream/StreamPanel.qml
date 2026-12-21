@@ -809,8 +809,7 @@ FocusScope {
                             title: SettingText.title("streamProfile")
                             wide: true
                             applies: "next"
-                            help: streamTab.custom ? StreamProfiles.customText(Chiaki.settings, streamTab.loc)
-                                                   : StreamProfiles.description(streamTab.profileBase)
+                            help: StreamProfiles.explain(Chiaki.settings, streamTab.loc)
                             pending: panel.isPending(streamTab.fpsKey) || panel.isPending(streamTab.bitrateKey)
                                      || panel.isPending(streamTab.codecKey) || panel.isPending(panel.ss.resolutionKey || "")
                                      || panel.isPending(panel.abrKey)
@@ -877,7 +876,7 @@ FocusScope {
                             location: streamTab.loc
 
                             InfoLabel {
-                                text: qsTr("Wrong place? Settings > Stream > Show advanced settings > Choose Home or Away.")
+                                text: qsTr("Wrong place? Settings > Stream > Choose Home or Away.")
                                 color: Theme.textDisabled
                             }
 

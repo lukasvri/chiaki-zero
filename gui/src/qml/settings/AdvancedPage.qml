@@ -5,6 +5,7 @@ import QtQuick.Controls
 import org.streetpea.chiaking
 
 import "../ui"
+import "../ui/SystemAdvice.js" as SystemAdvice
 import "../controls" as C
 
 // Settings > Advanced (not folded): interface size at the top, then network tuning and video decoding
@@ -15,6 +16,10 @@ SettingsPage {
     property Item shell: null
 
     readonly property bool intelGpu: Chiaki.settings.intelGpu
+    // Per-PC recommendations (SystemAdvice.js); null where a setting does not apply to this PC.
+    readonly property var rendererAdvice: SystemAdvice.renderer(Chiaki.systemInfo)
+    readonly property var bridgeAdvice: SystemAdvice.bridge(Chiaki.systemInfo)
+    readonly property var vkDecodeAdvice: SystemAdvice.vulkanDecode(Chiaki.systemInfo)
     readonly property string lastPipeline: (Chiaki.lastVideoPipeline !== undefined && Chiaki.lastVideoPipeline !== null)
                                            ? String(Chiaki.lastVideoPipeline) : ""
 
@@ -262,13 +267,22 @@ SettingsPage {
         SettingRow {
             rowId: "rendererBackend"
             title: qsTr("Renderer")
-            help: Chiaki.window.runtimeRendererBackend !== Chiaki.settings.rendererBackend
-                ? qsTr("Running with %1 now; the change applies after a restart.").arg(Chiaki.window.runtimeRendererBackend === 1 ? "OpenGL" : "Vulkan")
-                : qsTr("Vulkan is needed for HDR, Vulkan decoding and the measured upscaling profiles. OpenGL is a fallback for old drivers.")
+            help: qsTr("Vulkan supports HDR and direct GPU frame delivery. Choose OpenGL if Vulkan crashes or shows a blank picture.")
+            note: {
+                const current = Chiaki.window.runtimeRendererBackend === 1 ? "OpenGL" : "Vulkan";
+                const saved = Chiaki.settings.rendererBackend === 1 ? "OpenGL" : "Vulkan";
+                const status = current === saved ? qsTr("In use: %1").arg(current)
+                    : qsTr("In use: %1. Selected for the next launch: %2.").arg(current).arg(saved);
+                return Chiaki.window.rendererFallbackReason
+                    ? status + "\n" + Chiaki.window.rendererFallbackReason : status;
+            }
             applies: "restart"
             value: Chiaki.settings.rendererBackend
             defaultValue: 0
             defaultText: "Vulkan"
+            recommendedValue: page.rendererAdvice ? page.rendererAdvice.value : undefined
+            recommendedText: page.rendererAdvice ? page.rendererAdvice.text : ""
+            recommendedReason: page.rendererAdvice ? page.rendererAdvice.reason : ""
             onResetRequested: page.setRenderer(0)
             SegmentedControl {
                 width: parent.width
@@ -356,12 +370,16 @@ SettingsPage {
             rowId: "d3d11VkBridge"
             visible: Chiaki.caps.d3d11Bridge
             title: qsTr("Direct3D 11 → Vulkan bridge")
+            note: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("Inactive while OpenGL is in use.") : ""
             help: qsTr("Hands Direct3D 11 decoded frames to the Vulkan renderer without a copy through system memory.")
             applies: "next"
             overrideKey: "CHIAKI_D3D11_VK_BRIDGE"
             value: Chiaki.settings.d3d11VkBridge
             defaultValue: true
             defaultText: qsTr("On")
+            recommendedValue: page.bridgeAdvice ? page.bridgeAdvice.value : undefined
+            recommendedText: page.bridgeAdvice ? page.bridgeAdvice.text : ""
+            recommendedReason: page.bridgeAdvice ? page.bridgeAdvice.reason : ""
             onResetRequested: Chiaki.settings.d3d11VkBridge = true
             Toggle {
                 checked: Chiaki.settings.d3d11VkBridge
@@ -373,12 +391,16 @@ SettingsPage {
             rowId: "vulkanDecodeMode"
             visible: page.intelGpu
             title: qsTr("Vulkan video decoding (Intel)")
-            help: qsTr("Automatic uses Vulkan decoding on Intel when it is known to work and nothing needs Direct3D 11 (Intel Super Resolution, noise reduction, Smooth 30 → 60).")
+            note: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("Inactive while OpenGL is in use.") : ""
+            help: qsTr("Automatic decodes with Direct3D 11 and hands frames to Vulkan without a copy (with the Direct3D 11 to Vulkan bridge on). Always uses Vulkan decoding, which made Intel's Windows driver lose the GPU in testing; try it after a driver update.")
             applies: "next"
             overrideKey: "CHIAKI_VK_DECODE"
             value: Chiaki.settings.vulkanDecodeMode
             defaultValue: 0
             defaultText: qsTr("Automatic")
+            recommendedValue: page.vkDecodeAdvice ? page.vkDecodeAdvice.value : undefined
+            recommendedText: page.vkDecodeAdvice ? page.vkDecodeAdvice.text : ""
+            recommendedReason: page.vkDecodeAdvice ? page.vkDecodeAdvice.reason : ""
             onResetRequested: Chiaki.settings.vulkanDecodeMode = 0
             SegmentedControl {
                 width: parent.width

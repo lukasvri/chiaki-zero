@@ -15,6 +15,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 
 #include <streamsession.h>
 #include <settings.h>
+#include <adaptivebitrate.h>
 #include <host.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
@@ -109,6 +110,14 @@ static void chiaki_thread_priority_cb(ChiakiThreadName name, void *)
 
 int real_main(int argc, char *argv[])
 {
+	if(argc == 2 && QByteArray(argv[1]) == "--test-stream-profiles")
+	{
+		QCoreApplication app(argc, argv);
+		const bool profiles = Settings::HomeAwaySelfTest();
+		const bool bitrate = AbrSelfTest();
+		const bool decoder = Settings::DecoderSelfTest();
+		return profiles && bitrate && decoder ? 0 : 1;
+	}
 	qRegisterMetaType<DiscoveryHost>();
 	qRegisterMetaType<RegisteredHost>();
 	qRegisterMetaType<HostMAC>();
