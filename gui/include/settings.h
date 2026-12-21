@@ -212,6 +212,7 @@ class Settings : public QObject
 
 	private:
 		QSettings settings;
+		bool rendererRestarted = false;
 		QSettings default_settings;
 		QSettings placebo_settings;
 		QString time_format;
@@ -589,7 +590,13 @@ class Settings : public QObject
 		// Set while Vulkan starts up and cleared once it has shown a frame, so a launch that
 		// crashed inside the Vulkan driver or a Vulkan layer can be told apart on the next one
 		bool GetVulkanStartupPending() const { return settings.value("settings/vulkan_startup_pending", false).toBool(); }
-		void SetVulkanStartupPending(bool pending) { settings.setValue("settings/vulkan_startup_pending", pending); }
+		// After a successful restart, only the replacement process may clear its startup marker.
+		void ReleaseVulkanStartupMarker() { rendererRestarted = true; }
+		void SetVulkanStartupPending(bool pending)
+		{
+			if(!rendererRestarted)
+				settings.setValue("settings/vulkan_startup_pending", pending);
+		}
 		void Sync();
 
 		float GetZoomFactor() const;

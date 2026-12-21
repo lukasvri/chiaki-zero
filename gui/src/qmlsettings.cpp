@@ -891,6 +891,7 @@ bool QmlSettings::restartApplication()
         qWarning() << "Failed to relaunch application";
         return false;
     }
+    settings->ReleaseVulkanStartupMarker();
     return true;
 }
 

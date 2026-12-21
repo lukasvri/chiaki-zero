@@ -1851,14 +1851,15 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     setupFramePacer(connect_info.video_profile.max_fps);
 #endif
     {
-        // LaunchSpec minBandwidth: the library default is 0, as upstream. For a PS5 this client asks for the
+        // Leave the minimum at zero on Away so a congested link can run below the cap.
+        // For a local PS5 this client asks for the
         // requested rate (measured +35 % real bitrate on a PS5 Pro, 2026-12-05). An explicit min_bw (stream
         // experiment setting, chiaki_exp.txt or the environment; re-read by setupFramePacer) wins. Not for
         // PS4, where it is untested.
         const bool explicit_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
         const char *file_or_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
         const bool explicit_min_bw = explicit_setting || (file_or_env && *file_or_env);
-        if (!explicit_min_bw && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
+        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
             && !(session_info.audio_video_disabled & CHIAKI_VIDEO_DISABLED)) {
             chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(session_info.video_profile.bitrate).constData());
             qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << session_info.video_profile.bitrate << "kbps (PS5 default)";
