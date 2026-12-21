@@ -5,6 +5,8 @@
 
 #include <chiaki/log.h>
 
+#include <QCoreApplication>
+
 bool RefreshFits(unsigned int hz, unsigned int fps)
 {
 	return fps > 0 && hz > 1 && (hz % fps == 0 || (hz + 1) % fps == 0);
@@ -36,6 +38,33 @@ VulkanStartupPlan PlanVulkanStartup(bool pending, int failures)
 	if (failures < 1)
 		return { true, true, failures + 1 };
 	return { false, false, 0 };
+}
+
+QString VideoPathText(const VideoPathState &s)
+{
+	const auto tr = [](const char *text) { return QCoreApplication::translate("QmlBackend", text); };
+	// Measured: at least half of the frames, so a single one that found no free slot does not change the text
+	const bool zero_copy = s.frames > 0 ? s.gpu_frames * 2 >= s.frames : s.zero_copy;
+	if (s.decoder.isEmpty())
+		return tr("Software decode");
+	if (s.decoder == QLatin1String("vulkan"))
+		return zero_copy ? tr("Vulkan video decode, zero copy") : tr("Vulkan video decode, CPU copy");
+	if (s.decoder == QLatin1String("d3d11va")) {
+		if (s.smooth)
+			return tr("Direct3D 11 + Smooth 30→60 (own GPU copy)");
+		if (s.vpp)
+			return tr("Direct3D 11 + Intel VSR / noise reduction (own GPU copy)");
+		// The bridge takes 8-bit frames only (D3D11VkBridge::Submit)
+		const bool hdr_refused = s.zero_copy && s.hdr;
+		if (zero_copy && !(hdr_refused && s.frames == 0))
+			return tr("Direct3D 11 + D3D11→Vulkan bridge (zero copy)");
+		if (hdr_refused)
+			return tr("Direct3D 11, CPU copy (%1)").arg(QStringLiteral("HDR"));
+		return tr("Direct3D 11, CPU copy (%1)").arg(s.cpu_reason.isEmpty() ? tr("bridge not available") : s.cpu_reason);
+	}
+	if (s.decoder == QLatin1String("cuda"))
+		return tr("NVIDIA CUDA decode");
+	return tr("Hardware decode (%1)").arg(s.decoder);
 }
 
 static bool RefreshSelfTest()
@@ -133,6 +162,38 @@ static bool VulkanStartupSelfTest()
 	return all;
 }
 
+static bool VideoPathSelfTest()
+{
+	const QString d3d11 = QStringLiteral("d3d11va"), vulkan = QStringLiteral("vulkan");
+	struct Case { const char *name; VideoPathState s; const char *want, *not_want; };
+	const Case cases[] = {
+		// decoder, smooth, vpp, zero_copy, hdr, cpu_reason, frames, gpu_frames
+		{ "bridge, plan", { d3d11, false, false, true, false, {}, 0, 0 }, "zero copy", "CPU" },
+		{ "bridge, all frames", { d3d11, false, false, true, false, {}, 60, 60 }, "zero copy", "CPU" },
+		{ "bridge, one frame missed", { d3d11, false, false, true, false, "no free slot", 60, 59 }, "zero copy", "CPU" },
+		{ "bridge, HDR plan", { d3d11, false, false, true, true, {}, 0, 0 }, "CPU copy (HDR)", "zero copy" },
+		{ "bridge, HDR", { d3d11, false, false, true, true, "not NV12", 60, 0 }, "CPU copy (HDR)", "zero copy" },
+		{ "bridge failed its check", { d3d11, false, false, true, false, "self-check failed", 60, 0 }, "CPU copy (self-check failed)", "zero copy" },
+		{ "bridge off", { d3d11, false, false, false, false, "turned off", 0, 0 }, "CPU copy (turned off)", "zero copy" },
+		{ "bridge off, HDR", { d3d11, false, false, false, true, "turned off", 60, 0 }, "CPU copy (turned off)", "zero copy" },
+		{ "no bridge, no reason", { d3d11, false, false, false, false, {}, 60, 0 }, "CPU copy (bridge not available)", "zero copy" },
+		{ "Vulkan, plan", { vulkan, false, false, true, false, {}, 0, 0 }, "zero copy", "CPU" },
+		{ "Vulkan, HDR", { vulkan, false, false, true, true, {}, 60, 60 }, "zero copy", "CPU" },
+		{ "Vulkan, zero copy off", { vulkan, false, false, false, false, {}, 0, 0 }, "CPU copy", "zero copy" },
+		{ "Vulkan, mapping failed", { vulkan, false, false, true, false, {}, 60, 0 }, "CPU copy", "zero copy" },
+		{ "Smooth", { d3d11, true, false, true, false, {}, 60, 0 }, "Smooth", "zero copy" },
+		{ "software", { {}, false, false, false, false, {}, 60, 0 }, "Software", "zero copy" },
+	};
+	bool all = true;
+	for (const Case &c : cases) {
+		const QString text = VideoPathText(c.s);
+		const bool ok = text.contains(QLatin1String(c.want)) && !text.contains(QLatin1String(c.not_want));
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Picture selftest video path, %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(text));
+	}
+	return all;
+}
+
 static bool RestartEnvironmentSelfTest()
 {
 	const char *const one_run[] = { "CHIAKI_FORCE_VULKAN_FALLBACK", "CHIAKI_FORCE_VULKAN_FALLBACK_REASON", "CHIAKI_DECODER_FALLBACK_NOTICE" };
@@ -156,6 +217,7 @@ bool PictureSelfTest()
 	all &= RefreshSelfTest();
 	all &= QuickHoldSelfTest();
 	all &= VulkanStartupSelfTest();
+	all &= VideoPathSelfTest();
 	all &= RestartEnvironmentSelfTest();
 	return all;
 }
