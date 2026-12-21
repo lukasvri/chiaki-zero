@@ -42,12 +42,13 @@ static MunitResult test_join_closes_handle(const MunitParameter params[], void *
 		munit_assert_int(chiaki_thread_create(&thread, thread_func, NULL), ==, CHIAKI_ERR_SUCCESS);
 		ChiakiErrorCode err = i % 2 ? chiaki_thread_join(&thread, NULL) : chiaki_thread_timedjoin(&thread, NULL, 5000);
 		munit_assert_int(err, ==, CHIAKI_ERR_SUCCESS);
+		munit_assert_null(thread.thread); // or a second join could wait on whatever gets the same number next
 	}
 	munit_assert_true(GetProcessHandleCount(GetCurrentProcess(), &after));
 	munit_logf(MUNIT_LOG_INFO, "%lu handles before, %lu after %d threads", before, after, JOIN_ROUNDS);
 	munit_assert_int((int)after - (int)before, <, 20);
 
-	// A second join must fail, not wait on a handle that may belong to something else by now
+	// A second join must fail
 	munit_assert_int(chiaki_thread_join(&thread, NULL), !=, CHIAKI_ERR_SUCCESS);
 	return MUNIT_OK;
 #else
