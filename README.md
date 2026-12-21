@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero: Low-Latency PS5 Remote Play" width="100%" />
+  <img src="docs/assets/chiaki-zero-banner.jpg" alt="Chiaki-Zero: Low-Latency PS5 Remote Play with ZeroWave-43 1440p" width="100%" />
 </p>
 
 <p align="center">
@@ -9,9 +9,9 @@
   <a href="https://github.com/streetpea/chiaki-ng"><img src="https://img.shields.io/badge/Fork%20of-chiaki--ng-38BDF8?style=flat-square" alt="Fork of chiaki-ng" /></a>
 </p>
 
-**Chiaki-Zero** is a complete, low-latency, modern fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) built for crisp **1080p to 1440p** PS5 Remote Play on **any modern GPU** (Intel, AMD, or NVIDIA). It includes zero-copy Vulkan video decoding, live in-app picture filters (`Clarity1440`, `RCAS`, `Spline16`, `Lanczos`, `EWA Sharp`), Bluetooth DualSense haptics, Tailscale-friendly networking, and 1-click GitHub auto-updates.
+**Chiaki-Zero** is a fast, low-latency, plug-and-play Windows fork of [chiaki-ng](https://github.com/streetpea/chiaki-ng) built for razor-sharp **1080p to 1440p** PS5 Remote Play on **any modern GPU** (Intel, AMD, or NVIDIA). It ships with our custom real-time **ZeroWave-43** super-resolution shader, zero-copy Vulkan rendering (including a stable D3D11-to-Vulkan bridge on Intel), Bluetooth DualSense haptics, 50 Mbps Tailscale fiber support, per-PC hardware recommendations, and 1-click GitHub auto-updates.
 
-No manual config files required: every setting is built directly into the app UI and the in-game `F1` menu.
+No manual config files required: every setting is built directly into the app UI and the live in-game `F1` panel.
 
 ---
 
@@ -19,15 +19,33 @@ No manual config files required: every setting is built directly into the app UI
 
 | Area | Standard `chiaki-ng` | **Chiaki-Zero** |
 |---|---|---|
-| **Single lost packet** | Stalls video 12-14 ms | **FEC-aware reorder queue** with zero stall |
-| **Periodic quality drops** | 16-bit sequence wrap reports ~74 % loss every ~10 min | **Fixed** (`lib/src/packetstats.c`) |
-| **1080p -> 1440p clarity** | Standard scaling | **Spline16 / Lanczos / EWA Sharp + CfL chroma + Deband + Clarity1440 / RCAS** (~2 ms GPU) |
-| **Decode pipeline** | Copy/readback on many setups | **Zero-copy Vulkan Video** (0.25-0.5 ms) + D3D11-to-Vulkan bridge fallback |
-| **Frame pacing & display** | Fixed refresh, uneven 30/60 fps cadence on 144 Hz | **Adaptive frame pacer** + automatic **144 -> 120 Hz** refresh match |
-| **Audio** | 30-40 ms behind video, drops on PSN bursts | **Low-latency adaptive queue** with gap-aware floor + smooth 1-2 % catch-up |
+| **1080p -> 1440p clarity** | Standard scaling | **ZeroWave-43 AA-Safe** exact 4:3 back-projection super-resolution + CfL v2 + Deband (~0.9 ms GPU) |
+| **Picture settings** | Cryptic technical shader names | **2 clean detail filters** (`ZeroWave` / `Classic`) and plain scaling styles (`Smooth` / `Crisp` / `Soft`) |
+| **Decode & render** | Copy/readback or Intel Vulkan decode crashes | **Zero-copy Vulkan** + automatic **D3D11-to-Vulkan bridge** on Intel GPUs (zero `DEVICE_LOST`) |
+| **Frame pacing & latency** | Fixed refresh, extra GUI queue hops | **Direct present dispatch**, **0.6 ms** calm-LAN FramePacer floor, automatic **144 -> 120 Hz** refresh match |
+| **Single lost packet** | Stalls video 12-14 ms | **FEC-aware reorder queue** with zero stall + 16-bit sequence wrap fix |
+| **Audio** | 30-40 ms behind video, drops on PSN bursts | **Low-latency adaptive queue** (12-24 ms target) + smooth 1-2 % catch-up |
 | **Controller & haptics** | 4 ms poll, basic rumble over BT | **2 ms poll**, **DualSense Bluetooth haptics** (HID 0x32), touchpad clicks-only |
-| **Remote play (Away)** | ~37 s PSN connect, manual bitrate tweaks | **~25 s PSN** (or **1-3 s over Tailscale**), smart Home/Away profiles & ABR |
-| **UI & Updates** | Classic dialogs, manual downloads | **Modern Qt6/QML UI**, `F1` in-game panel, `F2` live stats, **1-click GitHub updater** |
+| **Remote play (Away)** | ~37 s PSN connect, 12 Mbps cap, VPN MTU issues | **1-3 s over Tailscale**, **50 Mbps** fiber cap with ABR, automatic **MTU 1280** negotiation |
+| **Smart setup & updates** | Manual tuning & manual downloads | **"This PC" hardware advisor**, `F1` live panel, `F2` latency stats, **1-click GitHub updater** |
+
+---
+
+## ZeroWave-43 Super-Resolution (1080p -> 1440p)
+
+**ZeroWave-43 AA-Safe** is a pure-math real-time GLSL super-resolution shader built specifically for PS5 1080p streams on 1440p displays. Instead of naive edge sharpening, it compares the upscaled frame directly against the original 1080p linear-light source using exact 4:3 area-overlap back-projection and 2-pixel edge-width gating, restoring real texture detail while keeping anti-aliased PS5 HUDs clean and dark skies noise-free.
+
+| Test Scene (1080p -> 1440p) | Lanczos AR 0.65 | **ZeroWave-43 AA-Safe** | Gain |
+|---|---:|---:|---:|
+| **Realistic 4x-MSAA PS5 Stream (50 Mbps HEVC)** | 28.70 dB | **33.13 dB** | **+4.43 dB** |
+| **Open-World 3D Game** | 46.48 dB | **50.24 dB** | **+3.76 dB** |
+| **Architecture + HUD** | 30.82 dB | **36.18 dB** | **+5.36 dB** |
+| **Real Artwork / Detailed Graphics** | 33.54 dB | **36.63 dB** | **+3.09 dB** |
+| **Dark Sky Noise (8-bit RMSE, lower = cleaner)** | 0.298 | **0.298** | **0.000 (clean)** |
+
+<p align="center">
+  <img src="docs/assets/zerowave43-comparison.png" alt="4x zoomed pixel comparison: Native 1440p vs Lanczos AR 0.65 vs ZeroWave-43" width="100%" />
+</p>
 
 ---
 
@@ -35,10 +53,10 @@ No manual config files required: every setting is built directly into the app UI
 
 ```mermaid
 flowchart LR
-    PS5["PS5 / PS5 Pro<br/>1080p HEVC"] --> NET["Takion UDP<br/>FEC-Aware Reorder"]
-    NET --> DEC["Zero-Copy Decode<br/>Vulkan Video / D3D11 Bridge"]
-    DEC --> PACE["Adaptive Frame Pacer<br/>30 / 60 fps Grid"]
-    PACE --> PL["libplacebo GPU Chain<br/>Deband + CfL + Upscaler + Clarity1440 / RCAS"]
+    PS5["PS5 / PS5 Pro<br/>1080p HEVC"] --> NET["Takion UDP<br/>FEC-Aware Reorder + MTU 1280"]
+    NET --> DEC["Zero-Copy Decode<br/>D3D11-to-Vulkan / Vulkan Video"]
+    DEC --> PACE["Adaptive Frame Pacer<br/>0.6 ms Floor · Direct Present"]
+    PACE --> PL["libplacebo GPU Chain<br/>Deband + CfL v2 + ZeroWave-43"]
     PL --> DISP["Display Output<br/>Auto 120 Hz Refresh Match"]
 ```
 
@@ -46,10 +64,11 @@ flowchart LR
 
 ## Quickstart (Windows)
 
-1. **Download `Chiaki-Zero-Windows-x64.zip`** from [**Releases**](https://github.com/lukasvri/chiaki-zero/releases), unzip it anywhere, and double-click **`chiaki.exe`**. All required DLLs are included.
+1. **Download `Chiaki-Zero-Windows-x64.zip`** from [**Releases**](https://github.com/lukasvri/chiaki-zero/releases), unzip it anywhere, and launch **`chiaki.exe`**. All required DLLs are bundled.
 2. **Sign in & add your PS5** using the built-in onboarding wizard.
-3. **Tune picture live while playing:** Press **`F1`** -> **Picture** to switch between **Clarity1440 / RCAS**, **Spline16 / Lanczos / EWA Sharp**, and adjust sharpness live.
-4. **Stay up to date automatically:** Open **Settings -> About -> Updates** and click **Check for updates** -> **Install & restart**. Chiaki-Zero backs up your previous `.exe` automatically before restarting.
+3. **Apply "This PC" recommendations** (optional): open **Settings -> Stream** to see settings tailored to your GPU, monitor, and network.
+4. **Tune picture live while playing:** Press **`F1`** -> **Picture** to switch between **ZeroWave** and **Classic**, pick a scaling style (**Smooth / Crisp / Soft**), and adjust sharpness live.
+5. **Stay up to date with 1 click:** Open **Settings -> About -> Updates** and click **Check for updates** -> **Install & restart**. Chiaki-Zero backs up your previous `.exe` automatically before restarting.
 
 ### In-Game Shortcuts
 - **`F1`**: Quick in-game settings panel (Picture, Sound, Controls, Session)
@@ -61,12 +80,12 @@ flowchart LR
 
 ## Ultra-Fast Remote Play with Tailscale (1-3 s connect)
 
-Instead of waiting ~25 seconds for PSN hole punching, you can connect directly to your PS5's local IP over **Tailscale**:
+Instead of waiting ~25 seconds for PSN hole punching, you can connect directly to your PS5's local IP over **Tailscale** at up to **50 Mbps**:
 
-1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on an always-on PC in the same home network as your PS5 (it discovers the PS5 passively without waking it, advertises a `/32` route, and checks for direct UDP vs DERP relay).
+1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on an always-on PC in the same home network as your PS5 (it discovers the PS5 passively without waking it, advertises a `/32` route, and checks direct UDP vs DERP relay).
 2. Approve the `/32` route in your Tailscale admin console.
 3. Add your PS5's LAN IP as a manual console in **Chiaki-Zero**.
-4. Chiaki-Zero automatically detects Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) and warns if a private IP has remote RTT (>= 10 ms) so your Away profile and Adaptive Bitrate stay active.
+4. Chiaki-Zero automatically detects Tailscale routes, requests tunnel-safe **MTU 1280** from the PS5, and keeps your Away profile (up to **50 Mbps** with Adaptive Bitrate) active.
 
 ---
 
