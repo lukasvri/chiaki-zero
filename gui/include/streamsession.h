@@ -65,7 +65,7 @@ class RawMouse;
 class ChiakiException: public Exception
 {
 	public:
-		explicit ChiakiException(const QString &msg) : Exception(msg) {};
+		explicit ChiakiException(const QString &msg, Kind kind = Kind::Other) : Exception(msg, kind) {};
 };
 
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE

@@ -17,6 +17,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <settings.h>
 #include <adaptivebitrate.h>
 #include <host.h>
+#include <playererror.h>
 #include <playertext.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
@@ -121,6 +122,7 @@ int real_main(int argc, char *argv[])
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
 		ok &= PlayerTextSelfTest();
+		ok &= PlayerErrorSelfTest();
 		return ok ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();

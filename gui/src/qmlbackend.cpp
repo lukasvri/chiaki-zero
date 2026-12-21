@@ -12,6 +12,7 @@
 #include "controllermanager.h"
 #include "psnaccountid.h"
 #include "psntoken.h"
+#include "playererror.h"
 #include "playertext.h"
 #include "systemdinhibit.h"
 #include "chiaki/remote/holepunch.h"
@@ -1553,12 +1554,13 @@ void QmlBackend::startSession(bool emit_session_changed)
             window->requestOverlayUpdate();
         }
         teardownSession();
-        const QString why = tr("Failed to start Stream Session: %1").arg(e.what());
+        qCWarning(chiakiGui).noquote() << "Failed to start Stream Session:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
         if (reconnecting_session)
             setReconnecting(false);
-        failConnect(why, true);
+        failConnect(why.text, true);
         emit sessionChanged(nullptr);
-        emit error(tr("Stream failed"), why);
+        emit error(why.title, why.text);
         return;
     }
     session_started = true;
@@ -2004,13 +2006,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     try {
         session = new StreamSession(session_info, this);
     } catch (const Exception &e) {
-        const QString why = tr("Failed to initialize Stream Session: %1").arg(e.what());
+        qCWarning(chiakiGui).noquote() << "Failed to initialize Stream Session:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
         if (reconnecting_session) {
-            reconnectFailed(why);
+            reconnectFailed(why.text);
         } else {
-            failConnect(why, true);
+            failConnect(why.text, true);
         }
-        emit error(tr("Stream failed"), why);
+        emit error(why.title, why.text);
         return;
     }
     // 2 ms precise controller poll and [input] statistics while the session exists (teardownSession undoes it).
@@ -2286,17 +2289,15 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             // reconnectSession(): this quit is ours, no error dialog
             qCInfo(chiakiGui) << "Session stopped for reconnect";
         } else if (chiaki_quit_reason_is_error(reason)) {
-            QString m = tr("%1 session has quit").arg(AppDisplayName()) + ":\n" + chiaki_quit_reason_string(reason);
-            if (!reason_str.isEmpty())
-                m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
-            emit sessionError(tr("Session has quit"), m);
-            QString plain = QString::fromUtf8(chiaki_quit_reason_string(reason));
-            if (!reason_str.isEmpty())
-                plain += QStringLiteral(" (%1)").arg(reason_str);
+            // The player gets plain text; the technical reason is only in the log
+            qCWarning(chiakiGui).noquote() << "Session quit:" << chiaki_quit_reason_string(reason)
+                                           << "reason from the console:" << (reason_str.isEmpty() ? QStringLiteral("none") : reason_str);
+            const PlayerError why = PlayerErrorForQuit(reason, !session->IsConnecting());
+            emit sessionError(why.title, why.text);
             if (reconnecting_session)
-                reconnectFailed(plain);
+                reconnectFailed(why.text);
             else
-                failConnect(plain, true);
+                failConnect(why.text, true);
         } else if (!auto_regist_running && !reconnecting_session) {
             resetProgress();
         }
@@ -2665,8 +2666,10 @@ static QString registReasonFromLog(const QString &msg)
         || msg.contains(QLatin1String("Regist connect failed"))
         || msg.contains(QLatin1String("failed to send search")))
         return QStringLiteral("unreachable");
-    if (msg.contains(QLatin1String("Remote is already in use")) || msg.contains(QLatin1String("RP-Version mismatch")))
-        return QStringLiteral("other");
+    if (msg.contains(QLatin1String("Remote is already in use")))
+        return QStringLiteral("inUse");
+    if (msg.contains(QLatin1String("RP-Version mismatch")))
+        return QStringLiteral("versionMismatch");
     return QString();
 }
 
@@ -2720,8 +2723,8 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
             cb.call({line, true, false});
         emit registrationLog(line);
         const QString reason = registReasonFromLog(msg);
-        // The application reason line (wrong PIN, PSN id) is more specific than the HTTP code line before it.
-        if (!reason.isEmpty() && (regist_reason.isEmpty() || reason == QLatin1String("wrongPin") || reason == QLatin1String("psnFailed")))
+        // The application reason line (wrong PIN, PSN id, in use, version) is more specific than the HTTP code line before it.
+        if (!reason.isEmpty() && (regist_reason.isEmpty() || msg.contains(QLatin1String("Application Reason")) || reason == QLatin1String("wrongPin") || reason == QLatin1String("psnFailed")))
             regist_reason = reason;
         if (level == CHIAKI_LOG_ERROR)
             regist_message = msg;
@@ -2746,8 +2749,12 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
                                                   : tr("Could not reach the console at %1.").arg(regist_address);
         else if (reason == QLatin1String("psnFailed"))
             message = tr("The console rejected the PlayStation account. Sign in to PlayStation Network again and retry.");
+        else if (reason == QLatin1String("inUse"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE, false).text;
+        else if (reason == QLatin1String("versionMismatch"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH, false).text;
         else
-            message = regist_message.isEmpty() ? tr("Linking failed.") : tr("Linking failed: %1").arg(regist_message);
+            message = tr("Linking failed. Keep the Link Device screen open on the console, then try again with the code it shows.");
         if (reason == QLatin1String("other"))
             qCWarning(chiakiGui) << "Registration failed for an unclassified reason, last error:" << regist_message;
         finishRegistration(false, reason, message, QString());
@@ -3468,7 +3475,9 @@ bool QmlBackend::sendWakeup(const QString &host, const QByteArray &regist_key, b
         discovery_manager.SendWakeup(host, regist_key, ps5);
         return true;
     } catch (const Exception &e) {
-        emit error(tr("Wakeup failed"), tr("Failed to send Wakeup packet:\n%1").arg(e.what()));
+        qCWarning(chiakiGui) << "Failed to send Wakeup packet:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
+        emit error(why.title, why.text);
         return false;
     }
 }

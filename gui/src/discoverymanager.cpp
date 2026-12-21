@@ -292,7 +292,7 @@ void DiscoveryManager::SendWakeup(const QString &host, const QByteArray &regist_
 	if(key.size() > 8 || !ok)
 	{
 		CHIAKI_LOGE(&log, "DiscoveryManager got invalid regist key for wakeup");
-		throw Exception("Invalid regist key");
+		throw Exception("Invalid regist key", Exception::Kind::SavedLink);
 	}
 	char *ipv6 = strchr(host.toUtf8().data(), ':');
 	ChiakiErrorCode err;
@@ -302,7 +302,7 @@ void DiscoveryManager::SendWakeup(const QString &host, const QByteArray &regist_
 		err = chiaki_discovery_wakeup(&log, service_active ? &service.discovery : nullptr, host.toUtf8().constData(), credential, ps5);
 
 	if(err != CHIAKI_ERR_SUCCESS)
-		throw Exception(QString("Failed to send Packet: %1").arg(chiaki_error_string(err)));
+		throw Exception(QString("Failed to send Packet: %1").arg(chiaki_error_string(err)), Exception::Kind::Wakeup);
 }
 
 const QList<DiscoveryHost> DiscoveryManager::GetHosts() const
