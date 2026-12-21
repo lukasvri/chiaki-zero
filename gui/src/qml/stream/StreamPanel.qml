@@ -1176,26 +1176,20 @@ FocusScope {
 
                             PanelRow {
                                 visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
-                                title: qsTr("Sharpening filter")
+                                title: qsTr("Detail filter")
                                 wide: true
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
                                 help: Chiaki.settings.sharpenMode === "zerowave"
-                                    ? qsTr("ZeroWave-43: exact 4:3 back-projection + AA-safe super-resolution")
-                                    : (Chiaki.settings.sharpenMode === "clarity"
-                                        ? qsTr("Clarity1440: better 1080p to 1440p texture detail")
-                                        : (Chiaki.settings.sharpenMode === "ssim"
-                                            ? qsTr("SSimSR: 2-pass structural detail recovery")
-                                            : (Chiaki.settings.sharpenMode === "edgedir"
-                                                ? qsTr("EdgeDir: directional edge sharpening + diagonal smoothing")
-                                                : qsTr("RCAS: classic edge sharpening"))))
+                                    ? qsTr("ZeroWave: best 1440p detail and clean PS5 menus")
+                                    : qsTr("Classic: lighter edge sharpening")
                                 overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
                                 value: Chiaki.settings.sharpenMode
                                 defaultValue: "zerowave"
                                 onResetRequested: Chiaki.settings.sharpenMode = "zerowave"
                                 SegmentedControl {
-                                    readonly property var modes: ["zerowave", "clarity", "ssim", "edgedir", "rcas"]
+                                    readonly property var modes: ["zerowave", "rcas"]
                                     width: parent.width
-                                    model: ["ZeroWave", "Clarity", "SSimSR", "EdgeDir", "RCAS"]
+                                    model: [qsTr("ZeroWave"), qsTr("Classic")]
                                     currentIndex: Math.max(0, modes.indexOf(Chiaki.settings.sharpenMode))
                                     onActivated: (i) => Chiaki.settings.sharpenMode = modes[i]
                                 }
@@ -1203,10 +1197,10 @@ FocusScope {
 
                             PanelRow {
                                 visible: Chiaki.settings.videoPreset === 3
-                                title: qsTr("Scaling filter")
+                                title: qsTr("Scaling style")
                                 wide: true
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                                help: qsTr("Switch live between Spline16, Lanczos and EWA Sharp")
+                                help: qsTr("Smooth (light), Crisp (sharpest 1440p), or Soft (diagonals)")
                                 overrideKey: "CHIAKI_EXP_UPSCALER"
                                 value: Chiaki.settings.balancedUpscaler
                                 defaultValue: "spline16"
@@ -1214,7 +1208,7 @@ FocusScope {
                                 SegmentedControl {
                                     readonly property var scalers: ["spline16", "lanczos", "ewa_lanczossharp"]
                                     width: parent.width
-                                    model: ["Spline16", "Lanczos", "EWA Sharp"]
+                                    model: [qsTr("Smooth"), qsTr("Crisp"), qsTr("Soft")]
                                     currentIndex: Math.max(0, scalers.indexOf(Chiaki.settings.balancedUpscaler))
                                     onActivated: (i) => Chiaki.settings.balancedUpscaler = scalers[i]
                                 }

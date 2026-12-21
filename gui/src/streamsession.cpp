@@ -1673,7 +1673,7 @@ void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 		spec.samples = 512;
 		allowed_changes = SDL_AUDIO_ALLOW_SAMPLES_CHANGE;
 #endif
-		audio_target_ms = 40.0;
+		audio_target_ms = 24.0;
 		audio_frames_total = 0;
 		audio_safety_ms = 10.0;
 		audio_window_min_ms = audio_prev_min_ms = 1e9;
@@ -2409,7 +2409,7 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 				{
 					std::vector<int64_t> g = audio_gap_hist_us;
 					std::sort(g.begin(), g.end());
-					const double want = qBound(20.0, g[g.size() * 95 / 100] / 1000.0 + samples_count * 1000.0 / rate, 80.0);
+					const double want = qBound(12.0, g[g.size() * 95 / 100] / 1000.0 + samples_count * 1000.0 / rate, 80.0);
 					target = want > target ? want : qMax(want, target - 2.0);
 				}
 				if(target != audio_target_ms)

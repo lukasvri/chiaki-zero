@@ -196,7 +196,7 @@ DialogView {
                     C.ComboBox {
                         Layout.preferredWidth: Math.round(400 * Theme.s)
                         firstInFocusChain: true
-                        model: [qsTr("Custom"), qsTr("Nearest"), qsTr("Bilinear"), qsTr("Oversample"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Lanczos"), qsTr("EwaLanczos"), qsTr("EwaLanczosSharp"), qsTr("EwaLanczosSharpest"), qsTr("FSR (legacy)"), qsTr("FSRCNNX x2 8-0-4-1 (legacy)"), qsTr("FSRCNNX x2 16-0-4-1 (legacy)")]
+                        model: [qsTr("Custom"), qsTr("Nearest"), qsTr("Bilinear"), qsTr("Oversample"), qsTr("Bicubic"), qsTr("Gaussian"), qsTr("Catmull Rom"), qsTr("Lanczos"), qsTr("EwaLanczos"), qsTr("EwaLanczosSharp"), qsTr("EwaLanczosSharpest"), qsTr("Lanczos (legacy FSR)"), qsTr("Lanczos (legacy FSRCNNX 8)"), qsTr("Lanczos (legacy FSRCNNX 16)")]
                         // Order is the stored index (PlaceboUpscaler enum): never reorder, only relabel.
                         currentIndex: Chiaki.settings.placeboUpscaler
                         onActivated: index => Chiaki.settings.placeboUpscaler = index
@@ -214,7 +214,7 @@ DialogView {
                         Layout.maximumWidth: Math.round(900 * Theme.s)
                         wrapMode: Text.WordWrap
                         color: Theme.accent
-                        text: qsTr("These settings are used only with the Custom picture profile. In our measurements the Balanced profile (spline16 + sharpening) gave a clearer picture than FSR / FSRCNNX, which are kept for comparison.")
+                        text: qsTr("These settings are used only with the Custom picture profile. For normal play, Balanced or Best with ZeroWave gives sharper 1440p detail with lower GPU load.")
                     }
 
                     Label {

@@ -146,7 +146,7 @@ void FramePacer::Push(const Item &item)
 			const int64_t p95 = v[v.size() * 95 / 100];
 			// Grow at once, shrink slowly (one frame with a big spike should not cause a hitch next time).
 			// Capped at the old fixed 4 ms, so a bursty path is never held longer than before.
-			const int64_t want = std::max<int64_t>(min_hold_us, std::min<int64_t>(4000, p95 - mean + 1000));
+			const int64_t want = std::max<int64_t>(min_hold_us, std::min<int64_t>(4000, p95 - mean + 600));
 			target_hold_us = want > target_hold_us ? want : target_hold_us - std::min<int64_t>(250, target_hold_us - want);
 		}
 		// Never hold more than 2 frames: drop the oldest, latency matters more than one frame.
@@ -189,7 +189,7 @@ void FramePacer::Loop()
 	// without this the on-screen intervals alternate (e.g. 12 / 21 ms) even on a perfect network.
 	double base = static_cast<double>(interval_us);
 	int64_t next = 0, last_arrival = 0;
-	int64_t target_hold = 4000;
+	int64_t target_hold = 1800;
 #ifdef _WIN32
 	HiResTimer hires_timer;
 	void *timer_handle = hires_timer.handle;

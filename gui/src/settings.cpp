@@ -3183,14 +3183,8 @@ int Settings::GetEffectiveUpscaleSharpness() const
 static QString NormalizeSharpenMode(const QString &mode)
 {
 	const QString m = mode.trimmed().toLower();
-	if(m == QLatin1String("rcas"))
+	if(m == QLatin1String("rcas") || m == QLatin1String("classic"))
 		return QStringLiteral("rcas");
-	if(m == QLatin1String("ssim") || m == QLatin1String("ssimsr"))
-		return QStringLiteral("ssim");
-	if(m == QLatin1String("clarity") || m == QLatin1String("clarity1440"))
-		return QStringLiteral("clarity");
-	if(m == QLatin1String("edgedir") || m == QLatin1String("edge"))
-		return QStringLiteral("edgedir");
 	return QStringLiteral("zerowave");
 }
 

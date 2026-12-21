@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file>chiaking_macos.svg</file>
+  </qresource>
+</RCC>

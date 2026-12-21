@@ -334,7 +334,7 @@ class StreamSession : public QObject
 		bool audio_lowlat = true;
 		size_t audio_out_device_bytes = 0;
 		std::atomic<size_t> audio_out_target_bytes{0};
-		double audio_target_ms = 40.0;
+		double audio_target_ms = 24.0;
 		std::vector<int64_t> audio_gap_hist_us;
 		size_t audio_gap_hist_pos = 0;
 		int audio_frames_total = 0;

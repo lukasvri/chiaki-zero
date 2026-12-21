@@ -100,6 +100,7 @@ endif()
 
 if(APPLE)
 	list(APPEND SOURCE_FILES
+		res/macos_resources.qrc
 		include/macMicPermission.h
 		src/macMicPermission.m
 		include/macWakeSleep.h
