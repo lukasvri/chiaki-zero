@@ -2,6 +2,7 @@
 #include "sessionlog.h"
 #include "intelvpp.h"
 #include "kbmbindings.h"
+#include "restartenv.h"
 
 #include <QSet>
 #include <QKeySequence>
@@ -13,7 +14,6 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QProcess>
-#include <QProcessEnvironment>
 #include <QFile>
 #include <QRegularExpression>
 
@@ -879,11 +879,7 @@ bool QmlSettings::restartApplication()
     QProcess process;
     process.setProgram(application);
     process.setArguments(arguments);
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
-    env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
-    env.remove(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"));
-    process.setProcessEnvironment(env);
+    process.setProcessEnvironment(RestartEnvironment());
     if (!process.startDetached()) {
         if (pending) {
             settings->SetVulkanStartupPending(true);

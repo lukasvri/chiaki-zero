@@ -262,9 +262,9 @@ SettingsPage {
                     onClicked: Chiaki.updater.cancel()
                 }
                 AppButton {
-                    visible: Chiaki.updater.state !== "downloading"
+                    visible: Chiaki.updater.state !== "downloading" && Chiaki.updater.state !== "installing"
                     kind: Chiaki.updater.state === "available" ? "secondary" : "primary"
-                    enabled: Chiaki.updater.state !== "checking" && Chiaki.updater.state !== "ready"
+                    enabled: Chiaki.updater.state !== "checking"
                     text: Chiaki.updater.state === "checking" ? qsTr("Checking…") : qsTr("Check for updates")
                     onClicked: Chiaki.updater.checkForUpdates()
                 }

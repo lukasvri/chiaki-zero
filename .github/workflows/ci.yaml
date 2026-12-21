@@ -171,6 +171,20 @@ jobs:
       - name: Test profile upgrades, route selection and adaptive bitrate
         run: Chiaki-Zero-Windows-x64/chiaki.exe --test-stream-profiles
 
+      # The in-app updater runs the same check on a player's PC. Without MSYS2 on PATH, so that a DLL
+      # missing in the package is noticed.
+      - name: Start the packaged app the way the updater checks it
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process Chiaki-Zero-Windows-x64\chiaki.exe --check-start -PassThru -NoNewWindow -RedirectStandardOutput version.txt -RedirectStandardError start.err
+          $null = $p.Handle
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "chiaki.exe --check-start did not end" }
+          Get-Content start.err
+          if ($p.ExitCode -ne 0) { throw "chiaki.exe --check-start failed with $($p.ExitCode)" }
+          $version = "$(Get-Content version.txt)".Trim()
+          Write-Host "starts, version $version"
+
       - uses: actions/upload-artifact@v7
         with:
           name: Chiaki-Zero-Windows-x64

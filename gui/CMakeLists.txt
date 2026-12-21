@@ -62,6 +62,10 @@ set(SOURCE_FILES
 	src/adaptivebitrate.cpp
 	include/appupdater.h
 	src/appupdater.cpp
+	include/updateinstall.h
+	src/updateinstall.cpp
+	include/restartenv.h
+	src/restartenv.cpp
 	include/qmlcontroller.h
 	src/qmlcontroller.cpp
 	include/qmlsettings.h

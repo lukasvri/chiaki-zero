@@ -21,10 +21,13 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <discoverymanager.h>
 #include <qmlmainwindow.h>
 #include <qmlbackend.h>
+#include <updateinstall.h>
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QtTypes>
 
 #ifdef CHIAKI_ENABLE_CLI
@@ -41,6 +44,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 
 #include <stdio.h>
 #include <string.h>
+#include <memory>
 
 #ifdef CHIAKI_HAVE_WEBENGINE
 #include <QtWebEngineQuick>
@@ -108,6 +112,42 @@ static void chiaki_thread_priority_cb(ChiakiThreadName name, void *)
 }
 #endif
 
+#if defined(Q_OS_WIN)
+static void SetQmlImportPath()
+{
+	// Not argv[0]: characters outside the PC's code page are lost in it, and the app did not start from such a folder
+	const QString import_path = QFileInfo(AppExePath()).absolutePath() + "/qml";
+	_wputenv_s(L"QML_IMPORT_PATH", import_path.toStdWString().c_str());
+}
+#endif
+
+// --check-start: whether this exe starts with the DLLs, Qt plugins and QML modules beside it. The updater runs it on a
+// downloaded version before it replaces anything, so every release has to keep it. It has to work on any player's PC:
+// no settings, window, network or audio, and nothing that depends on timing.
+static int CheckStart(int argc, char *argv[])
+{
+#if defined(Q_OS_WIN)
+	SetQmlImportPath();
+#endif
+	qputenv("QML_DISABLE_DISK_CACHE", "1");
+	QGuiApplication app(argc, argv);
+	QQmlEngine engine;
+	QQmlComponent component(&engine);
+	// The modules that gui/src/qml imports
+	component.setData("import QtCore\nimport QtQuick\nimport QtQuick.Window\nimport QtQuick.Layouts\nimport QtQuick.Templates\n"
+		"import QtQuick.Controls\nimport QtQuick.Controls.impl\nimport QtQuick.Controls.Material\nimport QtQuick.Dialogs\n"
+		"QtObject {}", QUrl());
+	const std::unique_ptr<QObject> object(component.create());
+	if(!object)
+	{
+		fprintf(stderr, "%s\n", qPrintable(component.errorString()));
+		return 1;
+	}
+	printf("%s\n", CHIAKI_VERSION);
+	fflush(stdout);
+	return 0;
+}
+
 int real_main(int argc, char *argv[])
 {
 	if(argc == 2 && QByteArray(argv[1]) == "--test-stream-profiles")
@@ -119,8 +159,13 @@ int real_main(int argc, char *argv[])
 		ok &= AbrSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
+		ok &= UpdateInstallSelfTest();
 		return ok ? 0 : 1;
 	}
+	if(argc == 2 && QByteArray(argv[1]) == "--check-start")
+		return CheckStart(argc, argv);
+	if(RecoverInterruptedUpdate(argc, argv))
+		return 0;
 	qRegisterMetaType<DiscoveryHost>();
 	qRegisterMetaType<RegisteredHost>();
 	qRegisterMetaType<HostMAC>();
@@ -162,11 +207,7 @@ int real_main(int argc, char *argv[])
 
 	qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu");
 #if defined(Q_OS_WIN)
-	const size_t cSize = strlen(argv[0])+1;
-	wchar_t wc[cSize];
-	mbstowcs (wc, argv[0], cSize);
-	QString import_path = QFileInfo(QString::fromWCharArray(wc)).dir().absolutePath() + "/qml";
-	qputenv("QML_IMPORT_PATH", import_path.toUtf8());
+	SetQmlImportPath();
 	// Microsoft's OpenCL, OpenGL and Vulkan Compatibility Pack adds the Dozen driver (Vulkan on
 	// D3D12) beside the GPU's own, and loading it can crash the app even when it isn't used. Where
 	// Dozen is the only Vulkan driver, Vulkan then finds no device and chiaki-ng uses OpenGL,
@@ -508,9 +549,12 @@ void InstallInputSourceFilter(QGuiApplication &app, QmlMainWindow &window)
 
 int RunMain(QGuiApplication &app, Settings *settings, bool exit_app_on_stream_exit)
 {
+	const bool update_trial = qEnvironmentVariableIsSet(UPDATE_TRIAL_ENV);
+	qunsetenv(UPDATE_TRIAL_ENV); // not for processes this one starts
 	QmlMainWindow main_window(settings, exit_app_on_stream_exit);
 	InstallInputSourceFilter(app, main_window);
 	main_window.show();
+	WatchUpdateStart(&main_window, update_trial);
 	return app.exec();
 }
 
