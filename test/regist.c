@@ -4,6 +4,21 @@
 
 #include <chiaki/rpcrypt.h>
 #include <chiaki/regist.h>
+#include <chiaki/thread.h>
+
+#include "test_log.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 static const uint8_t ambassador[CHIAKI_RPCRYPT_KEY_SIZE] = { 0x13, 0x37, 0xde, 0xad, 0xbe, 0xef, 0xc0, 0xff, 0xee, 0x42, 0x63, 0x68, 0x69, 0x61, 0x6b, 0x69 };
 static const uint32_t pin = 13374201;
@@ -60,6 +75,186 @@ static MunitResult test_request_payload_ps4_pre10(const MunitParameter params[],
 	return MUNIT_OK;
 }
 
+typedef struct
+{
+	chiaki_socket_t search_sock;
+	chiaki_socket_t request_sock;
+	bool answered;
+} FakeConsole;
+
+/** Whether something arrives on the socket in time. Also for a socket that accepts, unlike chiaki_stop_pipe_select_single(). */
+static bool wait_readable(chiaki_socket_t sock)
+{
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(sock, &fds);
+	struct timeval timeout = { 5, 0 };
+	return select((int)sock + 1, &fds, NULL, NULL, &timeout) == 1;
+}
+
+/** What a console does with the first part of the request: get the ambassador back out of it. */
+static void ambassador_from_request(ChiakiTarget target, const uint8_t *payload, uint8_t *out)
+{
+	uint8_t aeropause[CHIAKI_RPCRYPT_KEY_SIZE];
+	memcpy(aeropause, payload + 0x191, 8);
+	memcpy(aeropause + 8, payload + 0xc7, 8);
+	// Every byte is mapped on its own, so trying all values finds it
+	for(unsigned int v = 0; v < 0x100; v++)
+	{
+		uint8_t guess[CHIAKI_RPCRYPT_KEY_SIZE], result[CHIAKI_RPCRYPT_KEY_SIZE];
+		memset(guess, (int)v, sizeof(guess));
+		chiaki_rpcrypt_aeropause(target, payload[0] >> 3, result, guess);
+		for(size_t i = 0; i < sizeof(result); i++)
+		{
+			if(result[i] == aeropause[i])
+				out[i] = (uint8_t)v;
+		}
+	}
+}
+
+static void *fake_console_thread_func(void *user)
+{
+	FakeConsole *console = user;
+	uint8_t request[0x800];
+	struct sockaddr_in client;
+	socklen_t client_size = sizeof(client);
+	if(!wait_readable(console->search_sock)
+		|| recvfrom(console->search_sock, (void *)request, sizeof(request), 0, (struct sockaddr *)&client, &client_size) <= 0)
+		return NULL;
+	sendto(console->search_sock, "RES3", 5, 0, (struct sockaddr *)&client, client_size);
+
+	if(!wait_readable(console->request_sock))
+		return NULL;
+	chiaki_socket_t sock = accept(console->request_sock, NULL, NULL);
+	if(CHIAKI_SOCKET_IS_INVALID(sock))
+		return NULL;
+	size_t size = 0, payload_off = 0, payload_size = 0;
+	while(!payload_off || size < payload_off + payload_size)
+	{
+		if(!wait_readable(sock))
+			goto done;
+		int received = (int)recv(sock, (void *)(request + size), (int)(sizeof(request) - 1 - size), 0);
+		if(received <= 0)
+			goto done;
+		size += received;
+		request[size] = 0;
+		const char *length = strstr((char *)request, "Content-Length: ");
+		const char *end = length ? strstr(length, "\r\n\r\n") : NULL;
+		if(!payload_off && end)
+		{
+			payload_off = (size_t)(end + 4 - (char *)request);
+			payload_size = strtoul(length + 16, NULL, 10);
+		}
+	}
+
+	uint8_t request_ambassador[CHIAKI_RPCRYPT_KEY_SIZE] = { 0 };
+	const uint8_t *payload = request + payload_off;
+	ambassador_from_request(CHIAKI_TARGET_PS5_1, payload, request_ambassador);
+	ChiakiRPCrypt crypt;
+	chiaki_rpcrypt_init_regist(&crypt, CHIAKI_TARGET_PS5_1, request_ambassador, payload[0x18d] & 0x1f, pin);
+
+	uint8_t answer[] =
+		"AP-Key: wifi-password\r\n"
+		"PS5-Mac: c0ffee123456\r\n"
+		"PS5-RegistKey: 3565633265376139\r\n"
+		"RP-KeyType: 2\r\n"
+		"RP-Key: 00112233445566778899aabbccddeeff\r\n";
+	const size_t answer_size = sizeof(answer) - 1;
+	chiaki_rpcrypt_encrypt(&crypt, 0, answer, answer, answer_size);
+	char header[0x100];
+	int header_size = snprintf(header, sizeof(header),
+			"HTTP/1.1 200 OK\r\nContent-Length: %u\r\nRP-Nonce: AQIDBAUGBwgJCgsMDQ4PEA==\r\n\r\n", (unsigned int)answer_size);
+	console->answered = send(sock, header, header_size, 0) == header_size
+		&& send(sock, (const char *)answer, (int)answer_size, 0) == (int)answer_size;
+done:
+	CHIAKI_SOCKET_CLOSE(sock);
+	return NULL;
+}
+
+typedef struct
+{
+	ChiakiRegistEventType type;
+	ChiakiRegisteredHost host;
+} RegistResult;
+
+static void regist_cb(ChiakiRegistEvent *event, void *user)
+{
+	RegistResult *result = user;
+	result->type = event->type;
+	if(event->registered_host)
+		result->host = *event->registered_host;
+}
+
+// Linking a console at the verbose level: the app gets the keys, the log does not.
+static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	// The port is fixed, so an address of its own, like the test of the same name in session.c
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(9295);
+	addr.sin_addr.s_addr = htonl(0x7f000000 | (uint32_t)munit_rand_int_range(0x10000, 0xfffffe));
+	FakeConsole console;
+	memset(&console, 0, sizeof(console));
+	console.search_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	console.request_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(console.search_sock));
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(console.request_sock));
+	if(bind(console.search_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0
+		|| bind(console.request_sock, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+	{
+		CHIAKI_SOCKET_CLOSE(console.search_sock); // macOS has only 127.0.0.1
+		CHIAKI_SOCKET_CLOSE(console.request_sock);
+		return MUNIT_SKIP;
+	}
+	munit_assert_int(listen(console.request_sock, 1), ==, 0);
+	ChiakiThread thread;
+	munit_assert_int(chiaki_thread_create(&thread, fake_console_thread_func, &console), ==, CHIAKI_ERR_SUCCESS);
+
+	char host[INET_ADDRSTRLEN];
+	munit_assert_not_null(inet_ntop(AF_INET, &addr.sin_addr, host, sizeof(host)));
+	CollectedLog log;
+	collected_log_init(&log);
+	ChiakiRegistInfo info;
+	memset(&info, 0, sizeof(info));
+	info.target = CHIAKI_TARGET_PS5_1;
+	info.host = host;
+	memcpy(info.psn_account_id, "\xa1\xb2\xc3\xd4\xe5\xf6\x07\x18", CHIAKI_PSN_ACCOUNT_ID_SIZE);
+	info.pin = pin;
+	RegistResult result;
+	memset(&result, 0, sizeof(result));
+	ChiakiRegist regist;
+	munit_assert_int(chiaki_regist_start(&regist, &log.log, &info, regist_cb, &result), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_regist_fini(&regist); // waits for the end
+	chiaki_thread_join(&thread, NULL);
+	CHIAKI_SOCKET_CLOSE(console.search_sock);
+	CHIAKI_SOCKET_CLOSE(console.request_sock);
+
+	// It worked, so the keys were there to be logged
+	munit_assert_true(console.answered);
+	munit_assert_int(result.type, ==, CHIAKI_REGIST_EVENT_TYPE_FINISHED_SUCCESS);
+	static const uint8_t rp_key[] = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+	munit_assert_memory_equal(sizeof(rp_key), result.host.rp_key, rp_key);
+	munit_assert_memory_equal(8, result.host.rp_regist_key, "5ec2e7a9");
+
+	static const char *const secrets[] = {
+		"wifi-password", "c0ffee123456", "3565633265376139", "5ec2e7a9", "00112233445566778899aabbccddeeff",
+		"AQIDBAUGBwgJCgsMDQ4PEA==", // in the header of the answer
+		"10.0.2.15" // in the header of the request, which has no key but an address
+	};
+	for(size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++)
+		munit_assert_false(collected_log_reveals(&log, secrets[i], strlen(secrets[i])));
+	munit_assert_false(collected_log_reveals(&log, rp_key, sizeof(rp_key)));
+	munit_assert_false(collected_log_reveals(&log, info.psn_account_id, sizeof(info.psn_account_id)));
+	munit_assert_not_null(strstr(log.text, "POST /sie/ps5/rp/sess/rgst HTTP/1.1"));
+	munit_assert_not_null(strstr(log.text, "HTTP/1.1 200 OK"));
+	munit_assert_not_null(strstr(log.text, "RP-KeyType: 2"));
+
+	collected_log_fini(&log);
+	return MUNIT_OK;
+}
+
 MunitTest tests_regist[] = {
 	{
 		"/aeropause_ps4_pre10",
@@ -80,6 +275,14 @@ MunitTest tests_regist[] = {
 	{
 		"/request_payload_ps4_pre10",
 		test_request_payload_ps4_pre10,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/log_has_no_secrets",
+		test_log_has_no_secrets,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,

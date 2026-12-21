@@ -3,6 +3,7 @@
 #include <munit.h>
 #include <chiaki/config.h>
 #include <chiaki/common.h>
+#include <chiaki/launchspec.h>
 
 extern MunitTest tests_seq_num[];
 extern MunitTest tests_key_state[];
@@ -234,5 +235,7 @@ int main(int argc, char *argv[])
 	// Windows sockets
 	if(chiaki_lib_init() != CHIAKI_ERR_SUCCESS)
 		return 1;
+	// A file that is not there, or Windows reads the experiments of the person at the PC from %APPDATA%
+	chiaki_exp_set_file(CHIAKI_LIB_SOURCE_DIR "/no-experiments.txt");
 	return munit_suite_main(&suite_main, NULL, argc, argv);
 }

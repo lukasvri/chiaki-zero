@@ -2,8 +2,10 @@
 
 #include <munit.h>
 
-#include <chiaki/launchspec.h>
-#include <chiaki/session.h>
+#include "test_log.h"
+
+// stream_connection_send_big() is static.
+#include "../lib/src/streamconnection.c"
 
 #include <stdlib.h>
 #include <string.h>
@@ -345,6 +347,45 @@ static MunitResult test_exp_table(const MunitParameter params[], void *user)
 	return MUNIT_OK;
 }
 
+// The launch spec is logged when it is sent, without the key at its end.
+static MunitResult test_log_has_no_key(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	CollectedLog log;
+	collected_log_init(&log);
+	ChiakiConnectInfo info;
+	memset(&info, 0, sizeof(info));
+	info.ps5 = true;
+	info.host = "127.0.0.1";
+	ChiakiSession *session = calloc(1, sizeof(ChiakiSession));
+	munit_assert_not_null(session);
+	munit_assert_int(chiaki_session_init(session, &info, &log.log), ==, CHIAKI_ERR_SUCCESS);
+	memcpy(session->handshake_key, handshake_key, sizeof(handshake_key));
+	munit_assert_int(chiaki_ecdh_init(&session->ecdh), ==, CHIAKI_ERR_SUCCESS);
+	session->mtu_in = session->mtu_out = 1454;
+
+	// Enough of a Takion connection to refuse the message.
+	ChiakiTakion *takion = &session->stream_connection.takion;
+	takion->log = &log.log;
+	takion->sock = CHIAKI_INVALID_SOCKET;
+	chiaki_mutex_init(&takion->gkcrypt_local_mutex, true);
+	chiaki_mutex_init(&takion->seq_num_local_mutex, false);
+	munit_assert_int(stream_connection_send_big(&session->stream_connection), !=, CHIAKI_ERR_SUCCESS);
+
+	munit_assert_not_null(strstr(log.text, "LaunchSpec: {"));
+	munit_assert_not_null(strstr(log.text, "\"network\""));
+	munit_assert_false(collected_log_reveals(&log, handshake_key, sizeof(handshake_key)));
+	munit_assert_false(collected_log_reveals(&log, "ABEiM0RVZneImaq7zN3u/w", 22));
+
+	chiaki_mutex_fini(&takion->seq_num_local_mutex);
+	chiaki_mutex_fini(&takion->gkcrypt_local_mutex);
+	chiaki_ecdh_fini(&session->ecdh);
+	chiaki_session_fini(session);
+	free(session);
+	collected_log_fini(&log);
+	return MUNIT_OK;
+}
+
 MunitTest tests_launchspec[] = {
 	{
 		"/default_ps5",
@@ -381,6 +422,14 @@ MunitTest tests_launchspec[] = {
 	{
 		"/exp_table",
 		test_exp_table,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
+	},
+	{
+		"/log_has_no_key",
+		test_log_has_no_key,
 		NULL,
 		NULL,
 		MUNIT_TEST_OPTION_NONE,

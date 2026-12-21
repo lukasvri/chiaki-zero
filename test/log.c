@@ -8,6 +8,10 @@
 
 #include "test_log.h"
 
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ASSERT_HIDDEN(log, secret) munit_assert_false(collected_log_reveals(&(log), (secret), strlen(secret)))
@@ -172,10 +176,170 @@ static MunitResult test_json_nested(const MunitParameter params[], void *user)
 	return MUNIT_OK;
 }
 
+/** Copies a source file without comments, line breaks and the contents of strings, so that a call is found as one text. */
+static char *read_code(const char *path)
+{
+	FILE *file = fopen(path, "rb");
+	if(!file)
+		munit_errorf("cannot open %s", path);
+	fseek(file, 0, SEEK_END);
+	const size_t size = (size_t)ftell(file);
+	rewind(file);
+	char *code = calloc(1, size + 1);
+	munit_assert_not_null(code);
+	munit_assert_size(fread(code, 1, size, file), ==, size);
+	fclose(file);
+
+	char *out = code;
+	for(const char *cur = code; *cur;)
+	{
+		if(cur[0] == '/' && cur[1] == '/')
+			cur += strcspn(cur, "\n");
+		else if(cur[0] == '/' && cur[1] == '*')
+		{
+			const char *end = strstr(cur + 2, "*/");
+			cur = end ? end + 2 : cur + strlen(cur);
+		}
+		else if(*cur == '"' || *cur == '\'')
+		{
+			const char quote = *cur++;
+			while(*cur && *cur != quote)
+				cur += cur[0] == '\\' && cur[1] ? 2 : 1;
+			if(*cur)
+				cur++;
+			*out++ = quote;
+			*out++ = quote;
+		}
+		else if(isspace((unsigned char)*cur))
+		{
+			cur += strspn(cur, " \t\r\n");
+			*out++ = ' ';
+		}
+		else
+			*out++ = *cur++;
+	}
+	*out = '\0';
+	return code;
+}
+
+static bool contains_word(const char *text, size_t size, const char *word)
+{
+	const size_t word_size = strlen(word);
+	for(size_t i = 0; i + word_size <= size; i++)
+	{
+		if(memcmp(text + i, word, word_size) == 0
+			&& (i == 0 || !(isalnum((unsigned char)text[i - 1]) || text[i - 1] == '_'))
+			&& (i + word_size == size || !(isalnum((unsigned char)text[i + word_size]) || text[i + word_size] == '_')))
+			return true;
+	}
+	return false;
+}
+
+// Every hexdump in the library, because nothing can be taken out of one afterwards. Add one only when what it dumps
+// can never hold a key, a token, an id or typed text; for HTTP and JSON there are chiaki_log_http and chiaki_log_json.
+static const struct { const char *file; const char *data; } hexdumps_allowed[] = {
+	{ "ctrl.c", "payload, payload_size" }, // only for the types in ctrl_message_payload_loggable
+	{ "frameprocessor.c", "buf_ptr, 0x50" },
+	{ "frameprocessor.c", "frame_processor->frame_buf + i*frame_processor->buf_size_per_unit, 0x50" },
+	{ "regist.c", "buf, n" }, // the answer to the search
+	{ "streamconnection.c", "buf, buf_size" }, // pad info: lights and rumble
+	{ "streamconnection.c", "audio_header, audio_header_buf.size" },
+	{ "takion.c", "buf, buf_size" }, // still open, see docs/fork/ARCHITECTURE.md
+	{ "takion.c", "entry->packet_buf, entry->packet_size" },
+	{ "takion.c", "mac, sizeof(mac)" },
+	{ "takion.c", "mac_expected, sizeof(mac_expected)" },
+	{ "holepunch.c", "request_id[responses], 5" },
+	{ "holepunch.c", "response_buf + 0x4b, 5" },
+	{ "holepunch.c", "response_buf + 0x44, 88 - 0x44" },
+	{ "holepunch.c", "req + 0x44, 88 - 0x44" }
+};
+
+// What holds PSN messages in holepunch.c: only its length may be in a printf-like line
+static const char *const holepunch_messages[] = {
+	"json_object_to_json_string", "json_object_to_json_string_ext", "json_str", "json", "fixed_json", "buf", "data",
+	"envelope_buf", "msg_buf", "payload_str", "session_create_json", "skey_str", "local_hashed_id_str", "custom_data1"
+};
+
+static size_t check_source(const char *dir, const char *name)
+{
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	char *code = read_code(path);
+	size_t calls = 0;
+
+	for(const char *call = strstr(code, "chiaki_log_hexdump"); call; call = strstr(call + 1, "chiaki_log_hexdump"))
+	{
+		const size_t size = strcspn(call, ";");
+		const char *data = memchr(call, ',', size); // after the log
+		data = data ? memchr(data + 1, ',', size - (data + 1 - call)) : NULL; // after the level
+		munit_assert_not_null(data);
+		data += 2;
+		const size_t data_size = size - (data - call) - 1; // without the bracket
+		bool allowed = false;
+		for(size_t i = 0; i < sizeof(hexdumps_allowed) / sizeof(hexdumps_allowed[0]); i++)
+		{
+			if(strcmp(name, hexdumps_allowed[i].file) == 0 && strlen(hexdumps_allowed[i].data) == data_size
+				&& memcmp(data, hexdumps_allowed[i].data, data_size) == 0)
+				allowed = true;
+		}
+		if(!allowed)
+			munit_errorf("%s has a hexdump that is not on the list: %.*s", name, (int)size, call);
+		calls++;
+	}
+
+	if(strcmp(name, "holepunch.c") == 0)
+	{
+		for(const char *call = strstr(code, "CHIAKI_LOG"); call; call = strstr(call + 1, "CHIAKI_LOG"))
+		{
+			if(!call[10] || call[11] != '(') // a level, not a call
+				continue;
+			const size_t size = strcspn(call, ";");
+			char *args = calloc(1, size + 1);
+			munit_assert_not_null(args);
+			memcpy(args, call, size);
+			for(char *length = strstr(args, "strlen("); length; length = strstr(length + 1, "strlen("))
+				memset(length + 7, ' ', strcspn(length + 7, ")"));
+			for(size_t i = 0; i < sizeof(holepunch_messages) / sizeof(holepunch_messages[0]); i++)
+			{
+				if(contains_word(args, size, holepunch_messages[i]))
+					munit_errorf("%s logs a PSN message without chiaki_log_json: %.*s", name, (int)size, call);
+			}
+			free(args);
+			calls++;
+		}
+	}
+	free(code);
+	return calls;
+}
+
+// The parts of the library no test can reach without PSN or a console: nobody goes back to logging everything there.
+static MunitResult test_sources(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	static const char *const dirs[] = { CHIAKI_LIB_SOURCE_DIR, CHIAKI_LIB_SOURCE_DIR "/remote" };
+	size_t calls = 0;
+	for(size_t i = 0; i < 2; i++)
+	{
+		DIR *dir = opendir(dirs[i]);
+		if(!dir)
+			munit_errorf("cannot open %s", dirs[i]);
+		for(struct dirent *entry = readdir(dir); entry; entry = readdir(dir))
+		{
+			const size_t size = strlen(entry->d_name);
+			if(size > 2 && strcmp(entry->d_name + size - 2, ".c") == 0 && strcmp(entry->d_name, "log.c") != 0)
+				calls += check_source(dirs[i], entry->d_name);
+		}
+		closedir(dir);
+	}
+	munit_assert_size(calls, >, 100); // it did find the calls
+	return MUNIT_OK;
+}
+
 MunitTest tests_log[] = {
 	{ "/http", test_http, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/http_regist_payload", test_http_regist_payload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/json", test_json, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/json_nested", test_json_nested, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sources", test_sources, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
