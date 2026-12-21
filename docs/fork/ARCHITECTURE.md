@@ -242,6 +242,9 @@ The renderer re-applies the preset after a profile switch or import.
   - Mode chosen in `lib/src/takion.c`. `CHIAKI_EXP_REORDER_LEGACY=1` restores the old in-order queue with
     a 16 ms hold. Logs: `[reorder] video reorder mode: ...`, then periodic
     `[reorder] early_releases held_ms_saved timeouts rebuildable_skips dropped`.
+  - After an outage in which the 16-bit packet index moved on by more than half its range, new packets look
+    old. When nothing usable came for 500 ms, a packet more than 64 behind therefore starts the queue again
+    (both modes) instead of being dropped.
   - Side effects: "attempting FEC" lines can appear without real loss, and reordering more than 2 ms late
     counts as loss.
   - Tests: `test/takionvideoqueue.c`, suite `/chiaki/takion_video_queue` in `chiaki-unit`.
@@ -264,6 +267,22 @@ The renderer re-applies the preset after a profile switch or import.
 - **`lib/src/streamconnection.c`:** calls `chiaki_exp_reload()` and logs the active switches as
   `[netquality] experiment NAME=VALUE`; aggregates connection-quality samples into
   `[netquality] ps_target_kbps= received_mbps= ... rtt= loss=` (note: `ps_target_kbps` is in bit/s).
+- **Lost connection** (`lib/src/streamconnection.c`): the heartbeat loop checks every second whether any
+  packet with a valid MAC came from the console (`takion->packets_received`), not whether video did: a
+  console with a still picture acknowledges our heartbeats. It logs a warning after 3 s of silence and ends
+  the stream after 30 s (`lost_after_ms`, LAN and PSN alike), because the console gives up after 30 s too and
+  a shorter outage may recover. It counts ticks, not time, so a PC that wakes from sleep gets the full limit.
+  - `stream_connection->lost` is also set when Takion's socket fails while streaming. The session then ends
+    with `CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST`; a console that says goodbye keeps `REMOTE_*`.
+  - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The app does not show
+    it yet.
+  - Not measured on a real console: how long it may pause its acknowledgements, and whether picture and input
+    really recover after 10 to 25 s.
+- **`lib/src/takion.c`:** `chiaki_takion_connect` also resets `key_state`; a second connection on the same
+  session would otherwise fail every MAC check once the first one had received more than 2 GB.
+- **`lib/src/discovery.c`:** a receive error caused by one packet (on Windows a refused ping or a packet
+  longer than the buffer) is skipped; it used to end the discovery thread.
+- **`lib/src/thread.c`:** on Windows a join closes the thread handle, so a thread can only be joined once.
 - **`lib/src/ctrl.c`:** logs the RP-Server-Type bytes at verbose level.
 - **`lib/src/takion.c`:** SO_RCVBUF is best effort (4 MB, halved on failure); logs
   `[netquality] socket rcvbuf requested=N effective=M`.
@@ -404,7 +423,7 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the RCAS hook at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
+| `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
 | Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
 
 Session logs are written as `chiaki_session_*.log` in the `log` folder of the app's data directory
