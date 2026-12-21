@@ -262,9 +262,15 @@ SettingsPage {
         SettingRow {
             rowId: "rendererBackend"
             title: qsTr("Renderer")
-            help: Chiaki.window.runtimeRendererBackend !== Chiaki.settings.rendererBackend
-                ? qsTr("Running with %1 now; the change applies after a restart.").arg(Chiaki.window.runtimeRendererBackend === 1 ? "OpenGL" : "Vulkan")
-                : qsTr("Vulkan is needed for HDR, Vulkan decoding and the measured upscaling profiles. OpenGL is a fallback for old drivers.")
+            help: qsTr("Vulkan supports HDR and direct GPU frame delivery. Choose OpenGL if Vulkan crashes or shows a blank picture.")
+            note: {
+                const current = Chiaki.window.runtimeRendererBackend === 1 ? "OpenGL" : "Vulkan";
+                const saved = Chiaki.settings.rendererBackend === 1 ? "OpenGL" : "Vulkan";
+                const status = current === saved ? qsTr("In use: %1").arg(current)
+                    : qsTr("In use: %1. Selected for the next launch: %2.").arg(current).arg(saved);
+                return Chiaki.window.rendererFallbackReason
+                    ? status + "\n" + Chiaki.window.rendererFallbackReason : status;
+            }
             applies: "restart"
             value: Chiaki.settings.rendererBackend
             defaultValue: 0
@@ -356,6 +362,7 @@ SettingsPage {
             rowId: "d3d11VkBridge"
             visible: Chiaki.caps.d3d11Bridge
             title: qsTr("Direct3D 11 → Vulkan bridge")
+            note: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("Inactive while OpenGL is in use.") : ""
             help: qsTr("Hands Direct3D 11 decoded frames to the Vulkan renderer without a copy through system memory.")
             applies: "next"
             overrideKey: "CHIAKI_D3D11_VK_BRIDGE"
@@ -373,6 +380,7 @@ SettingsPage {
             rowId: "vulkanDecodeMode"
             visible: page.intelGpu
             title: qsTr("Vulkan video decoding (Intel)")
+            note: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("Inactive while OpenGL is in use.") : ""
             help: qsTr("Automatic uses Vulkan decoding on Intel when it is known to work and nothing needs Direct3D 11 (Intel Super Resolution, noise reduction, Smooth 30 → 60).")
             applies: "next"
             overrideKey: "CHIAKI_VK_DECODE"

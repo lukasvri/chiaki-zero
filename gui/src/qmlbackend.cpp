@@ -1392,7 +1392,7 @@ void QmlBackend::abrTick()
                     settings->SetLocationHintDate(today);
                     qCInfo(chiakiGui).noquote() << "[location] round trip under 5 ms over PSN for 30 s: showing the Home hint";
                     emit locationHint(tr("This looks like your home network, but the PS5 was reached over PSN, so Away "
-                                         "settings are used. Change this in Settings > Stream > Show advanced settings > Choose Home or Away."));
+                                         "settings are used. Change this in Settings > Stream > Choose Home or Away."));
                 }
             }
         } else {
@@ -1408,7 +1408,7 @@ void QmlBackend::abrTick()
                     qCInfo(chiakiGui).noquote() << QStringLiteral("[location] round trip >= 10 ms on private IP for 30 s (last=%1 ms): likely VPN/Tailscale, showing the Away hint")
                                                        .arg(rtt, 0, 'f', 1);
                     emit locationHint(tr("This private address has a remote round trip (~%1 ms), which usually means Tailscale or a VPN. "
-                                         "Switch to Away in Settings > Stream > Show advanced settings > Choose Home or Away to enable Away settings and adaptive bitrate.")
+                                         "Switch to Away in Settings > Stream > Choose Home or Away to enable Away settings and adaptive bitrate.")
                                           .arg(qRound(rtt)));
                 }
             }
@@ -1851,14 +1851,15 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     setupFramePacer(connect_info.video_profile.max_fps);
 #endif
     {
-        // LaunchSpec minBandwidth: the library default is 0, as upstream. For a PS5 this client asks for the
+        // Leave the minimum at zero on Away so a congested link can run below the cap.
+        // For a local PS5 this client asks for the
         // requested rate (measured +35 % real bitrate on a PS5 Pro, 2026-12-05). An explicit min_bw (stream
         // experiment setting, chiaki_exp.txt or the environment; re-read by setupFramePacer) wins. Not for
         // PS4, where it is untested.
         const bool explicit_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
         const char *file_or_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
         const bool explicit_min_bw = explicit_setting || (file_or_env && *file_or_env);
-        if (!explicit_min_bw && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
+        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
             && !(session_info.audio_video_disabled & CHIAKI_VIDEO_DISABLED)) {
             chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(session_info.video_profile.bitrate).constData());
             qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << session_info.video_profile.bitrate << "kbps (PS5 default)";

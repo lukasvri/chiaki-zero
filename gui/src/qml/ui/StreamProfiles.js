@@ -13,15 +13,15 @@
 // loc is "home" or "away". Resolution 4 = 1080p, 3 = 720p; codec 0 = H.264, 1 = H.265, 2 = H.265 HDR.
 
 var names = ["recommended", "fps30", "stable"];
-var bitrateSteps = [20000, 30000, 50000, 80000, 100000, 120000];
+var bitrateSteps = [8000, 12000, 20000, 30000, 50000, 80000, 100000, 120000];
 
 var profiles = {
     recommended: { home: { resolution: 4, fps: 60, kbps: 120000, codec: 1, abr: false },
-                   away: { resolution: 4, fps: 60, kbps: 120000, codec: 1, abr: true } },
+                   away: { resolution: 4, fps: 60, kbps: 12000,  codec: 1, abr: true } },
     fps30:       { home: { resolution: 4, fps: 30, kbps: 120000, codec: 1, abr: false },
-                   away: { resolution: 4, fps: 30, kbps: 120000, codec: 1, abr: true } },
+                   away: { resolution: 4, fps: 30, kbps: 12000,  codec: 1, abr: true } },
     stable:      { home: { resolution: 4, fps: 60, kbps: 30000,  codec: 1, abr: true },
-                   away: { resolution: 4, fps: 60, kbps: 30000,  codec: 1, abr: true } }
+                   away: { resolution: 4, fps: 60, kbps: 8000,   codec: 1, abr: true } }
 };
 
 function normLoc(loc) {
@@ -160,17 +160,23 @@ function label(settingsOrName, loc) {
     return profileLabel(b);
 }
 
-function description(name) {
-    switch (name) {
-    case "recommended":
-        return qsTranslate("StreamProfiles", "1080p at 60 fps, H.265, highest bitrate. Best for almost everything.");
-    case "fps30":
-        return qsTranslate("StreamProfiles", "Same as Recommended but 30 fps: twice the detail per frame for games that run at 30 fps.");
-    case "stable":
-        return qsTranslate("StreamProfiles", "Caps the bitrate at 30 Mbps to avoid stutter and blocky bursts on weak Wi-Fi or mobile connections.");
-    default:
-        return qsTranslate("StreamProfiles", "Your own combination of settings.");
-    }
+function description(name, loc) {
+    var p = profileValues(name, loc);
+    var reason = name === "stable"
+        ? qsTranslate("StreamProfiles", "Leaves more bandwidth free to reduce stutter on weak connections.")
+        : name === "fps30"
+          ? qsTranslate("StreamProfiles", "Sends fewer frames for games that run at 30 fps.")
+          : loc === "home"
+            ? qsTranslate("StreamProfiles", "For fast local networks. Use Weak connection if Wi-Fi stutters.")
+            : qsTranslate("StreamProfiles", "Limits upload demand over Tailscale or the internet.");
+    var adaptive = p.abr ? qsTranslate("StreamProfiles", "Adaptive bitrate on")
+                         : qsTranslate("StreamProfiles", "Adaptive bitrate off");
+    return resolutionName(p.resolution) + " · " + p.fps + " fps · " + codecName(p.codec)
+        + " · " + mbpsText(p.kbps) + " · " + adaptive + ". " + reason;
+}
+
+function explain(settings, loc) {
+    return customText(settings, loc) || description(base(settings, loc), loc);
 }
 
 // What differs from the base profile, e.g. ["30 fps instead of 60", "80 Mbps instead of 120"].

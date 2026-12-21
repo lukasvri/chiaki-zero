@@ -142,9 +142,12 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 			d.reason = QStringLiteral("%1 loss bursts while the stream was busy").arg(d.rate_episodes);
 		else
 			d.reason = QStringLiteral("loss in %1 % of the stream while busy").arg(loss_share * 100.0, 0, 'f', 1);
-		const unsigned floor = rule_c ? kSevereFloorKbps : kFloorKbps;
+		// Low caps need smaller steps and floors below the selected maximum.
+		const bool lowCap = in.cap_kbps <= kFloorKbps;
+		const unsigned floor = lowCap ? (rule_c ? 4000u : 6000u) : (rule_c ? kSevereFloorKbps : kFloorKbps);
+		const unsigned step = lowCap ? 1000u : kStepKbps;
 		const double target = qMin(double(in.used_kbps) * kLowerFactor, d.p95_mbps * 1000.0 * kP95Headroom);
-		const unsigned rounded = target > 0.0 ? unsigned(target / kStepKbps) * kStepKbps : 0u;
+		const unsigned rounded = target > 0.0 ? unsigned(target / step) * step : 0u;
 		const unsigned next = qMax(floor, rounded);
 		if(in.used_kbps == 0 || next >= in.used_kbps)
 		{
@@ -335,6 +338,12 @@ bool AbrSelfTest()
 		const AbrDecision d = AbrEvaluate(in);
 		all &= Report("e", d.kind == AbrDecision::Lower && d.next_kbps == 20000 && d.reason.startsWith(QLatin1String("heavy loss")),
 			Describe(d));
+		in.cap_kbps = in.used_kbps = 12000;
+		const AbrDecision away = AbrEvaluate(in);
+		all &= Report("Away 12 Mbps", away.kind == AbrDecision::Lower && away.next_kbps == 10000, Describe(away));
+		in.cap_kbps = in.used_kbps = 8000;
+		const AbrDecision weak = AbrEvaluate(in);
+		all &= Report("Away 8 Mbps", weak.kind == AbrDecision::Lower && weak.next_kbps == 6000, Describe(weak));
 	}
 	{
 		// f: 400 s with 5 long episodes, all at mbps < 0.3 x p95

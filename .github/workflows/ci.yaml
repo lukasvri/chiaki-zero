@@ -164,6 +164,9 @@ jobs:
       - name: Package complete portable Windows app
         run: bash scripts/package-windows-x64.sh
 
+      - name: Test profile upgrades, route selection and adaptive bitrate
+        run: Chiaki-Zero-Windows-x64/chiaki.exe --test-stream-profiles
+
       - uses: actions/upload-artifact@v7
         with:
           name: Chiaki-Zero-Windows-x64

@@ -80,6 +80,7 @@ private:
     Q_PROPERTY(int pictureMode READ pictureMode WRITE setPictureMode NOTIFY originalViewChanged)
     Q_PROPERTY(bool directStream READ directStream NOTIFY directStreamChanged)
     Q_PROPERTY(int runtimeRendererBackend READ runtimeRendererBackend CONSTANT)
+    Q_PROPERTY(QString rendererFallbackReason READ rendererFallbackReason CONSTANT)
     Q_PROPERTY(double queueDepthAverage READ queueDepthAverage NOTIFY queueDepthAverageChanged)
     Q_PROPERTY(double pendingFrameAge READ pendingFrameAge NOTIFY pendingFrameAgeChanged)
     // Last mouse position in window coordinates, updated on every mouse move (also while the moves go
@@ -142,6 +143,7 @@ public:
 
     bool directStream() const;
     int runtimeRendererBackend() const { return static_cast<int>(render_backend); }
+    QString rendererFallbackReason() const { return renderer_fallback_reason; }
     bool loadingTransitionComplete() const { return loading_transition_complete.loadAcquire() != 0; }
 
     bool keepVideo() const;
@@ -310,6 +312,8 @@ private:
     void render();
     // Clears the Vulkan startup marker once Vulkan has presented a frame; callable from any thread
     void confirmVulkanStartup();
+    void guardVulkanVideoStartup();
+    void finishVulkanVideoStartup();
     void handleVulkanDeviceLost(const QString &reason);
     void handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason);
     void applyPendingFrame();
@@ -573,7 +577,8 @@ private:
     qint64 last_update_us = 0;
     qint64 next_buffered_update_us = 0;
     qint64 last_buffered_interval_us = 0;
-    QString pending_renderer_fallback_reason;
+    QString renderer_fallback_reason;
+    QTimer *vulkan_video_startup_timer = nullptr;
     QAtomicInteger<int> vulkan_startup_confirmed = 0;
     VkPhysicalDeviceProperties vk_device_props = {};
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};

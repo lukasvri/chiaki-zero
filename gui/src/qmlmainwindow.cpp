@@ -3147,6 +3147,7 @@ void QmlMainWindow::setVideoPreset(VideoPreset preset)
 
 void QmlMainWindow::setSettings(Settings *new_settings)
 {
+    finishVulkanVideoStartup();
     settings = new_settings;
     QString profile = settings->GetCurrentProfile();
     qCCritical(chiakiGui) << "Current Profile: " << profile;
@@ -3349,11 +3350,9 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(QGuiApplication::instance(), &QGuiApplication::quit, Qt::QueuedConnection);
         return;
     }
-    if (!pending_renderer_fallback_reason.isEmpty()) {
-        const QString reason = pending_renderer_fallback_reason;
-        pending_renderer_fallback_reason.clear();
+    if (!renderer_fallback_reason.isEmpty()) {
         QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
-                                  Q_ARG(QVariant, QVariant::fromValue(reason)));
+                                  Q_ARG(QVariant, QVariant::fromValue(renderer_fallback_reason)));
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
@@ -5170,6 +5169,7 @@ AVBufferRef *QmlMainWindow::vulkanHwDeviceCtx()
     if (render_backend != RenderBackend::Vulkan)
         return nullptr;
 
+    guardVulkanVideoStartup();
     if (vulkan_hw_dev_ctx || vk_decode_queue_index < 0)
         return vulkan_hw_dev_ctx;
 
@@ -5285,6 +5285,7 @@ AVBufferRef *QmlMainWindow::d3d11HwDeviceCtx()
 #ifdef Q_OS_WIN
     if (render_backend != RenderBackend::Vulkan || !placebo_vulkan)
         return nullptr;
+    guardVulkanVideoStartup();
     if (d3d11_hw_dev_ctx && D3D11VkBridge::D3D11DeviceUsable(d3d11_hw_dev_ctx))
         return d3d11_hw_dev_ctx;
     av_buffer_unref(&d3d11_hw_dev_ctx); // removed device (TDR): make a new one
@@ -5470,7 +5471,7 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 
     auto fallbackToOpenGL = [&](const QString &reason) {
         qCWarning(chiakiGui) << "Vulkan renderer initialization failed, falling back to OpenGL:" << reason;
-        pending_renderer_fallback_reason = reason;
+        renderer_fallback_reason = reason;
         // Vulkan was given up on without a crash, so the next launch shouldn't count this one
         settings->SetVulkanStartupPending(false);
         settings->Sync();
@@ -5503,11 +5504,10 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
         }
 
         if (settings->GetVulkanStartupPending()) {
-            // The last launch closed before Vulkan showed a frame, which is how a crash inside the
-            // Vulkan driver or a third-party Vulkan layer looks; keep OpenGL until switched back
+            // A pending marker means an unclean exit, not proof of a driver fault.
             settings->SetRenderBackend(RenderBackend::OpenGL);
-            fallbackToOpenGL(tr("%1 closed while starting Vulkan last time, so it now uses OpenGL. "
-                                "You can switch back under Settings > Video > Renderer Backend.").arg(AppDisplayName()));
+            fallbackToOpenGL(tr("%1 closed unexpectedly during Vulkan or video startup. OpenGL is now saved. "
+                                "To retry Vulkan, go to Settings > Advanced > Renderer.").arg(AppDisplayName()));
             goto renderer_backend_ready;
         }
         settings->SetVulkanStartupPending(true);
@@ -5732,6 +5732,13 @@ renderer_backend_ready:
         qml_engine->setIncubationController(quick_window->incubationController());
     connect(qml_engine, &QQmlEngine::quit, this, &QWindow::close);
 
+#ifdef Q_OS_WIN
+    if (render_backend == RenderBackend::Vulkan) {
+        vulkan_video_startup_timer = new QTimer(this);
+        vulkan_video_startup_timer->setSingleShot(true);
+        connect(vulkan_video_startup_timer, &QTimer::timeout, this, &QmlMainWindow::finishVulkanVideoStartup);
+    }
+#endif
     backend = new QmlBackend(settings, this);
     stats_overlay_widget = new StatsOverlayWidget(this, backend);
     present_stats_timer = new QTimer(this);
@@ -5741,6 +5748,10 @@ renderer_backend_ready:
         const bool preserve_startup_warmup = s && startup_warmup_preserve_next_session_change;
         startup_warmup_preserve_next_session_change = false;
         session = s;
+        if (s)
+            guardVulkanVideoStartup();
+        else
+            finishVulkanVideoStartup();
         stream_session_active.storeRelease(s ? 1 : 0);
         // reconnectSession(): the old session ended, the new one follows. Keep the monitor refresh
         // match, fullscreen and the stream window geometry (decision A12).
@@ -7071,11 +7082,37 @@ void QmlMainWindow::endFrame()
         logQuickReleaseStats(quick_release_after_us, quick_release_after_us - quick_release_begin_us);
 }
 
+// A working menu does not exercise Windows video decode or D3D11 texture import.
+// Re-arm the durable marker for device setup and the first seconds of streaming.
+void QmlMainWindow::guardVulkanVideoStartup()
+{
+    if (!vulkan_video_startup_timer)
+        return;
+    if (!vulkan_video_startup_timer->isActive()) {
+        settings->SetVulkanStartupPending(true);
+        settings->Sync();
+    }
+    vulkan_video_startup_timer->start(15000);
+}
+
+void QmlMainWindow::finishVulkanVideoStartup()
+{
+    if (!vulkan_video_startup_timer)
+        return;
+    vulkan_video_startup_timer->stop();
+    if (vulkan_startup_confirmed.loadAcquire() && settings->GetVulkanStartupPending()) {
+        settings->SetVulkanStartupPending(false);
+        settings->Sync();
+    }
+}
+
 void QmlMainWindow::confirmVulkanStartup()
 {
     if (render_backend != RenderBackend::Vulkan || vulkan_startup_confirmed.fetchAndStoreRelaxed(1) != 0)
         return;
     QMetaObject::invokeMethod(this, [this]() {
+        if (vulkan_video_startup_timer && vulkan_video_startup_timer->isActive())
+            return;
         settings->SetVulkanStartupPending(false);
         settings->Sync();
     }, Qt::QueuedConnection);

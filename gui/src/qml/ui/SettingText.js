@@ -8,16 +8,16 @@ function entry(key, loc) {
     switch (key) {
     case "streamProfile":
         return { title: qsTranslate("SettingText", "Stream profile"),
-                 help: qsTranslate("SettingText", "A ready-made set of frame rate, bitrate and codec for this place."),
+                 help: qsTranslate("SettingText", "Sets resolution, frame rate, bitrate, codec and adaptive bitrate together. Picture and audio settings stay separate."),
                  recommended: qsTranslate("SettingText", "Recommended") };
     case "fps":
         return { title: qsTranslate("SettingText", "Frame rate"),
-                 help: qsTranslate("SettingText", "60 is smoother; 30 gives twice the detail per frame and is best when the game itself runs at 30 fps."),
+                 help: qsTranslate("SettingText", "60 fps makes motion smoother. Choose 30 fps for games that run at 30 fps."),
                  recommended: qsTranslate("SettingText", "60 (30 for 30 fps games)") };
     case "bitrate":
         return { title: qsTranslate("SettingText", "Maximum bitrate"),
-                 help: qsTranslate("SettingText", "The most data per second the PS5 may send; with H.265 it usually sends 20-50 Mbps whatever you pick, so higher only adds headroom."),
-                 recommended: qsTranslate("SettingText", "120 Mbps") };
+                 help: qsTranslate("SettingText", "A lower maximum leaves room for other traffic and helps prevent packet loss."),
+                 recommended: loc === "away" ? qsTranslate("SettingText", "12 Mbps") : qsTranslate("SettingText", "120 Mbps") };
     case "codec":
         return { title: qsTranslate("SettingText", "Video codec"),
                  help: qsTranslate("SettingText", "H.265 gives the same picture for far fewer bits and decodes most efficiently on most current GPUs."),

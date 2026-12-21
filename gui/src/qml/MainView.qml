@@ -498,8 +498,8 @@ Pane {
             Keys.onEscapePressed: home.focusDefault()
             ToolTip.visible: hovered
             ToolTip.delay: 600
-            ToolTip.text: qsTr("Home: %1").arg(StreamProfiles.description(StreamProfiles.base(Chiaki.settings, "home"))) + "\n"
-                          + qsTr("Away: %1").arg(StreamProfiles.description(StreamProfiles.base(Chiaki.settings, "away")))
+            ToolTip.text: qsTr("Home: %1").arg(StreamProfiles.explain(Chiaki.settings, "home")) + "\n"
+                          + qsTr("Away: %1").arg(StreamProfiles.explain(Chiaki.settings, "away"))
         }
 
         Item { Layout.preferredWidth: Theme.space2 }
