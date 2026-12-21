@@ -145,6 +145,7 @@ typedef struct
 {
 	atomic_uint send_raw_failed; // "Takion failed to send raw"
 	atomic_uint recv_failed;     // "Takion recv failed" or "Takion burst recv failed"
+	atomic_uint mac_mismatch;    // "Takion packet MAC mismatch"
 	bool print;
 } LogStats;
 
@@ -155,6 +156,8 @@ static void log_cb(ChiakiLogLevel level, const char *msg, void *user)
 		atomic_fetch_add(&stats->send_raw_failed, 1);
 	if(strstr(msg, "Takion recv failed") || strstr(msg, "Takion burst recv failed"))
 		atomic_fetch_add(&stats->recv_failed, 1);
+	if(strstr(msg, "Takion packet MAC mismatch"))
+		atomic_fetch_add(&stats->mac_mismatch, 1);
 	if(stats->print)
 		fprintf(stderr, "[client %c] %s\n", chiaki_log_level_char(level), msg);
 }
@@ -200,6 +203,7 @@ typedef struct
 	atomic_bool release_held;    // send the delayed DATA now
 	atomic_bool pause_resend;    // resends are lost on the way (until release_held)
 	atomic_bool silent;          // nothing the console sends arrives, but its port stays open
+	atomic_bool wrong_mac;       // everything the console sends arrives with a wrong MAC
 
 	// The delayed DATA (console thread only)
 	uint8_t held_data[1500];
@@ -224,12 +228,22 @@ static void write_header(uint8_t *buf, uint32_t tag, uint32_t key_pos, uint8_t c
 	put_u16(buf + 0xf, (uint16_t)(payload_size + 4));
 }
 
+/** Sends a finished packet, or what the network makes of it. */
+static void console_transmit(Console *c, uint8_t *buf, size_t size)
+{
+	if(atomic_load(&c->silent))
+		return;
+	uint8_t flip = atomic_load(&c->wrong_mac) ? 0xff : 0;
+	buf[5] ^= flip; // first byte of the MAC, see write_header()
+	socket_send(c->sock, buf, size);
+	buf[5] ^= flip;
+}
+
 static void console_send(Console *c, uint8_t *buf, size_t size, uint32_t key_pos)
 {
 	if(c->gkcrypt_local)
 		munit_assert_int(chiaki_takion_packet_mac(c->gkcrypt_local, buf, size, key_pos, NULL, NULL), ==, CHIAKI_ERR_SUCCESS);
-	if(!atomic_load(&c->silent))
-		socket_send(c->sock, buf, size);
+	console_transmit(c, buf, size);
 }
 
 static uint32_t console_next_key_pos(Console *c, size_t size)
@@ -283,7 +297,7 @@ static void console_resend_data(Console *c)
 {
 	if(!c->last_data_size)
 		return;
-	socket_send(c->sock, c->last_data, c->last_data_size);
+	console_transmit(c, c->last_data, c->last_data_size);
 	c->last_data_sent_ms = chiaki_time_now_monotonic_ms();
 	c->last_data_tries++;
 }
@@ -472,7 +486,7 @@ static void *console_thread_func(void *user)
 			console_send_heartbeat(c);
 		if(atomic_exchange(&c->release_held, false) && c->held_data_size)
 		{
-			socket_send(c->sock, c->held_data, c->held_data_size);
+			console_transmit(c, c->held_data, c->held_data_size);
 			c->held_data_size = 0;
 			atomic_store(&c->pause_resend, false);
 		}
@@ -780,6 +794,21 @@ static MunitResult test_console_goes_silent(const MunitParameter params[], void 
 	return MUNIT_OK;
 }
 
+/** Packets with a wrong MAC are thrown away, so they are no sign of life: with nothing else the stream is lost. */
+static MunitResult test_console_sends_wrong_mac(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.wrong_mac, true);
+
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_assert_uint(atomic_load(&f->client.log_stats.mac_mismatch), >, 0); // they did arrive
+	munit_assert_int(f->client.result, ==, CHIAKI_ERR_NETWORK);
+	munit_assert_true(f->client.session.stream_connection.lost);
+	return MUNIT_OK;
+}
+
 /** No video and no sound, as little as a console can send: it still answers our heartbeats, so it is there. */
 static MunitResult test_console_only_acks(const MunitParameter params[], void *data)
 {
@@ -983,6 +1012,7 @@ MunitTest tests_stream_connection[] = {
 	{ "/console_vanishes_while_streaming", test_console_vanishes_while_streaming, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_vanishes_before_streaminfo", test_console_vanishes_before_streaminfo, setup_until_bang, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_goes_silent", test_console_goes_silent, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/console_sends_wrong_mac", test_console_sends_wrong_mac, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_only_acks", test_console_only_acks, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_comes_back", test_console_comes_back, setup_lost_after_10s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_refuses_handshake", test_console_refuses_handshake, setup_refuse, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
