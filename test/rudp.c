@@ -8,6 +8,7 @@
 
 #include "test_log.h"
 
+#include <errno.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -17,6 +18,27 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #endif
+
+// Replaces send() in the library's code below, to fail the way a full network queue does.
+static int send_error; // the error of the next send, 0 to send
+
+static int test_send(chiaki_socket_t sock, const void *buf, size_t size, int flags)
+{
+	const int error = send_error;
+	send_error = 0;
+	if(!error)
+		return (int)send(sock, (CHIAKI_SOCKET_BUF_TYPE)buf, size, flags);
+#ifdef _WIN32
+	WSASetLastError(error);
+#else
+	errno = error;
+#endif
+	return -1;
+}
+
+#define send test_send
+#include "../lib/src/remote/rudp.c"
+#undef send
 
 typedef struct
 {
@@ -108,7 +130,64 @@ static MunitResult test_log_has_no_payload(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+#ifdef _WIN32
+#define ERROR_FULL WSAEWOULDBLOCK
+#define ERROR_HARD WSAENETUNREACH
+#else
+#define ERROR_FULL EAGAIN
+#define ERROR_HARD ENETUNREACH
+#endif
+
+/** Waits for a packet at the console. @return its size, 0 if none came */
+static int console_receive(RudpFixture *f, uint8_t *buf, size_t buf_size, unsigned int timeout_ms)
+{
+	fd_set fds;
+	FD_ZERO(&fds);
+	FD_SET(f->console, &fds);
+	struct timeval timeout = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+	if(select((int)f->console + 1, &fds, NULL, NULL, &timeout) <= 0)
+		return 0;
+	return (int)recv(f->console, (CHIAKI_SOCKET_BUF_TYPE)buf, buf_size, 0);
+}
+
+// The network queue is full for a moment: the message counts as lost on the way and goes out again, instead of
+// leaving a hole in the numbering that the console waits for.
+static MunitResult test_send_queue_full(const MunitParameter params[], void *data)
+{
+	(void)params;
+	RudpFixture *f = data;
+	uint8_t message[] = { 0, 0, 0, 4, 0x01, 0xfe, 0, 0, 1, 2, 3, 4 };
+	uint8_t received[64];
+
+	send_error = ERROR_FULL;
+	munit_assert_int(chiaki_rudp_send_ctrl_message(f->rudp, message, sizeof(message)), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(console_receive(f, received, sizeof(received), 3000), ==, 10 + (int)sizeof(message));
+	munit_assert_memory_equal(sizeof(message), received + 10, message);
+	munit_assert_uint16(ntohs(*(chiaki_unaligned_uint16_t *)(received + 8)), ==, (uint16_t)(chiaki_rudp_get_local_counter(f->rudp) - 1));
+	chiaki_rudp_ack_packet(f->rudp, chiaki_rudp_get_local_counter(f->rudp));
+
+	send_error = ERROR_FULL;
+	munit_assert_int(chiaki_rudp_send_switch_to_stream_connection_message(f->rudp), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_int(console_receive(f, received, sizeof(received), 3000), >, 0);
+	return MUNIT_OK;
+}
+
+// Any other error still ends the connection, and nothing is sent later.
+static MunitResult test_send_failed(const MunitParameter params[], void *data)
+{
+	(void)params;
+	RudpFixture *f = data;
+	uint8_t message[] = { 0, 0, 0, 0, 0x01, 0xfe, 0, 0 };
+	uint8_t received[64];
+	send_error = ERROR_HARD;
+	munit_assert_int(chiaki_rudp_send_ctrl_message(f->rudp, message, sizeof(message)), ==, CHIAKI_ERR_NETWORK);
+	munit_assert_int(console_receive(f, received, sizeof(received), 1000), ==, 0);
+	return MUNIT_OK;
+}
+
 MunitTest tests_rudp[] = {
+	{ "/send_queue_full", test_send_queue_full, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/send_failed", test_send_failed, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/log_has_no_payload", test_log_has_no_payload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/ctrl_message_too_long", test_ctrl_message_too_long, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

@@ -149,6 +149,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_switch_to_stream_connection_messa
 /**
  * Sends a raw byte array over the Rudp socket
  *
+ * When the network queue is full for a moment this returns success, as if the packet got lost on the way:
+ * lost packets are sent again anyway, while an error would drop the message and leave a hole in the numbering.
+ *
  * @param rudp Pointer to the Rudp instance containing the socket to send over
  * @param[in] buf The serialized message to send
  * @param[in] buf_size The size of the serialized message

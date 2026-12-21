@@ -6,6 +6,7 @@
 #include <math.h>
 #include <string.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(__SWITCH__)
@@ -377,6 +378,16 @@ CHIAKI_EXPORT uint16_t chiaki_rudp_get_local_counter(RudpInstance *rudp)
     return rudp->counter;
 }
 
+/** Whether sending failed only for the moment: the socket doesn't block, so a full network queue is an error. */
+static bool rudp_send_error_transient(int err)
+{
+#ifdef _WIN32
+    return err == WSAEWOULDBLOCK || err == WSAENOBUFS || err == WSAEINTR;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS || err == EINTR;
+#endif
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_raw(RudpInstance *rudp, uint8_t *buf, size_t buf_size)
 {
     if(CHIAKI_SOCKET_IS_INVALID(rudp->sock))
@@ -387,7 +398,22 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_raw(RudpInstance *rudp, uint8_t *
 	int sent = send(rudp->sock, (CHIAKI_SOCKET_BUF_TYPE) buf, buf_size, 0);
 	if(sent < 0)
 	{
-		CHIAKI_LOGE(rudp->log, "Rudp raw failed to send packet: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+		// Read before anything is logged, which can change it
+#ifdef _WIN32
+		int send_err = WSAGetLastError();
+#else
+		int send_err = errno;
+#endif
+		if(rudp_send_error_transient(send_err))
+		{
+			CHIAKI_LOGV(rudp->log, "Rudp could not send a packet right now (error %d), it counts as lost", send_err);
+			return CHIAKI_ERR_SUCCESS;
+		}
+#ifdef _WIN32
+		CHIAKI_LOGE(rudp->log, "Rudp raw failed to send packet: %d", send_err);
+#else
+		CHIAKI_LOGE(rudp->log, "Rudp raw failed to send packet: %s", strerror(send_err));
+#endif
 		return CHIAKI_ERR_NETWORK;
 	}
 	return CHIAKI_ERR_SUCCESS;
