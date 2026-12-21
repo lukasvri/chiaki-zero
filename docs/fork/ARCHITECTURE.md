@@ -12,7 +12,7 @@ On other systems the upstream code path is used unless stated otherwise.
 
 | Area | New files | Heavily changed upstream files |
 |---|---|---|
-| Render / picture | `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl` | `gui/src/qmlmainwindow.cpp` (render chain, presets, picture modes, log lines), `gui/include/qmlmainwindow.h` |
+| Render / picture | `gui/res/shaders/ZeroWave43.glsl`, `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl`, `gui/src/picturelogic.cpp` (testable decisions: detail filter, video path text, refresh rate, Vulkan start) | `gui/src/qmlmainwindow.cpp` (render chain, presets, picture modes, log lines), `gui/include/qmlmainwindow.h` |
 | Decode / zero-copy | `gui/src/d3d11vkbridge.cpp`, `gui/include/d3d11vkbridge.h` | `gui/src/qmlbackend.cpp` (decoder choice), `lib/src/ffmpegdecoder.c` |
 | Pacing / stats | `gui/src/framepacer.cpp`, `gui/include/framepacer.h`, `gui/include/pipelinestats.h` | `gui/src/qmlbackend.cpp` |
 | Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
@@ -39,25 +39,25 @@ console --UDP/Takion--> lib/src/takion.c
    -> lib/src/videoreceiver.c                                     [netframe] [qp] [netquality] [esdump]
    -> lib/src/ffmpegdecoder.c                                     [content]
         decoder chosen in gui/src/qmlbackend.cpp                  [decode] [zerocopy]
-          Windows / Intel, HEVC: Vulkan video decode (zero copy, default)
-          Windows / Intel, H.264 or after a device loss: d3d11va -> D3D11VkBridge
+          Windows / Intel: d3d11va -> D3D11VkBridge (default; HDR goes through the CPU)
+          Windows / Intel, opt-in and HEVC only: Vulkan video decode (zero copy)
    -> FramePacer (gui/src/framepacer.cpp, high-priority thread)   [latency] pacer_*
    -> QmlMainWindow::render() (gui/src/qmlmainwindow.cpp)
-        libplacebo: preset params + CfL hook (CHROMA stage) + RCAS output hook + deband + dither
+        libplacebo: preset params + CfL hook (CHROMA stage) + detail filter (ZeroWave-43 or RCAS) + deband + dither
         [render] [upscale] [gpu_pass] [colour] [display] [pace] [drop] [present]
    -> Vulkan swapchain present
 ```
 
 ### 1.1 Decoder choice (`gui/src/qmlbackend.cpp`)
-- **Vulkan video decode** is the default for "auto" on Windows when an Intel adapter is present. It
-  decodes a 1080p frame in well under a millisecond and the renderer maps the frame with no copy.
-  Log: `[zerocopy] path=vulkan frames mapped directly (no copy)`.
-- **Device-loss fallback.** After a Vulkan device loss while decoding, the setting
-  `settings/intel_vk_decode_failed` is set and "auto" uses d3d11va plus the bridge from then on.
+- **Default for "auto" on Windows with an Intel adapter:** d3d11va plus the bridge below
+  (`Settings::IntelVulkanDecodeChoice`). Vulkan video decode lost the device on Intel's Windows driver, so it
+  is opt-in. It maps the frame with no copy. Log: `[zerocopy] path=vulkan frames mapped directly (no copy)`.
+- **Device loss.** After a Vulkan device loss while decoding, `settings/intel_vk_decode_failed` is set and the
+  app restarts with the Vulkan renderer and d3d11va decoding.
 - **H.264 guard.** H.264 on Intel always uses d3d11va, because Vulkan decode of multi-slice H.264
   corrupted the heap with an Intel Windows driver. `CHIAKI_VK_DECODE_H264=1` lifts the guard (not
   recommended).
-- **Mode setting.** `settings/vulkan_decode_mode`: 0 = auto (default), 1 = always, 2 = never. The
+- **Mode setting.** `settings/vulkan_decode_mode`: 0 = auto (default, d3d11va on Intel), 1 = always, 2 = never. The
   override `CHIAKI_VK_DECODE=0/1` is applied through `Settings::GetEffectiveVulkanDecodeMode()`.
 - **Bridge** `D3D11VkBridge` (`gui/src/d3d11vkbridge.cpp`, Windows; no-op stubs elsewhere):
   - A pool of shared NV12 slots between D3D11 and Vulkan, synchronised with a fence and a timeline
@@ -65,8 +65,13 @@ console --UDP/Takion--> lib/src/takion.c
   - Key methods: `Create`, `CreateMatchingD3D11Device`, `D3D11DeviceUsable`, `BeginSession`, `Submit`,
     `MapTicket`/`UnmapFrame`, `EnsurePool`, `CollectRetired`, `SelfCheck`, `Disable`, `Describe`.
   - Runs a self-check on the first 3 frames of each session.
+  - Takes NV12 only. HDR frames (P010) are copied through the CPU.
   - Off switch: `settings/d3d11_vk_bridge` (default true) or `CHIAKI_D3D11_VK_BRIDGE=0/off/false/no`
     (read via `Settings::GetEffectiveD3D11VkBridge()`).
+- **Video path text** (`VideoPathText` in `gui/src/picturelogic.cpp`): the "Path" row of F2 and "Last used" in
+  Settings. It is the plan until the first frames are counted, then follows them every second: "zero copy" only
+  when at least half of the frames stayed on the GPU, otherwise "CPU copy" with the reason. Changes are logged as
+  `Video pipeline: ...`.
 - **Decoder threads** (`lib/src/ffmpegdecoder.c`): hardware decoders use 1 thread; software decoders use
   slice threads only. `CHIAKI_DEFAULT_THREADS` keeps FFmpeg's default threading.
   Log: `[content] stream_fps repeat_frames game_fps~ avg_frame_kb`.
@@ -74,8 +79,10 @@ console --UDP/Takion--> lib/src/takion.c
   bridge was verified offline with no mismatches. Zoom and geometry log lines were added to help.
 
 ### 1.2 Frame pacer (`gui/src/framepacer.cpp`, `gui/include/framepacer.h`), on by default
-- **API:** `FramePacer(Release, Discard, interval_us, grid_interval_us)`, `Push`, `SetFixedHoldUs`,
+- **API:** `FramePacer(Release, Discard, interval_us, grid_interval_us)`, `Deliver`, `Push`, `SetFixedHoldUs`,
   `TakeStats`, `Loop`.
+- **Order.** All frames of a session go through `Deliver`, also those decoded with a replaced reference after
+  packet loss. A frame that skips the pacer would be shown before an older one that still waits in it.
 - **Behaviour.** Holds about one frame and releases on a 16667 us clock. The adaptive hold is the p95
   minus the mean of the lateness, plus slack, clamped to 1.5..4 ms. Smooth 30->60 forces a hold of at
   least 4 ms.
@@ -93,11 +100,25 @@ console --UDP/Takion--> lib/src/takion.c
 
 | Preset (UI) | Luma scaler | Chroma | Deband | Antiring | Hooks | GPU cost (1080p -> 1440p, integrated GPU) |
 |---|---|---|---|---|---|---|
-| **Fast** | bilinear | bilinear | off | 0 | RCAS (slider) | lowest |
-| **Balanced** (default) | spline16 (`CHIAKI_EXP_UPSCALER` overrides) | CfL, or lanczos with `CHIAKI_EXP_CHROMA_LANCZOS=1` (disables CfL) | on (`balanced_deband`) | 0 | CfL, then RCAS | about 1.8 ms |
-| **Best** | lanczos | CfL | on | 0.5 | CfL, then RCAS | about 2.1 ms |
+| **Fast** | bicubic | bilinear | off | 0 | RCAS, whatever the Detail filter setting says | lowest |
+| **Balanced** (default) | spline16 (`CHIAKI_EXP_UPSCALER` overrides) | CfL, or lanczos with `CHIAKI_EXP_CHROMA_LANCZOS=1` (disables CfL) | on (`balanced_deband`) | 0.35 (0.6 with another scaler) | CfL, then the detail filter | about 1.8 ms with RCAS |
+| **Best** | lanczos | CfL | on | 0.65 | CfL, then the detail filter | about 2.1 ms with RCAS |
 | **Custom** | `Settings::GetPlaceboValues()` | | | | | |
 
+The costs are from the time when RCAS was the only detail filter. The cost of ZeroWave-43, the default filter of
+Balanced and Best, has not been measured on an integrated GPU. `CHIAKI_EXP_GPU_PASSES=1` logs it on a live stream.
+
+- **Detail filter** (`DetailFilterFor` in `gui/src/picturelogic.cpp`, setting `settings/sharpen_mode`:
+  `zerowave` (default) or `rcas`, shown as "Classic"). `render()` rebuilds the hook when the choice changes:
+  - Fast, or Classic: RCAS. Sharpness 0 %: no filter.
+  - The picture is enlarged in both directions: the whole of `ZeroWave43.glsl` (12 passes).
+  - Not enlarged (1080p window or smaller): only the last pass of that file has work to do, shown as "ZeroWave 1:1
+    detail". For an SDR stream whose transfer curve differs from the screen's, that pass is cut out by
+    `ZeroWaveNativeShader` and runs alone: 3 GPU passes instead of 6 at 1:1, and the same picture to within
+    2.5 of 1023 steps in an offscreen comparison.
+  - Otherwise (HDR, the same curve on both sides as with `CHIAKI_EXP_SDR_PASSTHROUGH=1`, or stretched in one
+    direction only) the whole file stays. Its LINEAR stage also clips colours below black and makes libplacebo scale
+    HDR in linear light. Without it coloured edges differ by up to 18 of 1023 steps, and stretched HDR far more.
 - **Scaler cache.** Balanced and Best read atomics filled by `refreshBalancedScalerCache()` on the GUI
   thread (`balanced_upscaler_cfg`, `balanced_chroma_lanczos`, `balanced_deband`,
   `balanced_sharpness_pct`). Slider changes are debounced by 250 ms.
@@ -106,8 +127,8 @@ console --UDP/Takion--> lib/src/takion.c
   - The `SHARPNESS` define is replaced at load time: `Settings::UpscaleSharpnessToRcasDefine(pct)` =
     `2 * (1 - pct / 100)`.
   - Default `kUpscaleSharpnessDefault = 50` (SHARPNESS 1.0). 100 % is SHARPNESS 0.0 (strongest);
-    0 % loads no RCAS hook.
-  - Rebuild log: `[upscale] rcas hook rebuilt|FAILED sharpness= define= parse_us=`.
+    0 % loads no hook. The slider works the same way for ZeroWave-43.
+  - Rebuild log: `[upscale] <filter> hook rebuilt|FAILED sharpness= define= parse_us=`.
 - **CfL** (`gui/res/shaders/CfL.glsl`, MIT, based on Artoriuz's CfL_Prediction): a 2-pass CHROMA-stage
   chroma-from-luma hook with `SHIFT_X -0.5` for left-sited chroma.
   - Runs only when the preset is Balanced or Best, the picture mode is Normal, the chroma siting is left
@@ -119,7 +140,7 @@ console --UDP/Takion--> lib/src/takion.c
   Off by default; `CHIAKI_EXP_SDR_PASSTHROUGH=1` turns it on.
 - **Present throttle:** off while the frame pacer runs a session (every OS); `CHIAKI_EXP_THROTTLE=1` keeps it on.
 - `gui/res/shaders/FSR.glsl` and `FSRCNNX_*.glsl` come from upstream chiaki-ng; they are used only by the Custom preset, and `FSR.glsl` also as a
-fallback if the RCAS hook fails to load.
+fallback if the detail filter fails to load.
 
 ### 1.4 Preset enum mapping
 `PlaceboPreset` (`gui/include/settings.h`) and `QmlMainWindow::VideoPreset`
@@ -142,19 +163,32 @@ The renderer re-applies the preset after a profile switch or import.
 - Cycle 0 -> 1 -> 2 -> 0: 0 = Normal (the chosen preset); 1 = No filter (spline16, no sharpening,
   deband or hooks); 2 = Original 1:1 (centred at native size, bilinear fit if it does not fit).
 - Logs: `[display] picture mode N: <name>`, `[display] picture mode render: ...`.
-- Overlay text: `QmlMainWindow::renderChainLabel()`, shown in the F2 "Picture" row.
+- Overlay text: `QmlMainWindow::renderChainLabel()`, shown in the F2 "Picture" row. It names the scaler and the
+  detail filter that really ran: the downscaler in a small window, "no scaling" at 1:1.
 - Other shortcuts: Ctrl+S stretch, Ctrl+Z zoom, Ctrl+M mute, Ctrl+O menu, F1 panel, F2 stats.
 
 ### 1.6 Render log lines
 - `[render] active: preset= picture_mode= scaler= chroma= antiring= deband= sigmoid= hooks=`: one line
   each time the active chain changes.
-- `[upscale] sharpness= rcas= scaler= chroma= deband= preset=`: once per stream start.
+- `[upscale] sharpness= filter= define= scaler= chroma= deband= preset=`: the plan, once per stream start.
 - `[colour] stream tags: range= space= trc= primaries= chroma_loc= fmt= -> placebo ...`. The first line of
   a session comes from a synthetic warm-up frame; the second shows the real stream.
 - `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
   every 5 s.
 - `[pipeline]`: every 5 s from `gui/include/pipelinestats.h` (avg/p95/max per stage and `gpu_render`);
   also feeds the F2 overlay.
+
+### 1.7 Renderer start and recovery (`gui/src/qmlmainwindow.cpp`)
+- **Marker.** `settings/vulkan_startup_pending` is set while Vulkan starts and, on Windows, for the first 15 s of
+  every stream. A launch that finds it knows that the last run ended there.
+- **Two strikes** (`PlanVulkanStartup`): such a launch adds one to `settings/vulkan_startup_failures`. The first
+  time Vulkan is tried again and a dialog says so; the second time OpenGL is saved. On Windows only a stream that
+  shows video when the 15 s are over resets the count. The menu does not, or a crash at every stream start would
+  loop. Choosing a renderer or `--opengl` resets it too.
+- **Menu texture** (`beginFrame`): Qt draws the menu and overlay into a texture that libplacebo hands over. A
+  failed hand-over, or no answer within 5 s, rebuilds the swapchain; after three failures over at least 3 s the
+  app restarts with OpenGL for that run (`AfterQuickHoldFailure`).
+- **Restarts** use `RestartEnvironment()` (`gui/src/restartenv.cpp`), which drops the variables meant for one run.
 
 ---
 
@@ -174,7 +208,8 @@ The renderer re-applies the preset after a profile switch or import.
   - Uses `ChangeDisplaySettingsEx` with `CDS_FULLSCREEN`, so Windows restores the rate even after a
     crash.
   - Picks the highest rate that is a multiple of the stream fps and not above the current rate (for
-    example 144 -> 120 Hz).
+    example 144 -> 120 Hz). A rate one below a multiple counts as one, because Windows reports 59.94, 119.88 and
+    239.76 Hz as 59, 119 and 239 (`RefreshFits`, the same rule as in `gui/src/qml/ui/SystemAdvice.js`).
   - Called from `QmlMainWindow::updateDisplayRefresh()`, also on `QWindow::screenChanged`.
   - Off: `settings/match_refresh` (default true) or `CHIAKI_MATCH_REFRESH=0`. Log:
     `[display] refresh match ...`. It fails with rc=-1 while Windows is locked (expected).
@@ -402,7 +437,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 | How to run | What it does | Code |
 |---|---|---|
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
-| `CHIAKI_RCAS_SELFTEST=1` | Parses the RCAS hook at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
+| `chiaki --test-stream-profiles` | All tests of the pure logic: settings, adaptive bitrate, decoder choice, frame pacer order, and `PictureSelfTest`. Opens no window. CI and `scripts/dev.ps1` run it | `main.cpp` |
+| `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor | `test/` |
 | Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Connect failed: Unknown Session Request Error", which is expected | - |
@@ -420,6 +456,7 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 | `[latency]` | `qmlbackend.cpp`, `qmlmainwindow.cpp`, `intelvpp.cpp` |
 | `[decode]` `[zerocopy]` `[location]`, `Frame pacing: jitter grid`, `Adaptive bitrate [...]` | `gui/src/qmlbackend.cpp` |
 | `ABR selftest` | `gui/src/adaptivebitrate.cpp` |
+| `Picture selftest`, `Frame pacer selftest` | `gui/src/picturelogic.cpp`, `gui/src/framepacer.cpp` |
 | `[audio]` `[haptics]` | `gui/src/streamsession.cpp` |
 | `[input]` | `controllermanager.cpp`, `streamsession.cpp`, `kbminput.cpp` |
 | `[kbm]` | `kbminput.cpp`, `streamsession.cpp` |
