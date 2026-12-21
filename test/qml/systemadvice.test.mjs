@@ -37,9 +37,9 @@ const desktop = { os: "windows", steamDeck: false, gpuVendor: "nvidia", gpuName:
 const deck = { os: "linux", steamDeck: true, gpuVendor: "amd", gpuName: "AMD Custom GPU 0405",
                displayWidth: 1280, displayHeight: 800, displayHz: 60, link: "wifi" };
 
-test("Intel on Windows: Vulkan decoding off, with a reason", () => {
+test("Intel on Windows: Automatic (Direct3D 11 decode), with a reason", () => {
     const r = A.vulkanDecode(laptop);
-    assert.equal(r.value, 2);
+    assert.equal(r.value, 0);
     assert.match(r.reason, /Intel/);
 });
 
@@ -105,10 +105,16 @@ test("Plan lists only what differs on the laptop", () => {
     const current = { videoPreset: 3, rendererBackend: 0, decoder: "auto", d3d11VkBridge: true,
                       vulkanDecodeMode: 0, matchRefresh: true, homeProfile: "recommended", awayProfile: "recommended" };
     const keys = A.plan(laptop, current).map((c) => c.key).sort();
-    assert.deepEqual(keys, ["homeProfile", "vulkanDecodeMode"]);
-    const vk = A.plan(laptop, current).find((c) => c.key === "vulkanDecodeMode");
-    assert.equal(vk.value, 2);
-    assert.ok(vk.label.length > 0);
+    assert.deepEqual(keys, ["homeProfile"]);
+});
+
+test("Plan moves Intel off forced Vulkan decoding, but leaves Never alone", () => {
+    const base = { videoPreset: 3, rendererBackend: 0, decoder: "auto", d3d11VkBridge: true,
+                   matchRefresh: true, homeProfile: "stable", awayProfile: "recommended" };
+    const forced = A.plan(laptop, { ...base, vulkanDecodeMode: 1 });
+    assert.deepEqual(forced.map((c) => [c.key, c.value]), [["vulkanDecodeMode", 0]]);
+    assert.ok(forced[0].label.length > 0);
+    assert.deepEqual(A.plan(laptop, { ...base, vulkanDecodeMode: 2 }), []);
 });
 
 test("Plan keeps a deliberately chosen 30 fps profile", () => {

@@ -118,13 +118,13 @@ function bridge(sys) {
 
 // Settings > Advanced > Vulkan video decoding (Intel) (vulkanDecodeMode: 0 Automatic, 1 Always, 2 Never).
 // Intel's Windows driver lost the GPU device on the first Vulkan-decoded frame on an Intel laptop
-// (v2.1.1 log, 2026-12-21) although the 2026-12-04 fix had made it work elsewhere, so Never until that is solved.
+// (v2.1.1 log, 2026-12-21); Automatic now means Direct3D 11 decode (Settings::IntelVulkanDecodeChoice).
 function vulkanDecode(sys) {
     var s = info(sys);
     if (!isWindows(s) || s.gpuVendor !== "intel")
         return null;
-    return { value: 2, text: qsTranslate("SystemAdvice", "Never"),
-             reason: qsTranslate("SystemAdvice", "Vulkan decoding crashed Intel's Windows driver (GPU device lost) in testing. Direct3D 11 decoding with the Vulkan bridge also keeps frames on the GPU.") };
+    return { value: 0, text: qsTranslate("SystemAdvice", "Automatic"),
+             reason: qsTranslate("SystemAdvice", "Automatic decodes with Direct3D 11 and hands frames to Vulkan without a copy (with the Direct3D 11 to Vulkan bridge on). Vulkan decoding (Always) made Intel's Windows driver lose the GPU in testing.") };
 }
 
 // Settings > Stream > Stream profile, per place ("recommended" | "fps30" | "stable").
@@ -180,7 +180,8 @@ function plan(sys, current) {
     if (c.videoPreset !== 5 && c.videoPreset !== 4)
         add("videoPreset", upscaling(sys), qsTranslate("SystemAdvice", "Upscaling"));
     add("d3d11VkBridge", bridge(sys), qsTranslate("SystemAdvice", "Direct3D 11 → Vulkan bridge"));
-    add("vulkanDecodeMode", vulkanDecode(sys), qsTranslate("SystemAdvice", "Vulkan video decoding"));
+    if (c.vulkanDecodeMode === 1) // Never and Automatic decode the same way on Intel; only Always is risky
+        add("vulkanDecodeMode", vulkanDecode(sys), qsTranslate("SystemAdvice", "Vulkan video decoding"));
     add("matchRefresh", matchRefresh(sys), qsTranslate("SystemAdvice", "Match display refresh rate"));
     if (c.homeProfile !== "fps30" && c.homeProfile !== "custom")
         add("homeProfile", streamProfile(sys, "home"), qsTranslate("SystemAdvice", "Home profile"));

@@ -3353,6 +3353,13 @@ void QmlMainWindow::show()
     if (!renderer_fallback_reason.isEmpty()) {
         QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
                                   Q_ARG(QVariant, QVariant::fromValue(renderer_fallback_reason)));
+    } else if (qEnvironmentVariableIsSet("CHIAKI_DECODER_FALLBACK_NOTICE")) {
+        // Relaunched by handleVulkanDeviceLost after Vulkan video decode lost the device (renderer kept).
+        const QString notice = qEnvironmentVariable("CHIAKI_DECODER_FALLBACK_NOTICE");
+        qunsetenv("CHIAKI_DECODER_FALLBACK_NOTICE"); // not for processes this one starts
+        QMetaObject::invokeMethod(quick_item, "showInfoDialog",
+                                  Q_ARG(QVariant, QVariant::fromValue(tr("Video decoder changed"))),
+                                  Q_ARG(QVariant, QVariant::fromValue(notice)));
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
@@ -7128,6 +7135,23 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
         qCWarning(chiakiGui) << "Vulkan video decode was active when the device was lost; using d3d11va from now on"
                              << "(registry settings/intel_vk_decode_failed, CHIAKI_VK_DECODE=1 overrides)";
         settings->SetIntelVkDecodeFailed(true);
+        // The decoder lost the device, not the renderer (2026-12-21 log: 5 ms after the first decoded frame).
+        // Relaunch with Vulkan and Direct3D 11 decode instead of OpenGL with a CPU copy of every frame. Only when
+        // "auto" chose Vulkan decode for the current session: forced on (Always, CHIAKI_VK_DECODE=1, decoder
+        // "vulkan") the next session would decode with Vulkan again.
+        if (intel_auto_vulkan_decode.load()) {
+            // The video-startup marker is still pending this early; it would save OpenGL for good.
+            settings->SetVulkanStartupPending(false);
+            settings->Sync();
+            handleVulkanRendererFallback(
+                tr("Video decoding crashed the GPU driver"),
+                tr("Vulkan video decoding made the Intel GPU driver lose the device. %1 restarts with the Vulkan renderer "
+                   "and decodes with Direct3D 11 from now on. Connect again to continue.\n\nReason: %2").arg(AppDisplayName(), reason),
+                tr("Vulkan video decoding made the Intel GPU driver lose the device, so %1 now decodes with Direct3D 11 "
+                   "(the Vulkan renderer stays on). Connect again to continue. Reason: %2").arg(AppDisplayName(), reason),
+                false);
+            return;
+        }
         settings->Sync();
     }
 #endif
@@ -7137,7 +7161,8 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
         tr("Vulkan device was lost. OpenGL is being used for this launch only. Reason: %1").arg(reason));
 }
 
-void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason)
+void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason,
+                                                 bool relaunch_with_opengl)
 {
     if (render_backend != RenderBackend::Vulkan)
         return;
@@ -7162,7 +7187,7 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
     if (buffered_pace_thread)
         buffered_pace_thread->disarm();
 
-    QMetaObject::invokeMethod(this, [this, title, message, fallback_reason]() {
+    QMetaObject::invokeMethod(this, [this, title, message, fallback_reason, relaunch_with_opengl]() {
         if (backend) {
             QMetaObject::invokeMethod(backend,
                                       "sessionError",
@@ -7176,11 +7201,19 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
         process.setProgram(QCoreApplication::applicationFilePath());
         process.setArguments(QCoreApplication::arguments().mid(1));
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"), QStringLiteral("1"));
-        env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"), fallback_reason);
+        if (relaunch_with_opengl) {
+            env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"), QStringLiteral("1"));
+            env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"), fallback_reason);
+        } else {
+            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
+            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
+            env.insert(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"), fallback_reason);
+        }
         process.setProcessEnvironment(env);
         if (!process.startDetached())
-            qCCritical(chiakiGui) << "Failed to relaunch with OpenGL after Vulkan renderer failure";
+            qCCritical(chiakiGui) << "Failed to relaunch after Vulkan device loss, OpenGL:" << relaunch_with_opengl;
+        else if (!relaunch_with_opengl)
+            settings->ReleaseVulkanStartupMarker(); // the new process owns the marker; teardown here must not clear it
 
         QTimer::singleShot(0, QGuiApplication::instance(), &QGuiApplication::quit);
     }, Qt::QueuedConnection);

@@ -882,6 +882,7 @@ bool QmlSettings::restartApplication()
     auto env = QProcessEnvironment::systemEnvironment();
     env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
     env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
+    env.remove(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"));
     process.setProcessEnvironment(env);
     if (!process.startDetached()) {
         if (pending) {
