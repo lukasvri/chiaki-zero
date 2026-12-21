@@ -43,6 +43,23 @@ bool ReopenForRemovedDevice(const AudioOutState &state, quint32 id);
 // it (attempt counts from 0), or -1 to stop. It may not open for a while after it appears.
 int AudioOutRetryDelayMs(const AudioOutState &state, int attempt);
 
+// The microphone. The player's choice always counts at once; the console can only be told while it is connected.
+struct MicState
+{
+	bool muted = true;
+	bool announced = false; // the console knows about the microphone; every connection starts without it
+	bool offline = false;   // the connection is gone, nothing may be sent
+};
+// What to send to the console: announce the microphone, then whether it is on
+struct MicMessages
+{
+	bool announce;
+	bool state;
+};
+MicMessages MicToggle(MicState &mic);
+void MicOffline(MicState &mic);
+MicMessages MicOnline(MicState &mic);
+
 // Runs in chiaki.exe --test-stream-profiles
 bool DevicePlanSelfTest();
 

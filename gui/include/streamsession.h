@@ -196,6 +196,8 @@ class StreamSession : public QObject
 	Q_OBJECT
 	Q_PROPERTY(QString host READ GetHost CONSTANT)
 	Q_PROPERTY(bool connected READ GetConnected NOTIFY ConnectedChanged)
+	// The connection was lost and this session connects again by itself. Not connected meanwhile.
+	Q_PROPERTY(bool reconnecting READ IsReconnecting NOTIFY ReconnectingChanged)
 	Q_PROPERTY(double measuredBitrate READ GetMeasuredBitrate NOTIFY MeasuredBitrateChanged)
 	Q_PROPERTY(double averagePacketLoss READ GetAveragePacketLoss NOTIFY AveragePacketLossChanged)
 	// For how long nothing has come from the console; 0 when all is well or no stream runs
@@ -225,9 +227,8 @@ class StreamSession : public QObject
 		ChiakiSession session;
 		ChiakiOpusDecoder opus_decoder;
 		ChiakiOpusEncoder opus_encoder;
-		bool connected;
-		bool muted;
-		bool mic_connected;
+		bool connected; // changes on the GUI thread only
+		MicState mic;
 		bool port_guessing_enabled;
 		int port_guess_count;
 		int port_guess_socket_count;
@@ -437,7 +438,22 @@ class StreamSession : public QObject
 		bool mic_ring_overflow_logged = false;
 		QAtomicInteger<bool> mic_active = true;
 		QElapsedTimer connect_timer;
-		// New attempt after a failed one (GUI thread only)
+		// All of the following: GUI thread only
+		QElapsedTimer connected_timer; // since the last connection was made
+		QElapsedTimer reconnect_timer; // since the stream was lost, see chiaki_session_starts_reconnect_window()
+		bool reconnecting = false;
+		// In memory only, for as long as this session exists: a PIN that let the player in is not asked for again
+		// when the connection was lost.
+		QString login_pin_sent, login_pin;
+		void HandleConnected();
+		void HandleQuit(ChiakiQuitReason reason, const QString &reason_str);
+		void HandleLoginPinRequest(bool incorrect);
+		void ReleaseAfterLoss();
+		void ClearControllerEffects();
+		void ClosePs5Keyboard();
+		bool OpenMic();
+		void ApplyMic(const MicMessages &messages);
+		// New attempt after a failed one or a lost connection
 		QTimer *retry_timer = nullptr;
 		bool stop_requested = false;
 		ChiakiQuitReason retry_reason = CHIAKI_QUIT_REASON_NONE;
@@ -509,6 +525,7 @@ class StreamSession : public QObject
 
 		bool IsConnected()	{ return connected; }
 		bool IsConnecting()	{ return connect_timer.isValid(); }
+		bool IsReconnecting()	{ return reconnecting; }
 
 		void Start();
 		void Stop();
@@ -529,8 +546,8 @@ class StreamSession : public QObject
 		uint32_t TakeFecFailures() { return fec_failures_unique.exchange(0); }
 		quint64 DecoderFlushGeneration() const { return decoder_flush_generation.loadRelaxed(); }
 		int GetFramesLost()		{ return frames_lost; }
-		bool GetMuted()	{ return muted; }
-		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
+		bool GetMuted()	{ return mic.muted; }
+		void SetMuted(bool enable)	{ if (enable != mic.muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
 		void SetAudioOutDevice(const QString &name);
 		bool GetCantDisplay()	{ return cant_display; }
@@ -601,6 +618,7 @@ class StreamSession : public QObject
 		void AutoRegistSucceeded(const ChiakiRegisteredHost &host);
 		void NicknameReceived(QString nickname);
 		void ConnectedChanged();
+		void ReconnectingChanged();
 		void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
 		void SecondsWithoutDataChanged();

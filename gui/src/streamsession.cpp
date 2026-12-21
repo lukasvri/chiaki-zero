@@ -49,9 +49,7 @@
 // DualSense touchpad is 1919 x 1079
 #define PS5_TOUCHPAD_MAX_X 1919.0f
 #define PS5_TOUCHPAD_MAX_Y 1079.0f
-// A connection attempt that fails is repeated for this long, with a pause in between: the console may
-// still be starting up or releasing the previous session.
-#define SESSION_RETRY_SECONDS 20
+// Pause before another connection attempt, see chiaki_session_should_retry()
 #define SESSION_RETRY_DELAY_MS 3000
 #define HAPTIC_RUMBLE_MIN_STRENGTH 100
 #define BT_HAPTICS_START_DELAY_MS 1200
@@ -522,8 +520,6 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 {
 	mic_buf.buf = nullptr;
 	connected = false;
-	muted = true;
-	mic_connected = false;
 	port_guessing_enabled = connect_info.port_guessing_enabled;
 	port_guess_count = connect_info.port_guess_count;
 	port_guess_socket_count = connect_info.port_guess_socket_count;
@@ -907,7 +903,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	connect(packet_loss_timer, &QTimer::timeout, this, [this]() {
 		if(packet_loss_history.size() > 10)
 			packet_loss_history.takeFirst();
-		packet_loss_history.append(session.stream_connection.congestion_control.packet_loss);
+		packet_loss_history.append(connected ? session.stream_connection.congestion_control.packet_loss : 0.0);
 		double packet_loss = 0;
 		for(auto v : std::as_const(packet_loss_history))
 			packet_loss += v / packet_loss_history.size();
@@ -989,15 +985,9 @@ StreamSession::~StreamSession()
 	}
 #endif
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
-	QMetaObject::invokeMethod(this, [this]() {
-		for(auto controller : controllers)
-		{
-			const uint8_t clear_effect[10] = { 0 };
-			controller->SetTriggerEffects(0x05, clear_effect, 0x05, clear_effect);
-			controller->SetRumble(0,0);
-			controller->Unref();
-		}
-	});
+	ClearControllerEffects();
+	for(auto controller : controllers)
+		controller->Unref();
 #endif
 #if CHIAKI_GUI_ENABLE_SETSU
 	setsu_free(setsu);
@@ -1079,14 +1069,99 @@ void StreamSession::Stop()
 	}
 }
 
-void StreamSession::ScheduleRetry(ChiakiQuitReason reason, const QString &reason_str)
+void StreamSession::HandleConnected()
 {
-	if(stop_requested)
+	connect_timer.invalidate();
+	connected_timer.start();
+	if(!login_pin_sent.isEmpty())
+		login_pin = std::exchange(login_pin_sent, QString());
+	if(mic.offline)
+	{
+		if(!mic.muted && !OpenMic())
+			mic.muted = true;
+		ApplyMic(MicOnline(mic));
+	}
+	connected = true;
+	emit ConnectedChanged();
+	if(reconnecting)
+	{
+		CHIAKI_LOGI(log.GetChiakiLog(), "Connected again %lld ms after the connection was lost", (long long)reconnect_timer.elapsed());
+		reconnecting = false;
+		emit ReconnectingChanged();
+	}
+}
+
+void StreamSession::HandleQuit(ChiakiQuitReason reason, const QString &reason_str)
+{
+	if(connected && chiaki_session_starts_reconnect_window(reconnect_timer.isValid(), connected_timer.elapsed()))
+		reconnect_timer.start();
+	const ChiakiConnectPhase phase = connected ? CHIAKI_CONNECT_PHASE_RUNNING
+		: reconnecting ? CHIAKI_CONNECT_PHASE_AGAIN : CHIAKI_CONNECT_PHASE_FIRST;
+	const qint64 elapsed_ms = phase == CHIAKI_CONNECT_PHASE_FIRST ? connect_timer.elapsed() : reconnect_timer.elapsed();
+	const bool retry = chiaki_session_should_retry(phase, reason, !holepunch_session, elapsed_ms);
+	if(stop_requested && (retry || reconnecting))
 	{
 		FinishQuit(CHIAKI_QUIT_REASON_STOPPED, QString());
 		return;
 	}
-	CHIAKI_LOGW(log.GetChiakiLog(), "Connecting failed (%s), trying again in %d ms", chiaki_quit_reason_string(reason), SESSION_RETRY_DELAY_MS);
+	if(!retry)
+	{
+		FinishQuit(reason, reason_str);
+		return;
+	}
+	if(phase == CHIAKI_CONNECT_PHASE_RUNNING)
+	{
+		reconnecting = true; // before the rest changes, so that the stream view goes over from "connection lost" to this
+		emit ReconnectingChanged();
+		connected = false;
+		emit ConnectedChanged();
+		UpdateSecondsWithoutData();
+		ReleaseAfterLoss();
+	}
+	ScheduleRetry(reason, reason_str);
+}
+
+// What the console switched on and can no longer switch off, and what would be out of date on the next connection
+void StreamSession::ReleaseAfterLoss()
+{
+	setMouseCaptured(false);
+	ClosePs5Keyboard();
+	if(cant_display)
+		CantDisplayMessage(false);
+	rumble_haptics.clear();
+	if(auto bt = bt_haptics.load())
+	{
+		bt->Flush();
+		bt_haptics_need_config = true; // the rumble below takes the pad out of audio mode
+	}
+	{
+		QMutexLocker locker(&haptics_output_mutex);
+		if(haptics_output > 0)
+			SDL_ClearQueuedAudio(haptics_output);
+	}
+	ClearControllerEffects();
+	if(ffmpeg_decoder)
+		chiaki_ffmpeg_decoder_stream_interrupted(ffmpeg_decoder);
+}
+
+void StreamSession::ClearControllerEffects()
+{
+#if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	const uint8_t clear_effect[10] = { 0 };
+	for(auto controller : controllers)
+	{
+		controller->SetTriggerEffects(0x05, clear_effect, 0x05, clear_effect);
+		controller->SetRumble(0, 0);
+	}
+#endif
+}
+
+void StreamSession::ScheduleRetry(ChiakiQuitReason reason, const QString &reason_str)
+{
+	CHIAKI_LOGW(log.GetChiakiLog(), "Not connected (%s), trying again in %d ms", chiaki_quit_reason_string(reason), SESSION_RETRY_DELAY_MS);
+	MicOffline(mic);
+	if(audio_in)
+		SDL_PauseAudioDevice(audio_in, true);
 	retry_reason = reason;
 	retry_reason_str = reason_str;
 	if(!retry_timer)
@@ -1110,6 +1185,12 @@ void StreamSession::Retry()
 
 void StreamSession::FinishQuit(ChiakiQuitReason reason, const QString &reason_str)
 {
+	if(reconnecting && chiaki_quit_reason_is_error(reason))
+	{
+		// What ended the stream for the player is the loss, not what the last attempt failed with
+		CHIAKI_LOGE(log.GetChiakiLog(), "Giving up reconnecting: %s", chiaki_quit_reason_string(reason));
+		reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST;
+	}
 	connected = false;
 	emit ConnectedChanged();
 	emit SessionQuit(reason, reason_str);
@@ -1125,65 +1206,89 @@ void StreamSession::UpdateSecondsWithoutData()
 	emit SecondsWithoutDataChanged();
 }
 
+// The console hears nothing while the connection is lost, and what is sent straight to ctrl would get into the
+// handshake of the next one.
 void StreamSession::GoToBed()
 {
+	if(reconnecting)
+		return;
 	chiaki_session_goto_bed(&session);
+}
+
+bool StreamSession::OpenMic()
+{
+	if(audio_in)
+		return true;
+#ifdef Q_OS_MACOS
+	if(!mic_authorization)
+	{
+		macMicPermission(MacMicRequestCb, this);
+		return false;
+	}
+#endif
+#if CHIAKI_GUI_ENABLE_SPEEX
+	if(speech_processing_enabled)
+	{
+		//Use 1 channel for SPEEX processing and then mix to 2 channels
+		InitMic(1, opus_encoder.audio_header.rate);
+	}
+	else
+		InitMic(2, opus_encoder.audio_header.rate);
+#else
+	InitMic(2, opus_encoder.audio_header.rate);
+#endif
+	if(!audio_in)
+		CHIAKI_LOGE(GetChiakiLog(), "Microphone initialization failed, leaving microphone muted");
+	return audio_in != 0;
 }
 
 void StreamSession::ToggleMute()
 {
 	if(!allow_unmute)
 		return;
-	if(!mic_connected)
-	{
-#ifdef Q_OS_MACOS
-		if(!mic_authorization)
-		{
-			macMicPermission(MacMicRequestCb, this);
-			return;
-		}
-#endif
-#if CHIAKI_GUI_ENABLE_SPEEX
-		if(speech_processing_enabled)
-		{
-			//Use 1 channel for SPEEX processing and then mix to 2 channels
-			InitMic(1, opus_encoder.audio_header.rate);
-		}
-		else
-			InitMic(2, opus_encoder.audio_header.rate);
-#else
-		InitMic(2, opus_encoder.audio_header.rate);
-#endif
-			if(!audio_in)
-			{
-				CHIAKI_LOGE(GetChiakiLog(), "Microphone initialization failed, leaving microphone muted");
-				return;
-			}
-			chiaki_session_connect_microphone(&session);
-			mic_connected = true;
-		}
-	chiaki_session_toggle_microphone(&session, muted);
-	if (muted)
-		muted = false;
-	else
-		muted = true;
+	// While the connection is gone only the player's choice changes; HandleConnected() carries it out
+	if(!mic.offline && !OpenMic())
+		return;
+	ApplyMic(MicToggle(mic));
+}
+
+void StreamSession::ApplyMic(const MicMessages &messages)
+{
+	if(messages.announce)
+		chiaki_session_connect_microphone(&session);
+	if(messages.state)
+		chiaki_session_toggle_microphone(&session, !mic.muted);
 	QMetaObject::invokeMethod(this, [this]() {
 		for(auto controller : controllers)
-			controller->SetDualsenseMic(muted);
+			controller->SetDualsenseMic(mic.muted);
 	});
 	if(audio_in)
-		SDL_PauseAudioDevice(audio_in, muted);
+		SDL_PauseAudioDevice(audio_in, mic.muted || mic.offline);
 	emit MutedChanged();
+}
+
+void StreamSession::HandleLoginPinRequest(bool incorrect)
+{
+	if(!incorrect && !login_pin.isEmpty())
+	{
+		SetLoginPIN(login_pin);
+		return;
+	}
+	login_pin.clear();
+	emit LoginPINRequested(incorrect);
 }
 
 void StreamSession::SetLoginPIN(const QString &pin)
 {
+	login_pin_sent = pin;
 	QByteArray data = pin.toUtf8();
 	chiaki_session_set_login_pin(&session, (const uint8_t *)data.constData(), data.size());
 }
 
 void StreamSession::GoHome()
 {
+	if(reconnecting)
+		return;
 	chiaki_session_go_home(&session);
 }
 
@@ -1555,7 +1660,7 @@ void StreamSession::UpdateGamepads()
 			{
 				uint8_t trigger_intensity = (ps5_trigger_intensity < 0) ? 0xF0 : ps5_trigger_intensity;
 				uint8_t rumble_intensity = (ps5_rumble_intensity < 0) ? 0x0F : ps5_rumble_intensity;
-				controller->SetDualsenseMic(muted);
+				controller->SetDualsenseMic(mic.muted);
 				if(controller->IsBluetoothDualSense())
 				{
 					// Let SDL finish the Bluetooth enhanced-report handshake first
@@ -1619,7 +1724,7 @@ void StreamSession::StartBtHaptics(int controller_id)
 		});
 		bt_haptics = bt;
 	}
-	controller->SetDualSenseAudioHaptics(muted);
+	controller->SetDualSenseAudioHaptics(mic.muted);
 	if(bt->Start(path.toStdString()))
 	{
 		bt_haptics_controller = controller_id;
@@ -2198,7 +2303,7 @@ void StreamSession::ReadMic(const QByteArray &micdata)
 	size_t micdata_size = (size_t)micdata.size();
 	uint32_t mic_bytes_left = mic_buf.size_bytes - mic_buf.current_byte;
 	// Don't send mic data if muted
-	if(muted)
+	if(mic.muted)
 		return;
 	size_t bytes_read = micdata_size;
 	if(bytes_read == 0)
@@ -2690,7 +2795,7 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 	}
 #if CHIAKI_GUI_ENABLE_SPEEX
 	// change samples to mono for processing with SPEEX
-	if(echo_resampler_buf && speech_processing_enabled && !muted)
+	if(echo_resampler_buf && speech_processing_enabled && !mic.muted)
 	{
 		if(buf.size() != (int)(mic_buf.size_bytes * 2))
 		{
@@ -3016,7 +3121,7 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 			// Rumble took the actuators out of audio mode; put them back before the effect plays
 			QMetaObject::invokeMethod(this, [this]() {
 				if(auto c = controllers.value(bt_haptics_controller))
-					c->SetDualSenseAudioHaptics(muted);
+					c->SetDualSenseAudioHaptics(mic.muted);
 			});
 		}
 		stat_haptic_pkts++;
@@ -3171,29 +3276,21 @@ void StreamSession::Event(ChiakiEvent *event)
 	switch(event->type)
 	{
 		case CHIAKI_EVENT_CONNECTED:
-			connect_timer.invalidate();
-			connected = true;
-			emit ConnectedChanged();
+			QMetaObject::invokeMethod(this, &StreamSession::HandleConnected, Qt::QueuedConnection);
 			break;
 		case CHIAKI_EVENT_QUIT: {
 			const ChiakiQuitReason reason = event->quit.reason;
 			const QString reason_str = event->quit.reason_str ? QString::fromUtf8(event->quit.reason_str) : QString();
-			if(!connected && !holepunch_session && chiaki_quit_reason_is_error(reason)
-				&& reason != CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH // stays the same however often we ask
-				&& connect_timer.elapsed() < SESSION_RETRY_SECONDS * 1000)
-			{
-				// This is the session thread, which has to end before the next attempt
-				QMetaObject::invokeMethod(this, [this, reason, reason_str]() { ScheduleRetry(reason, reason_str); }, Qt::QueuedConnection);
-				return;
-			}
-			FinishQuit(reason, reason_str);
+			// This is the session thread, which has to end before the next attempt
+			QMetaObject::invokeMethod(this, [this, reason, reason_str]() { HandleQuit(reason, reason_str); }, Qt::QueuedConnection);
 			break;
 		}
 		case CHIAKI_EVENT_REGIST:
 			emit AutoRegistSucceeded(event->host);
 			break;
 		case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
-			emit LoginPINRequested(event->login_pin_request.pin_incorrect);
+			// Queued: the library holds its lock during this call
+			QMetaObject::invokeMethod(this, [this, incorrect = event->login_pin_request.pin_incorrect]() { HandleLoginPinRequest(incorrect); }, Qt::QueuedConnection);
 			break;
 		case CHIAKI_EVENT_HOLEPUNCH:
 			emit DataHolepunchProgress(event->data_holepunch.finished);
@@ -3219,13 +3316,7 @@ void StreamSession::Event(ChiakiEvent *event)
 			break;
 		}
 		case CHIAKI_EVENT_KEYBOARD_REMOTE_CLOSE:
-			QMetaObject::invokeMethod(this, [this]() {
-				if(!ps5_keyboard_open)
-					return;
-				ps5_keyboard_open = false;
-				emit ps5KeyboardOpenChanged();
-				emit ps5KeyboardClosed();
-			});
+			QMetaObject::invokeMethod(this, &StreamSession::ClosePs5Keyboard);
 			break;
 		case CHIAKI_EVENT_RUMBLE: {
 			stat_rumble_events++;
@@ -3995,9 +4086,7 @@ void StreamSession::acceptPs5Keyboard()
 	if(!ps5_keyboard_open)
 		return;
 	chiaki_session_keyboard_accept(&session);
-	ps5_keyboard_open = false;
-	emit ps5KeyboardOpenChanged();
-	emit ps5KeyboardClosed();
+	ClosePs5Keyboard();
 }
 
 void StreamSession::rejectPs5Keyboard()
@@ -4005,6 +4094,13 @@ void StreamSession::rejectPs5Keyboard()
 	if(!ps5_keyboard_open)
 		return;
 	chiaki_session_keyboard_reject(&session);
+	ClosePs5Keyboard();
+}
+
+void StreamSession::ClosePs5Keyboard()
+{
+	if(!ps5_keyboard_open)
+		return;
 	ps5_keyboard_open = false;
 	emit ps5KeyboardOpenChanged();
 	emit ps5KeyboardClosed();

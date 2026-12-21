@@ -1011,6 +1011,30 @@ static MunitResult test_reconnect_after_long_stream(const MunitParameter params[
 	return MUNIT_OK;
 }
 
+/** After a loss the same session connects again, and the new connection starts with nothing left of the old one. */
+static MunitResult test_reconnect_after_loss(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiStreamConnection *stream_connection = &f->client.session.stream_connection;
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.silent, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_assert_true(stream_connection->lost);
+	munit_assert_uint32(chiaki_stream_connection_get_silence_ms(stream_connection), >, 0);
+	fixture_disconnect(f);
+
+	chiaki_stream_connection_reset(stream_connection);
+	munit_assert_uint32(chiaki_stream_connection_get_silence_ms(stream_connection), ==, 0);
+	fixture_connect(f, CONSOLE_STAGE_FULL);
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.send_disconnect, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_assert_int(f->client.result, ==, CHIAKI_ERR_DISCONNECTED);
+	munit_assert_false(stream_connection->lost);
+	return MUNIT_OK;
+}
+
 /**
  * The app sends microphone sound, asks for a new picture and reads the lost frames from threads of its own. Before
  * and after a connection there is nothing to send with: its keys and its receivers may be freed already.
@@ -1062,6 +1086,7 @@ MunitTest tests_stream_connection[] = {
 	{ "/late_data_delivered", test_late_data_delivered, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/duplicate_data_acked", test_duplicate_data_acked, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/calls_outside_connection", test_calls_outside_connection, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reconnect_after_loss", test_reconnect_after_loss, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reconnect_after_long_stream", test_reconnect_after_long_stream, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

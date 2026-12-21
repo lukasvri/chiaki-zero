@@ -945,7 +945,7 @@ void QmlBackend::applyDiscoveryState()
                                 || phase == QLatin1String("waitingForConsole");
     bool want = settings->GetDiscoveryEnabled() || wakeup_start || !wakeup_nickname.isEmpty() || autoConnect()
                 || !play_after_id.isEmpty() || !discovery_holds.isEmpty() || lan_connecting;
-    if (session && (session->IsConnected() || !session_info.duid.isEmpty()))
+    if (session && (session->IsConnected() || session->IsReconnecting() || !session_info.duid.isEmpty()))
         want = false;
     if (discovery_manager.GetActive() == want)
         return;
@@ -1335,44 +1335,6 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
     }
 }
 
-void AbrSampler::reset()
-{
-    counted.clear();
-    tail.clear();
-    last_rx = last_lost = 0;
-    have_base = false;
-    seen = 0;
-}
-
-void AbrSampler::tick(quint64 rx, quint64 lost, int fec, double mbps)
-{
-    if (!have_base || rx < last_rx || lost < last_lost) {
-        // first tick, or the stream connection restarted (totals start again at 0): new baseline, no sample
-        have_base = true;
-        last_rx = rx;
-        last_lost = lost;
-        return;
-    }
-    const quint64 d_rx = rx - last_rx, d_lost = lost - last_lost;
-    last_rx = rx;
-    last_lost = lost;
-    if (!AbrIntervalPlausible(d_rx, d_lost))
-        return; // impossible loss count (16-bit sequence wrap in the packet stats): new baseline, no sample
-    if (++seen <= kSkipFirst)
-        return; // startup: IDR, display mode switch
-    if (d_rx + d_lost == 0)
-        return;
-    AbrSample x;
-    x.units = static_cast<unsigned>(qMin<quint64>(d_rx + d_lost, 0xffffffffu));
-    x.loss = static_cast<float>(static_cast<double>(d_lost) / static_cast<double>(d_rx + d_lost));
-    x.fec = fec;
-    x.mbps = std::isfinite(mbps) ? static_cast<float>(mbps) : 0.0f;
-    // The last kDropLast samples before quit are never counted (quit, network teardown).
-    tail.append(x);
-    if (tail.size() > kDropLast)
-        counted.append(tail.takeFirst());
-}
-
 void QmlBackend::abrFirstFrame()
 {
     if (!session)
@@ -1397,6 +1359,11 @@ void QmlBackend::abrTick()
 {
     if (!session) {
         abr_timer->stop();
+        return;
+    }
+    if (session->IsReconnecting()) {
+        abr.interrupted();
+        session->TakeFecFailures();
         return;
     }
     quint64 rx = 0, lost = 0;
@@ -5008,7 +4975,7 @@ void QmlBackend::retryLastConnect()
         qCInfo(chiakiGui) << "Nothing to retry";
         return;
     }
-    if (session && session_started && session->IsConnected()) {
+    if (session && session_started && (session->IsConnected() || session->IsReconnecting())) {
         emit notice(QStringLiteral("warning"), tr("A stream is already running"),
                     tr("Disconnect the current stream first."), QString());
         return;

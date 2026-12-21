@@ -122,6 +122,44 @@ static inline bool chiaki_quit_reason_is_error(ChiakiQuitReason reason)
 	return reason != CHIAKI_QUIT_REASON_STOPPED && reason != CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN;
 }
 
+typedef enum {
+	CHIAKI_CONNECT_PHASE_FIRST, // never connected yet
+	CHIAKI_CONNECT_PHASE_RUNNING, // the stream was running
+	CHIAKI_CONNECT_PHASE_AGAIN, // the stream was running and lost, connecting again
+} ChiakiConnectPhase;
+
+// How long the attempts to connect are repeated: the console may still be starting up or releasing the previous session
+#define CHIAKI_CONNECT_WINDOW_MS 20000
+// The same after a lost connection: time for a router to restart its Wi-Fi
+#define CHIAKI_RECONNECT_WINDOW_MS 45000
+// A connection that held this long was good, so its loss starts a new window. Shorter ones share it.
+#define CHIAKI_RECONNECT_STABLE_MS 60000
+
+/**
+ * Whether another attempt to connect should follow after a session has ended.
+ * @param can_restart false for sessions over PSN, see chiaki_session_restart()
+ * @param elapsed_ms since the first attempt to connect or, once a connection was lost, since that loss
+ */
+static inline bool chiaki_session_should_retry(ChiakiConnectPhase phase, ChiakiQuitReason reason, bool can_restart, uint64_t elapsed_ms)
+{
+	if(!can_restart || !chiaki_quit_reason_is_error(reason))
+		return false;
+	if(phase == CHIAKI_CONNECT_PHASE_RUNNING && reason != CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST)
+		return false; // the console ended the stream itself
+	if(reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH)
+		return false; // stays the same however often we ask
+	return elapsed_ms < (phase == CHIAKI_CONNECT_PHASE_FIRST ? CHIAKI_CONNECT_WINDOW_MS : CHIAKI_RECONNECT_WINDOW_MS);
+}
+
+/**
+ * Whether a loss starts a new window, or belongs to the one of an earlier loss.
+ * @param connected_ms how long the lost connection had held
+ */
+static inline bool chiaki_session_starts_reconnect_window(bool lost_before, uint64_t connected_ms)
+{
+	return !lost_before || connected_ms > CHIAKI_RECONNECT_STABLE_MS;
+}
+
 typedef struct chiaki_quit_event_t
 {
 	ChiakiQuitReason reason;

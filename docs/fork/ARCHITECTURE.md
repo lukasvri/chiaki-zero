@@ -254,6 +254,9 @@ The renderer re-applies the preset after a profile switch or import.
 - **Threads:** the GUI thread opens and closes the device under `audio_out_mutex`. `PushAudioFrame` runs on
   the network thread, only tries that mutex and drops the frame if it is taken. The drain thread must never
   take it, because the GUI thread waits for the drain thread while holding it.
+- **Microphone:** `MicState` in `gui/src/deviceplan.cpp` holds what the player wants and decides what the console is
+  told. While the connection is lost, mute only changes the player's choice: no device is opened and nothing is sent.
+  Every connection starts muted, so the new one is told again when the microphone should be on.
 - **Haptics device:** the same pattern with `haptics_output_mutex`. `PushHapticsFrame` must not touch the
   `controllers` map (GUI thread); it reads `rumble_from_haptics_target`, set by `UpdateGamepads`. When a
   controller leaves, `PlanHaptics` decides which haptics stay. Only one pad plays them at a time.
@@ -333,8 +336,25 @@ The renderer re-applies the preset after a profile switch or import.
     with `CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST`; a console that says goodbye keeps `REMOTE_*`.
   - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The player sees it as
     described under "No data" in section 9.
+  - On the home network the session then connects again, see "Reconnecting" below.
   - Not measured on a real console: how long it may pause its acknowledgements, and whether picture and input
     really recover after 10 to 25 s.
+- **Reconnecting** (`StreamSession::HandleQuit`): after `STREAM_CONNECTION_LOST` the same session tries again every
+  3 s for 45 s (`chiaki_session_should_retry` in `session.h` decides, also for the first connection, which gets 20 s).
+  Never after the console ended the stream itself, and never over PSN, where hole punching would have to start anew.
+  - A connection that breaks again within 60 s shares the window of the loss before it, so a stream that comes and
+    goes ends after a while. When the window is over, the session quits with `STREAM_CONNECTION_LOST`; what the last
+    attempt failed with is in the log.
+  - `StreamSession` stays the same object: window, decoder, last picture and session log are kept. `connected` is
+    false and `reconnecting` true meanwhile. Connecting, quitting and the PIN are handled on the GUI thread, in the
+    order of the library's events, so Cancel, closing the window and sleep only need `Stop()`.
+  - `ReleaseAfterLoss` lets go of what the console had switched on: rumble, trigger effects, queued haptics, its
+    keyboard, the mouse capture. `chiaki_ffmpeg_decoder_stream_interrupted` makes the timestamps skip the pause,
+    because the frame queue (direct frame mapping off) would take all later frames for late ones.
+  - A login PIN that let the player in is kept in memory for as long as the session exists and sent once per attempt.
+    If the console refuses it, the player is asked. Waiting for the player has no time limit.
+  - Not measured on a real console: how long it reports "in use" after a loss, and whether games send their trigger
+    effects again.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
   lost-frames counter come from threads of the app. They go through `chiaki_stream_connection_send_mic_packet`,
   `_request_idr` and `_get_frames_lost_total`, which hold `feedback_sender_mutex` and return
@@ -367,6 +387,8 @@ These library changes are also active in the Android and Switch front-ends, whic
   bitrate, and steps back up x1.3 after clean sessions. It decides when a session ends; the running stream
   is never changed. Floor 30000 kbps (20000 after heavy loss), but 6000 (4000) when the maximum is 50000 or
   less, or when the session already ran at 30000 or less (then at most down to 40 % per session).
+- **Samples:** `AbrSampler`, one per second. The first 15 s and the last 5 s of a connection are not counted. When the
+  connection is lost, `interrupted()` treats the next one the same way, so the outage does not lower the bitrate.
 - **Settings keys:** `settings/auto_bitrate_local` (false), `settings/auto_bitrate_remote` (true),
   `settings/abr_<local|remote>_*` (stored state), `settings/location_mode` (0 auto, 1 Home, 2 Away),
   `settings/last_location`, `settings/stream_profile_{local,remote}_ps5` (`recommended` / `fps30` /
@@ -480,7 +502,8 @@ These library changes are also active in the Android and Switch front-ends, whic
   stream view says "No data from the console" and keeps the top bar (Disconnect) down; the game keeps the input.
   From 8 s "Connection lost" covers the last picture and takes the input. Neither depends on the setting for the
   network warning, both go away when data comes again, and the connection stays up until the library gives up
-  after 30 s. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
+  after 30 s. While the session then connects again (section 6), the same overlay says "Reconnecting" and its button
+  "Cancel". A dialog for the login PIN takes its place. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
   `stream/ConnectionState.js`. OpenGL shows both as separate windows.
 - **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
   `Privacy.onlineId()`, and a console name through `PlayerVisibleName()`, because a console without a name

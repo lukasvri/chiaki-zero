@@ -36,9 +36,11 @@ Item {
     // reconnectSession(): the stream view stays while the old session ends and the new one starts
     readonly property bool reconnecting: Chiaki.reconnecting
     readonly property string connectionStage: Chiaki.session && !sessionError
-                                              ? ConnectionState.stage(Chiaki.session.secondsWithoutData) : ""
+                                              ? ConnectionState.stage(Chiaki.session.secondsWithoutData,
+                                                                      Chiaki.session.reconnecting) : ""
     // The dialogs and the settings pages over the stream need the input more than the overlay does
-    readonly property bool connectionOverlayWanted: connectionStage === "lost" && !sessionStopDialogActive
+    readonly property bool connectionOverlayWanted: (connectionStage === "lost" || connectionStage === "reconnecting")
+                                                    && !sessionStopDialogActive
                                                     && !sessionPinDialogActive && !separateSessionStopWindow.visible
                                                     && !separateSessionPinWindow.visible && !overlayHost.anyOpen
     property bool connectionOverlayGrabbed: false
@@ -808,6 +810,7 @@ Item {
     // Over the last picture. Goes away by itself when data comes again.
     component ConnectionContent: ColumnLayout {
         id: connectionContent
+        readonly property bool reconnecting: view.connectionStage === "reconnecting"
         property double shownAt: 0
         spacing: Theme.space3
 
@@ -828,7 +831,9 @@ Item {
             Layout.maximumWidth: 460 * Theme.s
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Nothing is coming from the console. The stream goes on by itself if the connection comes back.")
+            text: connectionContent.reconnecting
+                  ? qsTr("Reconnecting… The stream goes on by itself when the console answers.")
+                  : qsTr("Nothing is coming from the console. The stream goes on by itself if the connection comes back.")
             font.pixelSize: Theme.fontLabel
             color: Theme.textSubtle
         }
@@ -839,7 +844,7 @@ Item {
             Layout.preferredWidth: 200 * Theme.s
             kind: "primary"
             glyph: Chiaki.controllers.length ? "confirm" : ""
-            text: qsTr("Disconnect")
+            text: connectionContent.reconnecting ? qsTr("Cancel") : qsTr("Disconnect")
             onClicked: {
                 // The overlay comes by surprise: a press that was meant for the game must not end the stream
                 if (Date.now() - connectionContent.shownAt >= 1000)

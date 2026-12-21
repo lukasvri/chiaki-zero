@@ -271,6 +271,54 @@ static MunitResult test_stream_quit_reason(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+/** Every reason to end, in every phase, on both sides of the time limits. */
+static MunitResult test_should_retry(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	static const struct
+	{
+		ChiakiQuitReason reason;
+		bool first, running, again; // another attempt while there is time
+	} cases[] = {
+		{ CHIAKI_QUIT_REASON_STOPPED, false, false, false },
+		{ CHIAKI_QUIT_REASON_SESSION_REQUEST_UNKNOWN, true, false, true },
+		{ CHIAKI_QUIT_REASON_SESSION_REQUEST_CONNECTION_REFUSED, true, false, true },
+		{ CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE, true, false, true },
+		{ CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, true, false, true },
+		{ CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH, false, false, false },
+		{ CHIAKI_QUIT_REASON_CTRL_UNKNOWN, true, false, true },
+		{ CHIAKI_QUIT_REASON_CTRL_CONNECT_FAILED, true, false, true },
+		{ CHIAKI_QUIT_REASON_CTRL_CONNECTION_REFUSED, true, false, true },
+		{ CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN, true, false, true },
+		{ CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED, true, false, true },
+		{ CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN, false, false, false },
+		{ CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, true, false, true },
+		{ CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST, true, true, true },
+	};
+	munit_assert_size(sizeof(cases) / sizeof(cases[0]), ==, CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST); // all but NONE
+	for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+	{
+		const struct { ChiakiConnectPhase phase; bool retry; uint64_t window_ms; } phases[] = {
+			{ CHIAKI_CONNECT_PHASE_FIRST, cases[i].first, 20000 },
+			{ CHIAKI_CONNECT_PHASE_RUNNING, cases[i].running, 45000 },
+			{ CHIAKI_CONNECT_PHASE_AGAIN, cases[i].again, 45000 },
+		};
+		for(size_t j = 0; j < sizeof(phases) / sizeof(phases[0]); j++)
+		{
+			munit_logf(MUNIT_LOG_INFO, "%s, phase %d", chiaki_quit_reason_string(cases[i].reason), (int)phases[j].phase);
+			munit_assert_int(chiaki_session_should_retry(phases[j].phase, cases[i].reason, true, 0), ==, phases[j].retry);
+			munit_assert_int(chiaki_session_should_retry(phases[j].phase, cases[i].reason, true, phases[j].window_ms - 1), ==, phases[j].retry);
+			munit_assert_false(chiaki_session_should_retry(phases[j].phase, cases[i].reason, true, phases[j].window_ms));
+			munit_assert_false(chiaki_session_should_retry(phases[j].phase, cases[i].reason, false, 0)); // over PSN
+		}
+	}
+
+	munit_assert_true(chiaki_session_starts_reconnect_window(false, 1000)); // the first loss, however early
+	munit_assert_false(chiaki_session_starts_reconnect_window(true, 60000)); // comes and goes: no endless attempts
+	munit_assert_true(chiaki_session_starts_reconnect_window(true, 60001));
+	return MUNIT_OK;
+}
+
 typedef struct
 {
 	Fixture *f;
@@ -596,6 +644,7 @@ MunitTest tests_session[] = {
 	{ "/psn_regist_failed", test_psn_regist_failed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_cancel", test_psn_regist_cancel, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/stream_quit_reason", test_stream_quit_reason, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/should_retry", test_should_retry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_network_test", test_cancel_network_test, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/takion_socket_leftovers", test_takion_socket_leftovers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

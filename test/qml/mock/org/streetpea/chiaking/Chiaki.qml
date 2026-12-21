@@ -14,6 +14,7 @@ QtObject {
 
     // Calls the tests check
     property var stops: [] // the argument of each stopSession()
+    property var pins: []  // the argument of each enterPin()
     property int grabs: 0  // as grab_input in QmlMainWindow
 
     signal sessionError(string title, string text)
@@ -21,7 +22,7 @@ QtObject {
     signal sessionStopDialogRequested()
 
     function stopSession(sleep) { stops = stops.concat([sleep]); }
-    function enterPin(pin) {}
+    function enterPin(pin) { pins = pins.concat([pin]); }
 
     readonly property QtObject window: QtObject {
         property int runtimeRendererBackend: 0

@@ -51,6 +51,7 @@ struct chiaki_ffmpeg_decoder_t
 	double synthetic_candidate_duration_us;
 	uint64_t synthetic_last_sample_time_us;
 	uint8_t synthetic_candidate_count;
+	bool synthetic_interrupted;
 	// Content frame rate detection: a 30 fps game in a 60 fps stream sends a tiny "repeat"
 	// frame every other frame. Tracked from encoded sizes and logged every 5 s.
 	double content_size_ema;
@@ -72,6 +73,13 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 		ChiakiFfmpegFrameAvailable frame_available_cb, void *frame_available_cb_user);
 CHIAKI_EXPORT void chiaki_ffmpeg_decoder_fini(ChiakiFfmpegDecoder *decoder);
 CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
+
+/**
+ * The stream has ended and may go on with a new connection. The timestamps are counted per frame; this makes them
+ * skip the pause, so that the next frames are not taken for frames that are that much too late.
+ */
+CHIAKI_EXPORT void chiaki_ffmpeg_decoder_stream_interrupted(ChiakiFfmpegDecoder *decoder);
+
 CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDecoder *decoder, int32_t *frames_lost);
 CHIAKI_EXPORT enum AVPixelFormat chiaki_ffmpeg_decoder_get_pixel_format(ChiakiFfmpegDecoder *decoder);
 

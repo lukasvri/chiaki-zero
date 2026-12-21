@@ -22,6 +22,7 @@ Item {
         id: sessionComponent
         QtObject {
             property bool connected: true
+            property bool reconnecting: false
             property int secondsWithoutData: 0
             property real averagePacketLoss: 0
             property bool cantDisplay: false
@@ -52,6 +53,7 @@ Item {
 
         function init() {
             Chiaki.stops = [];
+            Chiaki.pins = [];
             Chiaki.grabs = 0;
             Chiaki.window.runtimeRendererBackend = 0;
             session = sessionComponent.createObject(root);
@@ -155,6 +157,61 @@ Item {
             tryCompare(testCase, "focused", "Disconnect");
         }
 
+        function loseConnection() { // as StreamSession does it
+            session.reconnecting = true;
+            session.connected = false;
+            session.secondsWithoutData = 0;
+        }
+        function test_overlay_while_reconnecting() {
+            session.secondsWithoutData = 8;
+            tryCompare(testCase, "focused", "Disconnect");
+            loseConnection();
+            compare(Chiaki.grabs, 1); // the input has not gone back to the game in between
+            tryVerify(() => shows("Connection lost"));
+            verify(shows("Reconnecting"));
+            compare(focused, "Cancel");
+            Chiaki.window.menuRequested();
+            compare(view.menuOpen, false);
+
+            session.connected = true;
+            session.reconnecting = false;
+            compare(Chiaki.grabs, 0);
+            tryVerify(() => !shows("Connection lost"));
+            compare(Chiaki.stops, []);
+        }
+        function test_cancel_reconnecting() {
+            loseConnection(); // without the overlay before it
+            tryCompare(testCase, "focused", "Cancel");
+            wait(1100);
+            keyClick(Qt.Key_Return);
+            compare(Chiaki.stops, [false]);
+        }
+        function test_close_window_while_reconnecting() {
+            loseConnection();
+            Chiaki.sessionStopDialogRequested();
+            compare(Chiaki.stops, [false]);
+        }
+
+        function test_pin_while_reconnecting_data() {
+            return [{ tag: "enter", key: Qt.Key_Return, stops: [] }, { tag: "cancel", key: Qt.Key_Escape, stops: [false] }];
+        }
+        function test_pin_while_reconnecting(data) {
+            loseConnection();
+            tryCompare(testCase, "focused", "Cancel");
+            Chiaki.sessionPinDialogRequested();
+            tryVerify(() => root.Window.activeFocusItem.echoMode !== undefined); // the field for the PIN
+            tryVerify(() => !shows("Reconnecting"));
+            compare(Chiaki.grabs, 1);
+            for (const digit of "1234")
+                keyClick(digit);
+            compare(focused, "1234");
+            keyClick(data.key);
+            compare(Chiaki.stops, data.stops);
+            compare(Chiaki.pins, data.stops.length ? [] : ["1234"]);
+            tryVerify(() => shows("Reconnecting")); // until the console answers
+            compare(Chiaki.grabs, 1);
+        }
+
         // OpenGL draws no QML over the video, so there the same texts are in windows of their own
         function openWindows(text) {
             const windows = [];
@@ -183,7 +240,12 @@ Item {
             tryVerify(() => windows[0].activeFocusItem && windows[0].activeFocusItem.text === "Disconnect");
             verify(!shows("Connection lost"));
 
-            session.secondsWithoutData = 0;
+            loseConnection();
+            compare(openWindows("Reconnecting").length, 1);
+            compare(Chiaki.grabs, 1);
+            compare(windows[0].activeFocusItem.text, "Cancel");
+
+            session.reconnecting = false;
             compare(openWindows("Connection lost").length, 0);
             compare(Chiaki.grabs, 0);
         }

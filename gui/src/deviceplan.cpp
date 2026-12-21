@@ -49,6 +49,31 @@ int AudioOutRetryDelayMs(const AudioOutState &state, int attempt)
 	return playing_as_wanted || attempt >= static_cast<int>(std::size(delays_ms)) ? -1 : delays_ms[attempt];
 }
 
+MicMessages MicToggle(MicState &mic)
+{
+	mic.muted = !mic.muted;
+	if(mic.offline)
+		return { false, false };
+	const MicMessages messages = { !mic.announced, true };
+	mic.announced = true;
+	return messages;
+}
+
+void MicOffline(MicState &mic)
+{
+	mic.offline = true;
+	mic.announced = false;
+}
+
+MicMessages MicOnline(MicState &mic)
+{
+	mic.offline = false;
+	if(mic.muted)
+		return { false, false }; // how every connection starts
+	mic.announced = true;
+	return { true, true };
+}
+
 bool DevicePlanSelfTest()
 {
 	bool all = true;
@@ -118,6 +143,41 @@ bool DevicePlanSelfTest()
 			continue;
 		all = false;
 		qCWarning(chiakiGui) << "Device plan selftest FAIL: audio output retries," << c.name << "-> for" << total_ms << "ms";
+	}
+	// t: the player presses mute, x: the connection is lost, c: connected again. Expected messages per step:
+	// a: announces the microphone, 1/0: says that it is on/off, -: nothing
+	const struct { const char *name; const char *steps; const char *want; bool muted; } mics[] = {
+		{ "on, off, on", "ttt", "a1 0 1", false },
+		{ "never touched", "xc", "- -", true },
+		{ "on, lost, back", "txc", "a1 - a1", false },
+		{ "on, lost, muted meanwhile, back", "txtc", "a1 - - -", true },
+		{ "muted again meanwhile, on later", "txtct", "a1 - - - a1", false },
+		{ "off, lost, on meanwhile, back", "xtc", "- - a1", false },
+		{ "on and off, lost, back, on", "ttxct", "a1 0 - - a1", false },
+		{ "pressed twice meanwhile", "txttc", "a1 - - - a1", false },
+		{ "lost twice", "txcxc", "a1 - a1 - a1", false },
+		{ "a second attempt before it is back", "txxc", "a1 - - a1", false },
+	};
+	for(const auto &c : mics)
+	{
+		MicState mic;
+		QStringList sent;
+		for(const char *step = c.steps; *step; step++)
+		{
+			MicMessages messages = { false, false };
+			if(*step == 't')
+				messages = MicToggle(mic);
+			else if(*step == 'x')
+				MicOffline(mic);
+			else
+				messages = MicOnline(mic);
+			sent += !messages.announce && !messages.state ? QStringLiteral("-")
+				: QString::fromLatin1(messages.announce ? "a" : "") + QString::fromLatin1(!messages.state ? "" : mic.muted ? "0" : "1");
+		}
+		if(sent.join(QLatin1Char(' ')) == QLatin1String(c.want) && mic.muted == c.muted)
+			continue;
+		all = false;
+		qCWarning(chiakiGui) << "Device plan selftest FAIL: microphone," << c.name << "-> sent" << sent << "muted" << mic.muted;
 	}
 	qCInfo(chiakiGui) << "Device plan selftest:" << (all ? "PASS" : "FAIL");
 	return all;

@@ -37,23 +37,6 @@ class SystemdInhibit;
     class WindowsWakeSleep;
 #endif
 
-// Adaptive bitrate sampler: one tick per second (QmlBackend::abr_timer, from the first decoded frame). Each tick
-// turns the session's packet totals into one sample; the first 15 samples (startup, IDR, display mode switch),
-// the last 5 before quit and seconds without any packets are not counted. A total that goes down (the stream
-// connection restarted) only sets a new baseline.
-struct AbrSampler
-{
-    static constexpr int kSkipFirst = 15;
-    static constexpr int kDropLast = 5;
-    QVector<AbrSample> counted;
-    QVector<AbrSample> tail;
-    quint64 last_rx = 0, last_lost = 0;
-    bool have_base = false;
-    int seen = 0;
-    void reset();
-    void tick(quint64 rx, quint64 lost, int fec, double mbps);
-};
-
 class QmlRegist : public QObject
 {
     Q_OBJECT

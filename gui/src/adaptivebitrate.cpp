@@ -294,6 +294,52 @@ bool Report(const char *name, bool ok, const QString &details)
 }
 }
 
+void AbrSampler::reset()
+{
+	counted.clear();
+	tail.clear();
+	last_rx = last_lost = 0;
+	have_base = false;
+	seen = 0;
+}
+
+void AbrSampler::tick(quint64 rx, quint64 lost, int fec, double mbps)
+{
+	if(!have_base || rx < last_rx || lost < last_lost)
+	{
+		// first tick, or the stream connection restarted (totals start again at 0): new baseline, no sample
+		have_base = true;
+		last_rx = rx;
+		last_lost = lost;
+		return;
+	}
+	const quint64 d_rx = rx - last_rx, d_lost = lost - last_lost;
+	last_rx = rx;
+	last_lost = lost;
+	if(!AbrIntervalPlausible(d_rx, d_lost))
+		return; // impossible loss count (16-bit sequence wrap in the packet stats): new baseline, no sample
+	if(++seen <= kSkipFirst)
+		return; // startup: IDR, display mode switch
+	if(d_rx + d_lost == 0)
+		return;
+	AbrSample x;
+	x.units = static_cast<unsigned>(qMin<quint64>(d_rx + d_lost, 0xffffffffu));
+	x.loss = static_cast<float>(static_cast<double>(d_lost) / static_cast<double>(d_rx + d_lost));
+	x.fec = fec;
+	x.mbps = std::isfinite(mbps) ? static_cast<float>(mbps) : 0.0f;
+	// The last kDropLast samples before quit are never counted (quit, network teardown).
+	tail.append(x);
+	if(tail.size() > kDropLast)
+		counted.append(tail.takeFirst());
+}
+
+void AbrSampler::interrupted()
+{
+	tail.clear();
+	have_base = false;
+	seen = 0;
+}
+
 bool AbrSelfTest()
 {
 	bool all = true;
@@ -512,6 +558,32 @@ bool AbrSelfTest()
 		in.used_kbps = 30000;
 		const AbrDecision d = AbrEvaluate(in);
 		all &= Report("q", d.kind == AbrDecision::Lower && d.next_kbps == 25000, Describe(d));
+	}
+	{
+		// r: a lost connection in the middle of a clean stream: the bad seconds before it, the pause itself and the
+		//    startup after it are not counted
+		AbrSampler sampler;
+		quint64 rx = 0, lost = 0;
+		const auto seconds = [&](int n, int lost_per_s) {
+			for(int i = 0; i < n; i++)
+			{
+				rx += 1000 - lost_per_s;
+				lost += lost_per_s;
+				sampler.tick(rx, lost, 0, 20.0);
+			}
+		};
+		seconds(1 + AbrSampler::kSkipFirst + 100, 0);
+		seconds(5, 300);
+		for(int i = 0; i < 10; i++)
+			sampler.tick(rx, lost, 0, 0.0); // nothing arrives
+		sampler.interrupted();
+		rx = lost = 0; // the new connection counts from 0
+		seconds(1 + 15, 300);
+		seconds(105, 0);
+		int bad = 0;
+		for(const AbrSample &x : std::as_const(sampler.counted))
+			bad += x.loss > 0.0f;
+		all &= Report("r", bad == 0 && sampler.counted.size() == 200, QStringLiteral("%1 counted, %2 of them bad").arg(sampler.counted.size()).arg(bad));
 	}
 	qCInfo(chiakiGui).noquote() << QStringLiteral("ABR selftest: %1").arg(all ? QStringLiteral("all PASS") : QStringLiteral("FAILURES"));
 	return all;

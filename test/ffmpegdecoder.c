@@ -161,6 +161,33 @@ static MunitResult test_duration_120fps(const MunitParameter params[], void *use
 	return MUNIT_OK;
 }
 
+static void no_frame_cb(ChiakiFfmpegDecoder *decoder, void *user) { (void)decoder; (void)user; }
+
+/* The timestamps count frames; after a lost connection they go on at the time that has really passed */
+static MunitResult test_pts_after_interruption(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	ChiakiLog log;
+	chiaki_log_init(&log, 0, NULL, NULL);
+	ChiakiFfmpegDecoder decoder;
+	munit_assert_int(chiaki_ffmpeg_decoder_init(&decoder, &log, CHIAKI_CODEC_H264, 60, NULL, NULL, no_frame_cb, NULL), ==, CHIAKI_ERR_SUCCESS);
+	uint8_t aud[6 + AV_INPUT_BUFFER_PADDING_SIZE] = { 0, 0, 0, 1, 9, 0x10 }; /* a unit without a picture */
+
+	chiaki_ffmpeg_decoder_video_sample_cb(aud, 6, 0, false, &decoder);
+	munit_assert_int64(decoder.synthetic_packet_pts, ==, 16667);
+	chiaki_ffmpeg_decoder_stream_interrupted(&decoder);
+	decoder.synthetic_last_sample_time_us -= 20000000; /* 20 s ago */
+	chiaki_ffmpeg_decoder_video_sample_cb(aud, 6, 0, false, &decoder);
+	munit_assert_int64(decoder.synthetic_packet_pts, >=, 20000000);
+	munit_assert_int64(decoder.synthetic_packet_pts, <, 21000000);
+	const int64_t pts = decoder.synthetic_packet_pts;
+	chiaki_ffmpeg_decoder_video_sample_cb(aud, 6, 0, false, &decoder); /* only once */
+	munit_assert_int64(decoder.synthetic_packet_pts - pts, <, 100000);
+
+	chiaki_ffmpeg_decoder_fini(&decoder);
+	return MUNIT_OK;
+}
+
 MunitTest tests_ffmpegdecoder[] = {
 	{
 		"/pts_from_best_effort",
@@ -195,6 +222,11 @@ MunitTest tests_ffmpegdecoder[] = {
 	{
 		"/duration_120fps",
 		test_duration_120fps,
+		NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL
+	},
+	{
+		"/pts_after_interruption",
+		test_pts_after_interruption,
 		NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL
 	},
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
