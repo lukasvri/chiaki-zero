@@ -172,6 +172,7 @@ The renderer re-applies the preset after a profile switch or import.
   each time the active chain changes.
 - `[upscale] sharpness= filter= define= scaler= chroma= deband= preset=`: the plan, once per stream start.
 - `[colour] stream tags: range= space= trc= primaries= chroma_loc= fmt= -> placebo ...`. The first line of
+  `filter=none define=off` at sharpness 0 % and for presets without a detail filter.
   a session comes from a synthetic warm-up frame; the second shows the real stream.
 - `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
   every 5 s.

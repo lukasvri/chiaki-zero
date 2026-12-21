@@ -64,6 +64,9 @@ DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct,
 QString DetailFilterLabel(DetailFilter filter);
 // The last pass of ZeroWave43.glsl as a shader of its own, or an empty string if the file is not as expected.
 // libplacebo prepares the whole linear-light scaling chain as soon as a shader has a LINEAR pass, even if none of
+// The same choice before the picture sizes are known, for a picture that is enlarged. slider_preset: Fast, Balanced
+// or Best, the only presets with a detail filter.
+DetailFilter PlannedDetailFilter(bool slider_preset, bool fast, bool zerowave_wanted, int sharpness_pct);
 // those passes will run. At 1:1 this pass alone needs half the GPU passes.
 QString ZeroWaveNativeShader(const QString &zerowave);
 

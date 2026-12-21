@@ -2631,6 +2631,14 @@ static bool is_legacy_custom_upscaler(PlaceboUpscaler upscaler)
 
 static void clearQuickOpenGLTarget(QOpenGLFramebufferObject *fbo)
 {
+// The presets with a sharpness slider and a detail filter
+static bool presetUsesSlider(QmlMainWindow::VideoPreset preset)
+{
+    return preset == QmlMainWindow::VideoPreset::Fast
+        || preset == QmlMainWindow::VideoPreset::HighQualitySpatial
+        || preset == QmlMainWindow::VideoPreset::HighQualityAdvancedSpatial;
+}
+
     if (!fbo)
         return;
 
@@ -3187,10 +3195,11 @@ void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
             scaler_name = QStringLiteral("lanczos");
             chroma_log = false;
         }
-        const DetailFilter filter = video_preset == VideoPreset::Fast ? DetailFilter::Rcas : static_cast<DetailFilter>(smode);
+        const DetailFilter filter = PlannedDetailFilter(presetUsesSlider(video_preset), video_preset == VideoPreset::Fast,
+            smode == static_cast<int>(DetailFilter::ZeroWave), pct);
         qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 filter=%7 define=%2 scaler=%3 chroma=%4 deband=%6 preset=%5")
                                            .arg(pct)
-                                           .arg(pct == 0 ? QStringLiteral("off") : QString::fromLatin1(Settings::UpscaleSharpnessToRcasDefine(pct)))
+                                           .arg(filter == DetailFilter::None ? QStringLiteral("off") : QString::fromLatin1(Settings::UpscaleSharpnessToRcasDefine(pct)))
                                            .arg(scaler_name)
                                            .arg(chroma_log ? QStringLiteral("lanczos") : QStringLiteral("bilinear"))
                                            .arg(preset_name)
@@ -3216,13 +3225,12 @@ QString QmlMainWindow::renderChainLabel() const
     if (mode == 2)
         return QStringLiteral("original 1:1, nothing added (Ctrl+R)");
     const int f = render_flags.load(std::memory_order_acquire);
-    const bool slider = video_preset == VideoPreset::Fast || video_preset == VideoPreset::HighQualitySpatial
-        || video_preset == VideoPreset::HighQualityAdvancedSpatial;
+    const bool slider = presetUsesSlider(video_preset);
     if (!(f & RenderValid)) {
         // No frame rendered yet: the preset's plan for a picture that is enlarged.
         const int pct = balanced_sharpness_pct.load(std::memory_order_acquire);
-        const DetailFilter plan = video_preset == VideoPreset::Fast ? DetailFilter::Rcas
-            : static_cast<DetailFilter>(sharpen_mode_idx.load(std::memory_order_acquire));
+        const DetailFilter plan = PlannedDetailFilter(slider, video_preset == VideoPreset::Fast,
+            sharpen_mode_idx.load(std::memory_order_acquire) == static_cast<int>(DetailFilter::ZeroWave), pct);
         switch (video_preset) {
         case VideoPreset::Fast: return pct ? QStringLiteral("bicubic + %1 %2 %").arg(DetailFilterLabel(plan)).arg(pct) : QStringLiteral("bicubic");
         case VideoPreset::Custom: return QStringLiteral("custom");
@@ -8451,8 +8459,7 @@ void QmlMainWindow::render()
     // default is byte-identical to the old behaviour. Fast, Balanced and Best all use the slider.
     // Which filter it is depends on the preset and on whether the picture is enlarged, so it can change while the
     // window is resized. Picture modes 1 and 2 use no filter.
-    const bool preset_uses_slider = video_preset == VideoPreset::Fast || video_preset == VideoPreset::HighQualitySpatial
-        || video_preset == VideoPreset::HighQualityAdvancedSpatial;
+    const bool preset_uses_slider = presetUsesSlider(video_preset);
     const float src_w = hint_frame ? fabsf(pl_rect_w(hint_frame->crop)) : 0.0f, src_h = hint_frame ? fabsf(pl_rect_h(hint_frame->crop)) : 0.0f;
     const float dst_w = fabsf(pl_rect_w(target_frame.crop)), dst_h = fabsf(pl_rect_h(target_frame.crop));
     if (preset_uses_slider && picture_mode_now == 0 && src_w > 0.0f && src_h > 0.0f) {

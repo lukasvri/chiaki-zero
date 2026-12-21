@@ -75,6 +75,11 @@ static bool Shrunk(float src, float dst) { return dst / src < 1.0f - 1e-6f; }
 DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h)
 {
 	if (sharpness_pct <= 0)
+DetailFilter PlannedDetailFilter(bool slider_preset, bool fast, bool zerowave_wanted, int sharpness_pct)
+{
+	return slider_preset ? DetailFilterFor(fast, zerowave_wanted, sharpness_pct, true, 1.0f, 1.0f, 2.0f, 2.0f) : DetailFilter::None;
+}
+
 		return DetailFilter::None;
 	if (fast || !zerowave_wanted)
 		return DetailFilter::Rcas;
@@ -295,6 +300,20 @@ static bool DetailFilterSelfTest()
 		&& !native.contains(QLatin1String("//!WHEN")) && native.count(QLatin1String("#define SHARPNESS ")) == 1
 		&& zerowave.contains(native.mid(native.indexOf(QLatin1String("//!DESC")))) && ZeroWaveNativeShader(QString()).isEmpty();
 	CHIAKI_LOGI(NULL, "Picture selftest detail filter, 1:1 shader is one output pass: %s", shader_ok ? "PASS" : "FAIL");
+	struct Plan { const char *name; bool slider_preset, fast, zerowave; int pct; D want; };
+	const Plan plans[] = {
+		{ "Balanced", true, false, true, 50, D::ZeroWave },
+		{ "Balanced, Classic", true, false, false, 50, D::Rcas },
+		{ "Fast", true, true, true, 50, D::Rcas },
+		{ "Balanced, sharpness 0", true, false, true, 0, D::None },
+		{ "Custom", false, false, true, 50, D::None },
+	};
+	for (const Plan &p : plans) {
+		const bool ok = PlannedDetailFilter(p.slider_preset, p.fast, p.zerowave, p.pct) == p.want;
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Picture selftest detail filter plan, %s: %s", p.name, ok ? "PASS" : "FAIL");
+	}
+
 	return all && label_ok && shader_ok;
 }
 
