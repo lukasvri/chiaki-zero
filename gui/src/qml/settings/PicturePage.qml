@@ -6,6 +6,7 @@ import org.streetpea.chiaking
 
 import "../ui"
 import "../ui/SettingText.js" as SettingText
+import "../ui/SystemAdvice.js" as SystemAdvice
 import "../controls" as C
 
 // Settings > Picture & display: upscaling (+ sharpness for Balanced), window mode, statistics;
@@ -18,6 +19,9 @@ SettingsPage {
     readonly property bool vulkanRuntime: Chiaki.window.runtimeRendererBackend !== 1
     // Upscaling segments -> stored placebo preset (1 and 2 are older choices without a segment).
     readonly property var upscalingPresets: [0, 3, 4, 5]
+    // Per-PC recommendations (SystemAdvice.js): Upscaling follows the display and GPU.
+    readonly property var upscaleAdvice: SystemAdvice.upscaling(Chiaki.systemInfo)
+    readonly property var refreshAdvice: SystemAdvice.matchRefresh(Chiaki.systemInfo)
 
     // Picture profile index -> ChiakiWindow.VideoPreset (same numbering).
     function setVideoPreset(index) {
@@ -90,8 +94,9 @@ SettingsPage {
             value: Chiaki.settings.videoPreset
             defaultValue: 3
             defaultText: qsTr("Balanced")
-            recommendedValue: 3
-            recommendedText: SettingText.recommended("upscaling")
+            recommendedValue: page.upscaleAdvice.value
+            recommendedText: page.upscaleAdvice.text
+            recommendedReason: page.upscaleAdvice.reason
             controlWidth: 420 * Theme.s
             onResetRequested: page.setVideoPreset(3)
             SegmentedControl {
@@ -401,6 +406,7 @@ SettingsPage {
                 defaultText: qsTr("On")
                 recommendedValue: true
                 recommendedText: SettingText.recommended("matchRefresh")
+                recommendedReason: page.refreshAdvice ? page.refreshAdvice.reason : ""
                 onResetRequested: Chiaki.settings.matchRefresh = true
                 Toggle {
                     checked: Chiaki.settings.matchRefresh

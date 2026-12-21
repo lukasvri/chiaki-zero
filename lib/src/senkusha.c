@@ -112,6 +112,13 @@ static bool state_finished_cond_check(void *user)
 	return senkusha->state_finished || senkusha->should_stop;
 }
 
+CHIAKI_EXPORT uint32_t chiaki_senkusha_inbound_mtu(uint32_t mtu_in, uint32_t mtu_out)
+{
+	if(mtu_out > 0 && mtu_out < mtu_in)
+		return mtu_out;
+	return mtu_in;
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_run(ChiakiSenkusha *senkusha, uint32_t *mtu_in, uint32_t *mtu_out, uint64_t *rtt_us, chiaki_socket_t *socket)
 {
 	ChiakiSession *session = senkusha->session;
@@ -274,6 +281,14 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_senkusha_run(ChiakiSenkusha *senkusha, uint
 	{
 		CHIAKI_LOGE(senkusha->log, "Senkusha MTU out test failed");
 		goto disconnect;
+	}
+
+	uint32_t path_mtu_in = chiaki_senkusha_inbound_mtu(*mtu_in, *mtu_out);
+	if(path_mtu_in != *mtu_in)
+	{
+		CHIAKI_LOGI(senkusha->log, "Senkusha inbound MTU %u lowered to the outbound %u (tunnel fragments larger packets)",
+			(unsigned int)*mtu_in, (unsigned int)path_mtu_in);
+		*mtu_in = path_mtu_in;
 	}
 
 disconnect:
@@ -598,7 +613,8 @@ static ChiakiErrorCode senkusha_run_mtu_out_test(ChiakiSenkusha *senkusha, uint3
 	client_mtu_cmd.state = false;
 	client_mtu_cmd.mtu_req = max;
 	client_mtu_cmd.has_mtu_down = true;
-	client_mtu_cmd.mtu_down = mtu_in;
+	// Same value the launch spec will carry (chiaki_senkusha_run lowers *mtu_in the same way).
+	client_mtu_cmd.mtu_down = chiaki_senkusha_inbound_mtu(mtu_in, min);
 	err = senkusha_send_client_mtu_command(senkusha, &client_mtu_cmd, true);
 	if(err != CHIAKI_ERR_SUCCESS)
 		CHIAKI_LOGE(senkusha->log, "Senkusha failed to send client MTU command");

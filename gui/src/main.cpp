@@ -115,7 +115,8 @@ int real_main(int argc, char *argv[])
 		QCoreApplication app(argc, argv);
 		const bool profiles = Settings::HomeAwaySelfTest();
 		const bool bitrate = AbrSelfTest();
-		return profiles && bitrate ? 0 : 1;
+		const bool decoder = Settings::DecoderSelfTest();
+		return profiles && bitrate && decoder ? 0 : 1;
 	}
 	qRegisterMetaType<DiscoveryHost>();
 	qRegisterMetaType<RegisteredHost>();

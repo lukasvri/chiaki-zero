@@ -74,6 +74,8 @@ set(SOURCE_FILES
 	src/d3d11vkbridge.cpp # D3D11->Vulkan zero-copy (Windows; no-op stubs elsewhere)
 	include/framepacer.h
 	src/framepacer.cpp # portable (std::thread + monotonic clock)
+	include/systeminfo.h
+	src/systeminfo.cpp # GPU, display and link of this PC for the Settings recommendations
 	include/displayrefresh.h
 	src/displayrefresh.cpp # Windows implementation; no-op stubs elsewhere
 	include/dualsensebthaptics.h

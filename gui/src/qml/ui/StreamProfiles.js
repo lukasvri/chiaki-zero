@@ -17,9 +17,9 @@ var bitrateSteps = [8000, 12000, 20000, 30000, 50000, 80000, 100000, 120000];
 
 var profiles = {
     recommended: { home: { resolution: 4, fps: 60, kbps: 120000, codec: 1, abr: false },
-                   away: { resolution: 4, fps: 60, kbps: 12000,  codec: 1, abr: true } },
+                   away: { resolution: 4, fps: 60, kbps: 50000,  codec: 1, abr: true } },
     fps30:       { home: { resolution: 4, fps: 30, kbps: 120000, codec: 1, abr: false },
-                   away: { resolution: 4, fps: 30, kbps: 12000,  codec: 1, abr: true } },
+                   away: { resolution: 4, fps: 30, kbps: 50000,  codec: 1, abr: true } },
     stable:      { home: { resolution: 4, fps: 60, kbps: 30000,  codec: 1, abr: true },
                    away: { resolution: 4, fps: 60, kbps: 8000,   codec: 1, abr: true } }
 };
@@ -168,7 +168,7 @@ function description(name, loc) {
           ? qsTranslate("StreamProfiles", "Sends fewer frames for games that run at 30 fps.")
           : loc === "home"
             ? qsTranslate("StreamProfiles", "For fast local networks. Use Weak connection if Wi-Fi stutters.")
-            : qsTranslate("StreamProfiles", "Limits upload demand over Tailscale or the internet.");
+            : qsTranslate("StreamProfiles", "Up to 50 Mbps with adaptive bitrate for fast fiber over Tailscale, lowering automatically on slower links.");
     var adaptive = p.abr ? qsTranslate("StreamProfiles", "Adaptive bitrate on")
                          : qsTranslate("StreamProfiles", "Adaptive bitrate off");
     return resolutionName(p.resolution) + " · " + p.fps + " fps · " + codecName(p.codec)

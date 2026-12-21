@@ -9,6 +9,7 @@
 var entries = [
     // ---- Stream ----
     { page: "stream", rowId: "settingsFor", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Settings for Home or Away"), keywords: "home away hjemme borte lan psn internett internet location sted local remote" },
+    { page: "stream", rowId: "thisPc", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "This PC"), keywords: "denne pc maskin anbefalt for denne pc gpu skjerm wifi kabel this pc computer recommended for this pc gpu display wi-fi wired hardware system" },
     { page: "stream", rowId: "locationMode", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Choose Home or Away"), keywords: "automatisk alltid hjemme borte detect automatic always home away force" },
     { page: "stream", rowId: "streamProfile", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Stream profile"), keywords: "profil profile anbefalt recommended 30 fps svak tilkobling weak connection preset kvalitet quality" },
     { page: "stream", rowId: "copyLocation", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Copy settings to Home / Away"), keywords: "kopier copy home away hjemme borte" },

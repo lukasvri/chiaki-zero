@@ -16,6 +16,7 @@ extern MunitTest tests_fec[];
 extern MunitTest tests_regist[];
 extern MunitTest tests_packet_stats[];
 extern MunitTest tests_launchspec[];
+extern MunitTest tests_senkusha[];
 extern MunitTest tests_discovery[];
 #ifndef CHIAKI_LIB_ENABLE_MBEDTLS
 extern MunitTest tests_aia[];
@@ -117,6 +118,13 @@ static MunitSuite suites[] = {
 	{
 		"/launchspec",
 		tests_launchspec,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/senkusha",
+		tests_senkusha,
 		NULL,
 		1,
 		MUNIT_SUITE_OPTION_NONE

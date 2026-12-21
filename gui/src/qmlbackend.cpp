@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include "qmlsettings.h"
 #include "qmlmainwindow.h"
+#include "systeminfo.h"
 #include "streamsession.h"
 #include "controllermanager.h"
 #include "psnaccountid.h"
@@ -1773,6 +1774,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         }
     };
 #ifdef Q_OS_WIN
+    bool intel_auto_vulkan_decode = false;
     {
         // Intel driver post-processing needs d3d11va frames. On an Intel GPU with it enabled,
         // "auto" picks d3d11va instead of vulkan.
@@ -1801,38 +1803,21 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             qCInfo(chiakiGui) << "Smooth 30->60 enabled, selecting d3d11va decoder";
             session_info.hw_decoder = "d3d11va";
         }
-        // Vulkan video decode on the Intel Windows driver lost the device on the first frame (2026-12-04)
-        // because the decode images lacked VK_IMAGE_USAGE_HOST_TRANSFER_BIT; with VK_EXT_host_image_copy
-        // enabled (vulkanHwDeviceCtx checks it) it decodes bit-exact, and it is the default: frames go to the
-        // renderer with no copy at all. If it ever loses the device, settings/intel_vk_decode_failed makes
-        // "auto" use d3d11va (with the D3D11 -> Vulkan bridge) from then on. settings/vulkan_decode_mode
-        // (1 always, 2 never) or CHIAKI_VK_DECODE=0/1 in chiaki_exp.txt (or the environment) override both.
-        // Only inside this guard: Smooth / VPP keep d3d11va whatever the mode says.
+        // Intel Windows, decoder "auto": Direct3D 11 decode with the D3D11 -> Vulkan bridge (frames stay on the
+        // GPU). Vulkan video decode lost the device on the first frame on 2026-12-04 (fixed then with
+        // VK_EXT_host_image_copy) and again on an Intel laptop with v2.1.1 on 2026-12-21, so it is opt-in:
+        // settings/vulkan_decode_mode 1 (always) or CHIAKI_VK_DECODE=1 in chiaki_exp.txt (or the environment).
+        // See Settings::IntelVulkanDecodeChoice. Only inside this guard: Smooth / VPP keep d3d11va anyway.
         if (intelRenderGpu() && !intel_vpp->Enabled() && session_info.hw_decoder == "auto"
             && availableDecoders.contains("d3d11va")) {
             const char *vk_decode_exp = chiaki_exp_get("CHIAKI_VK_DECODE");
-            const int vk_decode_mode = settings->GetEffectiveVulkanDecodeMode();
-            bool use_vulkan_decode;
             QString reason;
-            if (vk_decode_exp && *vk_decode_exp) {
-                use_vulkan_decode = vk_decode_mode == 1;
-                reason = QStringLiteral("CHIAKI_VK_DECODE=%1").arg(QLatin1String(vk_decode_exp));
-            } else if (vk_decode_mode == 1) {
-                use_vulkan_decode = true;
-                reason = QStringLiteral("Vulkan decode set to always");
-            } else if (vk_decode_mode == 2) {
-                use_vulkan_decode = false;
-                reason = QStringLiteral("Vulkan decode set to never");
-            } else if (settings->GetIntelVkDecodeFailed()) {
-                use_vulkan_decode = false;
-                reason = QStringLiteral("Vulkan decode lost the GPU device in an earlier session");
-            } else {
-                use_vulkan_decode = true;
-                reason = QStringLiteral("default");
-            }
+            const bool use_vulkan_decode = Settings::IntelVulkanDecodeChoice(settings->GetEffectiveVulkanDecodeMode(),
+                vk_decode_exp && *vk_decode_exp, settings->GetIntelVkDecodeFailed(), &reason);
             if (use_vulkan_decode && !use_opengl_renderer && availableDecoders.contains("vulkan")) {
                 qCInfo(chiakiGui) << "Intel GPU: Vulkan video decode (zero copy)," << reason;
                 session_info.hw_decoder = "vulkan";
+                intel_auto_vulkan_decode = true;
             } else {
                 qCInfo(chiakiGui) << "Intel GPU: selecting d3d11va decoder," << reason;
                 session_info.hw_decoder = "d3d11va";
@@ -1925,6 +1910,11 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             session_info.hw_decoder = "d3d11va";
         }
     }
+#endif
+#ifdef Q_OS_WIN
+    // Vulkan decode chosen by "auto" on Intel: a device loss can then fall back to d3d11va (handleVulkanDeviceLost).
+    // Not when the user picked the vulkan decoder, which a fallback would not change.
+    window->setIntelAutoVulkanDecode(intel_auto_vulkan_decode && session_info.hw_decoder == "vulkan");
 #endif
     if (session_info.hw_decoder == "vulkan") {
         session_info.hw_device_ctx = window->vulkanHwDeviceCtx();
@@ -4505,6 +4495,32 @@ QVariantMap QmlBackend::caps() const
     m[QStringLiteral("upstreamBase")] = QStringLiteral("chiaki-ng 43728af");
     caps_map = m;
     return caps_map;
+}
+
+QVariantMap QmlBackend::systemInfo()
+{
+    // Filled without emitting: a binding that reads this must not get a change signal mid-evaluation.
+    if (system_info.isEmpty()) {
+        const quint32 vk_vendor = window ? window->vulkanVendorId() : 0;
+        system_info = DetectSystemInfo(window, vk_vendor, vk_vendor ? window->vulkanDeviceName() : QString());
+    }
+    return system_info;
+}
+
+void QmlBackend::refreshSystemInfo()
+{
+    const quint32 vk_vendor = window ? window->vulkanVendorId() : 0;
+    const QString vk_name = vk_vendor ? window->vulkanDeviceName() : QString();
+    QVariantMap m = DetectSystemInfo(window, vk_vendor, vk_name);
+    if (m == system_info)
+        return;
+    system_info = m;
+    qCInfo(chiakiGui).noquote() << "[system]" << m.value(QStringLiteral("gpuVendor")).toString()
+        << m.value(QStringLiteral("gpuName")).toString()
+        << QStringLiteral("%1x%2@%3Hz").arg(m.value(QStringLiteral("displayWidth")).toInt())
+               .arg(m.value(QStringLiteral("displayHeight")).toInt()).arg(m.value(QStringLiteral("displayHz")).toInt())
+        << "link=" + m.value(QStringLiteral("link")).toString();
+    emit systemInfoChanged();
 }
 
 int QmlBackend::kbmNormaliseScanCode(int nativeScanCode) const

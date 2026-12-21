@@ -175,6 +175,7 @@ public:
     // PCI vendor of the Vulkan device that renders (0x8086 Intel, 0x10de NVIDIA, 0x1002 AMD); 0 before the
     // Vulkan device exists or with the OpenGL renderer.
     quint32 vulkanVendorId() const { return vk_device_props.vendorID; }
+    QString vulkanDeviceName() const { return QString::fromUtf8(vk_device_props.deviceName); }
     bool wasMaximized() const { return was_maximized; };
     bool isWindowAdjustable() const { return is_window_adjustable; }
     void setWindowAdjustable(bool adjustable) { is_window_adjustable = adjustable; }
@@ -226,6 +227,8 @@ public slots:
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
 
     AVBufferRef *vulkanHwDeviceCtx();
+    // Set per session by QmlBackend::createSession: Intel "auto" picked Vulkan video decode.
+    void setIntelAutoVulkanDecode(bool on) { intel_auto_vulkan_decode.store(on); }
     // D3D11VA decoder device on the same adapter as the Vulkan renderer (Windows + Vulkan only, else nullptr).
     // Owned by the window; the decoder takes its own reference.
     AVBufferRef *d3d11HwDeviceCtx();
@@ -315,7 +318,10 @@ private:
     void guardVulkanVideoStartup();
     void finishVulkanVideoStartup();
     void handleVulkanDeviceLost(const QString &reason);
-    void handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason);
+    // relaunch_with_opengl false: the renderer was fine (the decoder lost the device), relaunch with Vulkan
+    // and show fallback_reason as a notice there (CHIAKI_DECODER_FALLBACK_NOTICE).
+    void handleVulkanRendererFallback(const QString &title, const QString &message, const QString &fallback_reason,
+                                      bool relaunch_with_opengl = true);
     void applyPendingFrame();
     void queuePendingFrameRelease();
     bool applyPendingFrameIfQueueHasCapacity();
@@ -511,6 +517,7 @@ private:
     AVFrame *fallback_frame = nullptr;
     QAtomicInteger<int> swapchain_recreate_pending = 0;
     QAtomicInteger<int> vulkan_device_lost = 0; // any Vulkan renderer fallback (device lost or stalled swapchain/surface)
+    std::atomic<bool> intel_auto_vulkan_decode{false}; // read on the render thread (handleVulkanDeviceLost)
     QAtomicInteger<int> vulkan_device_lost_for_real = 0; // VK_ERROR_DEVICE_LOST itself (handleVulkanDeviceLost)
     QAtomicInteger<int> renderer_cache_flush_pending = 0;
     QAtomicInteger<int> placebo_reset_pending = 0;

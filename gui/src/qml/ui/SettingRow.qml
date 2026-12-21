@@ -43,6 +43,7 @@ FocusScope {
     property var recommendedValue: undefined
     property string recommendedText: ""
     property string recommendedSource: ""   // "" = "Recommended"; else e.g. the chosen profile name
+    property string recommendedReason: ""   // why the recommendation fits this PC (SystemAdvice.js), always shown
     property string location: ""            // "" | "home" | "away"
     property string note: ""
     property color noteColor: Theme.textSubtle
@@ -222,6 +223,15 @@ FocusScope {
                 matches: row.recommendedMatches
                 source: row.recommendedSource
                 Layout.topMargin: 2
+            }
+            Label {
+                visible: !row.overridden && row.recommendedReason.length > 0
+                text: qsTr("For this PC: %1").arg(row.recommendedReason)
+                textFormat: Text.PlainText
+                font.pixelSize: Theme.fontCaption
+                color: row.enabled ? Theme.textSubtle : Theme.textDisabled
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
             Label {
                 visible: row.defaultText.length > 0 && !row.overridden && row.recommendedText.length === 0
