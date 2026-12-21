@@ -8,6 +8,7 @@ import "../ui"
 import "../ui/StreamProfiles.js" as StreamProfiles
 import "../ui/SettingText.js" as SettingText
 import "../ui/AbrText.js" as AbrText
+import "../ui/SystemAdvice.js" as SystemAdvice
 import "../controls" as C
 
 // Settings > Stream: Home and Away each have their own stream profile, frame rate, maximum bitrate,
@@ -41,6 +42,35 @@ SettingsPage {
     readonly property var recommended: StreamProfiles.profileValues(profileBase, loc)
     readonly property string profileSource: StreamProfiles.profileLabel(profileBase)
     readonly property bool openGl: Chiaki.settings.rendererBackend === 1
+    // Per-PC recommendations (GPU, display, Wi-Fi or wired): SystemAdvice.js, Chiaki.systemInfo.
+    readonly property var sys: Chiaki.systemInfo
+    readonly property var profileAdvice: SystemAdvice.streamProfile(sys, loc)
+    readonly property var pcPlan: SystemAdvice.plan(sys, {
+        videoPreset: Chiaki.settings.videoPreset,
+        d3d11VkBridge: Chiaki.caps.d3d11Bridge ? Chiaki.settings.d3d11VkBridge : undefined,
+        vulkanDecodeMode: Chiaki.settings.intelGpu ? Chiaki.settings.vulkanDecodeMode : undefined,
+        matchRefresh: Chiaki.caps.displayRefreshMatch ? Chiaki.settings.matchRefresh : undefined,
+        homeProfile: StreamProfiles.isCustom(Chiaki.settings, "home") ? "custom" : StreamProfiles.base(Chiaki.settings, "home"),
+        awayProfile: StreamProfiles.isCustom(Chiaki.settings, "away") ? "custom" : StreamProfiles.base(Chiaki.settings, "away")
+    })
+    Component.onCompleted: Chiaki.refreshSystemInfo()
+    function applyPcPlan() {
+        for (const c of page.pcPlan) {
+            switch (c.key) {
+            case "videoPreset":
+                Chiaki.settings.videoPreset = c.value;
+                Chiaki.window.videoPreset = c.value === 0 ? ChiakiWindow.VideoPreset.Fast
+                    : (c.value === 4 ? ChiakiWindow.VideoPreset.HighQualityAdvancedSpatial
+                                     : ChiakiWindow.VideoPreset.HighQualitySpatial);
+                break;
+            case "d3d11VkBridge": Chiaki.settings.d3d11VkBridge = c.value; break;
+            case "vulkanDecodeMode": Chiaki.settings.vulkanDecodeMode = c.value; break;
+            case "matchRefresh": Chiaki.settings.matchRefresh = c.value; break;
+            case "homeProfile": StreamProfiles.apply(Chiaki.settings, c.value, "home"); break;
+            case "awayProfile": StreamProfiles.apply(Chiaki.settings, c.value, "away"); break;
+            }
+        }
+    }
     readonly property bool hasPs4Host: {
         const hosts = Chiaki.settings.registeredHosts;
         for (let i = 0; i < hosts.length; ++i) {
@@ -194,6 +224,29 @@ SettingsPage {
         }
     }
 
+    // ---------------- This PC: what was detected and one button for its recommendations ----------------
+    SettingCard {
+        title: qsTr("This PC")
+
+        SettingRow {
+            rowId: "thisPc"
+            title: SystemAdvice.summary(page.sys) || qsTr("This PC")
+            help: page.pcPlan.length > 0
+                ? qsTr("Some settings differ from what suits this PC's GPU, display and network:")
+                : qsTr("Your settings match what suits this PC's GPU, display and network.")
+            note: page.pcPlan.map((c) => "• " + c.label).join("\n")
+            noteColor: Theme.textSubtle
+            controlWidth: 300 * Theme.s
+            AppButton {
+                anchors.right: parent.right
+                visible: page.pcPlan.length > 0
+                kind: "primary"
+                text: qsTr("Use recommended for this PC")
+                onClicked: page.applyPcPlan()
+            }
+        }
+    }
+
     // ---------------- Stream (the few rows a player needs) ----------------
     SettingCard {
         title: qsTr("Stream")
@@ -241,6 +294,10 @@ SettingsPage {
             location: page.loc
             applies: "next"
             value: page.custom ? "custom" : page.profileBase
+            // No PC advice on "30 fps games": that profile is picked for a game, not for the PC.
+            recommendedValue: page.profileBase === "fps30" ? undefined : page.profileAdvice.value
+            recommendedText: page.profileBase === "fps30" ? "" : page.profileAdvice.text
+            recommendedReason: page.profileBase === "fps30" ? "" : page.profileAdvice.reason
             controlWidth: 480 * Theme.s
             ColumnLayout {
                 width: parent.width
