@@ -768,7 +768,7 @@ bool Settings::ImportSelfTest()
 		{
 			// Exports: one to share, one with consoles and sign-in for the player's own use
 			const QStringList secrets = { "TESTAUTH", "TESTREFRESH", "TESTACCOUNT", "TESTONLINEID", "TESTREGIST", "TESTRPKEY",
-				"TESTCONSOLE", "98127634", "198.51.100.7" };
+				"TESTCONSOLE", "98127634", "198.51.100.7", "TESTHEADSET", "TESTMIC" };
 			ChiakiRegisteredHost console = {};
 			console.target = CHIAKI_TARGET_PS5_1;
 			strcpy(console.server_nickname, "TESTCONSOLE");
@@ -787,6 +787,9 @@ bool Settings::ImportSelfTest()
 				s.SetPsnOnlineId(QStringLiteral("TESTONLINEID"));
 				s.SetUpdateRepo(QStringLiteral("test/mine"));
 				s.SetVulkanStartupPending(true);
+				s.SetIntelVkDecodeFailed(true);
+				s.SetAudioOutDevice(QStringLiteral("TESTHEADSET"));
+				s.SetAudioInDevice(QStringLiteral("TESTMIC"));
 				s.settings.setValue("settings/bitrate_local_ps5", 44000);
 				s.Sync();
 			};
@@ -794,14 +797,16 @@ bool Settings::ImportSelfTest()
 				QFile f(path);
 				return f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()) : QString();
 			};
-			// Consoles, sign-in, updater repository and set in use, read back from the store
+			// Consoles, sign-in, audio devices, updater repository, state of this PC and set in use, read back from the store
 			auto kept = [&](const QString &set) {
 				Settings s(set);
 				const RegisteredHost host = s.GetRegisteredHost(HostMAC((const uint8_t *)console.server_mac));
 				return s.GetRegisteredHosts().size() == 1 && host.GetServerNickname() == QLatin1String("TESTCONSOLE")
 					&& host.GetRPRegistKey().startsWith("TESTREGIST") && s.GetManualHosts().size() == 1
 					&& s.GetPsnAuthToken() == QLatin1String("TESTAUTH") && s.GetPsnRefreshToken() == QLatin1String("TESTREFRESH")
-					&& s.GetUpdateRepo() == QLatin1String("test/mine") && s.GetVulkanStartupPending() && s.GetCurrentProfile() == set;
+					&& s.GetUpdateRepo() == QLatin1String("test/mine") && s.GetVulkanStartupPending() && s.GetIntelVkDecodeFailed()
+					&& s.GetAudioOutDevice() == QLatin1String("TESTHEADSET") && s.GetAudioInDevice() == QLatin1String("TESTMIC")
+					&& s.GetCurrentProfile() == set;
 			};
 			const QString couch_set = QStringLiteral("Couch");
 			const QString file = dir.filePath("export.ini"), full = dir.filePath("full.ini");
@@ -815,7 +820,8 @@ bool Settings::ImportSelfTest()
 					all_in = all_in && raw(file).contains(secret);
 				report("export with sign-in is complete", wrote_full && all_in && IsSettingsExport(file) && !SettingsExportWithoutPrivate(file)
 					&& SettingsExportProfile(file) == set);
-				report("export leaves out what belongs to this PC", !raw(file).contains(QLatin1String("vulkan_startup_pending")));
+				report("export leaves out what belongs to this PC", !raw(file).contains(QLatin1String("vulkan_startup_pending"))
+					&& !raw(file).contains(QLatin1String("intel_vk_decode_failed")));
 
 				// Over the full export, which must not shine through
 				const bool wrote = s.ExportSettings(file, false);
@@ -835,6 +841,7 @@ bool Settings::ImportSelfTest()
 				fill(s, set);
 				const QString shared = write("shared.ini", QByteArray("[General]\nversion=2\n\n[export]\nwithout_private=true\n\n"
 					"[registered_hosts]\nsize=0\n\n[settings]\nbitrate_local_ps5=33000\npsn_auth_token=OTHER\nvulkan_startup_pending=false\n"
+					"intel_vk_decode_failed=false\naudio_out_device=OTHER\naudio_in_device=OTHER\n"
 					"this_profile=") + (set.isEmpty() ? "Couch" : "") + "\n");
 				QString backup;
 				const bool ok = s.ImportSettings(shared, &backup);
@@ -1135,17 +1142,19 @@ static bool KeyIn(const QString &key, std::initializer_list<const char *> prefix
 	});
 }
 
-// Consoles with their keys and addresses, and the PlayStation sign-in: only in an export the player asked for
+// Consoles with their keys and addresses, the PlayStation sign-in, and audio devices, which are often named after
+// their owner: only in an export the player asked for
 static bool IsPrivateKey(const QString &key)
 {
-	return KeyIn(key, { "registered_hosts/", "hidden_hosts/", "manual_hosts/", "settings/psn_", "settings/auto_connect_mac" });
+	return KeyIn(key, { "registered_hosts/", "hidden_hosts/", "manual_hosts/", "settings/psn_", "settings/auto_connect_mac",
+		"settings/audio_in_device", "settings/audio_out_device" });
 }
 
 // State of this PC and this installation: never exported, never imported
 static bool IsPerPcKey(const QString &key)
 {
 	return KeyIn(key, { "settings/vulkan_startup_pending", "settings/vulkan_startup_failures",
-		"settings/update_last_check", "settings/update_notified_version" });
+		"settings/update_last_check", "settings/update_notified_version", "settings/intel_vk_decode_failed" });
 }
 
 // Decides whose program the updater installs, so a file must not set it

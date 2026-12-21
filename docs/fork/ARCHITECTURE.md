@@ -397,10 +397,11 @@ These library changes are also active in the Android and Switch front-ends, whic
   is in `PSNTokenDialog.qml`.
 
 ### 9.1 Export and import of settings
-- **Export** (`Settings::ExportSettings`) leaves out consoles, addresses and the PlayStation sign-in (`IsPrivateKey`),
+- **Export** (`Settings::ExportSettings`) leaves out consoles, addresses, the PlayStation sign-in and the names of
+  audio devices (`IsPrivateKey`),
   the updater's repository and the names of settings sets, and marks the file with `export/without_private`.
   "Export with sign-in and consoles" writes everything, after a warning.
-- **Import of a marked file** goes into the settings set in use, which keeps its consoles and sign-in. A file without
+- **Import of a marked file** goes into the settings set in use, which keeps its own private keys. A file without
   the mark replaces the set it came from and switches to it. Both write a backup first.
 - **Never taken from a file:** `settings/update_repo`, because it decides whose program the updater installs.
 - **Never exported or imported:** the state of this PC (`IsPerPcKey`). Add new keys of that kind there.

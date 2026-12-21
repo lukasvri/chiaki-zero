@@ -394,7 +394,7 @@ SettingsPage {
             SettingRow {
                 rowId: "exportSettings"
                 title: qsTr("Export settings")
-                help: qsTr("Saves the settings of this set to a file you can share. Your consoles and sign-in are left out.")
+                help: qsTr("Saves the settings of this set to a file you can share. Your consoles, sign-in and audio devices are left out.")
                 AppButton {
                     anchors.right: parent.right
                     kind: "secondary"
