@@ -50,6 +50,8 @@ class UpdateFolder
 		/** Only one running copy of the app may change the folder. Held until Unlock() or destruction. */
 		bool Lock();
 		void Unlock();
+		/** After Lock() failed: whether another running copy is the reason, and not a folder that can't be changed. */
+		bool LockedByOther() const;
 
 		/** Whether files can really be created, renamed and deleted here and this is an unzipped release. */
 		bool AcceptsUpdates(QString *why) const;
@@ -68,10 +70,13 @@ class UpdateFolder
 		bool Swap(const QString &package_dir, const QString &exe_name, const QString &old_version, QString *why);
 		/** Puts back what previous-version.new holds. Can be repeated after a failure or a crash. */
 		bool Undo(QString *why);
-		enum class Recovery { NotNeeded, Undone, Failed };
-		/** For the next start after a swap that was interrupted. running_version is the version that starts now. */
+		enum class Recovery { NotNeeded, Undone, Failed, Busy };
+		/**
+		 * For the next start after a swap or an undo that was interrupted. running_version is the version that starts now.
+		 * Takes the lock. Busy: another copy holds it, so the files are being replaced right now.
+		 */
 		Recovery Recover(const QString &running_version, QString *why);
-		/** A swap started and neither finished nor was undone. */
+		/** A swap or an undo started and did not finish. */
 		bool SwapUnfinished() const;
 		/** Makes previous-version.new the only previous version and removes the download. @return true if nothing is left to do. */
 		bool Finish();
@@ -135,5 +140,7 @@ extern const char *const UPDATE_NOTICE_ENV; // text to show after the start
 bool RecoverInterruptedUpdate(int argc, char *argv[]);
 /** Reports to the old version once the window is up, then cleans up after the update. */
 void WatchUpdateStart(QWindow *window, bool trial);
+/** To call before this process replaces itself with another one, so that the old version does not go back meanwhile. */
+void ReportUpdateStarted();
 
 bool UpdateInstallSelfTest();

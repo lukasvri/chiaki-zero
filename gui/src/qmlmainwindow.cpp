@@ -7164,6 +7164,7 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
             env.insert(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"), fallback_reason);
         }
         process.setProcessEnvironment(env);
+        ReportUpdateStarted();
         if (!process.startDetached())
             qCCritical(chiakiGui) << "Failed to relaunch after Vulkan device loss, OpenGL:" << relaunch_with_opengl;
         else if (!relaunch_with_opengl)

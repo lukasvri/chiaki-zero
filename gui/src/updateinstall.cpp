@@ -52,7 +52,8 @@ const QString previous_name = QStringLiteral("previous-version");
 const QString previous_new_name = QStringLiteral("previous-version.new");
 const QString manifest_name = QStringLiteral("manifest.json");
 
-int swap_stops_after = -1; // self-test only: moves until the "power cut"
+int moves_until_cut = -1; // self-test only: files that still move before the "power cut"
+QString trial_report;     // file to write once this version is up, "" if nobody waits for it
 
 QString Tr(const char *text)
 {
@@ -61,11 +62,18 @@ QString Tr(const char *text)
 
 struct Manifest
 {
+	enum class State
+	{
+		Moving,   // the swap has begun
+		Complete, // every file was moved
+		Undoing,  // it was complete, but the old version has to come back
+	};
 	QString version;
-	bool complete = false; // every file was moved
-	QStringList replaced;  // files of the old version, now in the folder of the manifest
-	QStringList added;     // files the old version did not have
+	State state = State::Moving;
+	QStringList replaced; // files of the old version, now in the folder of the manifest, the exe last
+	QStringList added;    // files the old version did not have
 };
+const QStringList manifest_states { QStringLiteral("moving"), QStringLiteral("complete"), QStringLiteral("undoing") };
 
 // The manifest is a file like any other, so don't let it lead out of the folder
 bool IsInside(const QString &rel)
@@ -80,11 +88,11 @@ bool ReadManifest(const QString &dir, Manifest *out)
 	if(!file.open(QIODevice::ReadOnly))
 		return false;
 	const QJsonObject obj = QJsonDocument::fromJson(file.readAll()).object();
-	const QString state = obj.value(QStringLiteral("state")).toString();
-	if(state != QLatin1String("moving") && state != QLatin1String("complete"))
+	const qsizetype state = manifest_states.indexOf(obj.value(QStringLiteral("state")).toString());
+	if(state < 0)
 		return false;
 	out->version = obj.value(QStringLiteral("version")).toString();
-	out->complete = state == QLatin1String("complete");
+	out->state = Manifest::State(state);
 	auto read = [&obj](const char *key, QStringList *list) {
 		for(const QJsonValue &v : obj.value(QLatin1String(key)).toArray())
 		{
@@ -104,11 +112,18 @@ bool WriteManifest(const QString &dir, const Manifest &m)
 		return false;
 	file.write(QJsonDocument(QJsonObject {
 		{ QStringLiteral("version"), m.version },
-		{ QStringLiteral("state"), m.complete ? QStringLiteral("complete") : QStringLiteral("moving") },
+		{ QStringLiteral("state"), manifest_states.at(qsizetype(m.state)) },
 		{ QStringLiteral("replaced"), QJsonArray::fromStringList(m.replaced) },
 		{ QStringLiteral("added"), QJsonArray::fromStringList(m.added) },
 	}).toJson());
 	return file.commit();
+}
+
+// Also the temporary files that a crash in WriteManifest() leaves
+void RemoveManifest(const QString &dir)
+{
+	for(const QString &name : QDir(dir).entryList({ manifest_name, manifest_name + QStringLiteral(".??????") }, QDir::Files | QDir::Hidden))
+		QFile::remove(QDir(dir).filePath(name));
 }
 
 #ifdef Q_OS_WIN
@@ -126,6 +141,10 @@ std::wstring NativePath(const QString &path)
 // a half copied file could not be undone.
 bool Move(const QString &from, const QString &to, const QDeadlineTimer &total, QString *why)
 {
+	if(moves_until_cut == 0)
+		return false;
+	if(moves_until_cut > 0)
+		moves_until_cut--;
 	QDir().mkpath(QFileInfo(to).absolutePath());
 #ifdef Q_OS_WIN
 	const std::wstring wfrom = NativePath(from), wto = NativePath(to);
@@ -175,6 +194,22 @@ void RemoveEmptyFolders(const QString &dir, const QStringList &files)
 bool IsLink(const QFileInfo &info)
 {
 	return info.isSymLink() || info.isJunction();
+}
+
+// Removes dir and the folders in it, as far as there are no files in them
+void RemoveIfNoFiles(const QString &dir)
+{
+	for(const QFileInfo &sub : QDir(dir).entryInfoList(QDir::Dirs | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
+	{
+		if(!IsLink(sub))
+			RemoveIfNoFiles(sub.filePath());
+	}
+	QDir().rmdir(dir);
+}
+
+QString DatedName(const QString &dir)
+{
+	return dir + QDateTime::currentDateTime().toString(QStringLiteral("-yyyyMMdd-HHmmss"));
 }
 }
 
@@ -242,6 +277,20 @@ bool UpdateFolder::Lock()
 void UpdateFolder::Unlock()
 {
 	lock.reset();
+}
+
+bool UpdateFolder::LockedByOther() const
+{
+#ifdef Q_OS_WIN
+	// QLockFile reports a lock that is held and a folder that can't be written to as the same error. But the one who
+	// holds the lock has the file open for writing, and only then does Windows refuse to open it without sharing that.
+	const HANDLE file = CreateFileW(NativePath(QDir(install_dir).filePath(QStringLiteral(".update.lock"))).c_str(),
+		GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	if(file == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_SHARING_VIOLATION;
+	CloseHandle(file);
+#endif
+	return false;
 }
 
 bool UpdateFolder::AcceptsUpdates(QString *why) const
@@ -320,7 +369,7 @@ QString UpdateFolder::FindPackage(const QString &unpacked_dir)
 bool UpdateFolder::SwapUnfinished() const
 {
 	Manifest m;
-	return ReadManifest(QDir(install_dir).filePath(previous_new_name), &m) && !m.complete;
+	return ReadManifest(QDir(install_dir).filePath(previous_new_name), &m) && m.state != Manifest::State::Complete;
 }
 
 bool UpdateFolder::Swap(const QString &package_dir, const QString &exe_name, const QString &old_version, QString *why)
@@ -346,41 +395,38 @@ bool UpdateFolder::Swap(const QString &package_dir, const QString &exe_name, con
 	while(it.hasNext())
 		files.append(package.relativeFilePath(it.next()));
 	files.removeOne(package_exe);
-	files.append(package_exe); // last: until then the old version is the one that starts
+	// The old version undoes an interrupted swap when it starts. For that it needs the DLLs beside it, but no plugins
+	// and no QML, so the files it can't start without come last and quickly after each other.
+	std::stable_partition(files.begin(), files.end(), [](const QString &rel) { return rel.contains(QLatin1Char('/')); });
+	files.append(package_exe);
 	auto installed = [&](const QString &rel) { return rel == package_exe ? exe_name : rel; };
 	for(const QString &rel : files)
 		(install.exists(installed(rel)) ? m.replaced : m.added).append(installed(rel));
 
 	if(!QDir().mkpath(previous.path()) || !WriteManifest(previous.path(), m))
 	{
-		QFile::remove(previous.filePath(manifest_name));
+		RemoveManifest(previous.path());
 		QDir().rmdir(previous.path());
 		*why = Tr("The update could not be prepared in the app's folder.");
 		return false;
 	}
 
 	const QDeadlineTimer total(busy_wait_total_ms);
-	int moves = 0;
-	auto move = [&](const QString &from, const QString &to) {
-		if(swap_stops_after >= 0 && moves++ >= swap_stops_after)
-			return false;
-		return Move(from, to, total, why);
-	};
 	why->clear();
 	bool ok = true;
 	for(const QString &rel : files)
 	{
 		const QString target = installed(rel);
-		ok = (!install.exists(target) || move(install.filePath(target), previous.filePath(target)))
-			&& move(package.filePath(rel), install.filePath(target));
+		ok = (!install.exists(target) || Move(install.filePath(target), previous.filePath(target), total, why))
+			&& Move(package.filePath(rel), install.filePath(target), total, why);
 		if(!ok)
 			break;
 	}
-	if(swap_stops_after >= 0 && !ok)
+	if(moves_until_cut == 0 && !ok)
 		return false;
 	if(ok)
 	{
-		m.complete = true;
+		m.state = Manifest::State::Complete;
 		ok = WriteManifest(previous.path(), m);
 		if(!ok)
 			*why = manifest_name;
@@ -406,6 +452,16 @@ bool UpdateFolder::Undo(QString *why)
 		*why = manifest_name;
 		return false;
 	}
+	if(m.state == Manifest::State::Complete)
+	{
+		// From here on the files are of two versions, and the next start has to know
+		m.state = Manifest::State::Undoing;
+		if(!WriteManifest(previous.path(), m))
+		{
+			*why = manifest_name;
+			return false;
+		}
+	}
 	// The new files go aside, because Windows does not delete or replace files that are in use
 	QString aside;
 	for(int i = 0; aside.isEmpty() || QFileInfo::exists(aside); i++)
@@ -419,10 +475,12 @@ bool UpdateFolder::Undo(QString *why)
 	{
 		if(!previous.exists(*rel))
 			continue; // never moved, or already back
-		if(install.exists(*rel) && !Move(install.filePath(*rel), QDir(aside).filePath(*rel), total, why))
-			ok = false;
-		else if(!Move(previous.filePath(*rel), install.filePath(*rel), total, why))
-			ok = false;
+		if((!install.exists(*rel) || Move(install.filePath(*rel), QDir(aside).filePath(*rel), total, why))
+			&& Move(previous.filePath(*rel), install.filePath(*rel), total, why))
+			continue;
+		if(rel == m.replaced.crbegin())
+			return false; // the new exe must not get the old DLLs
+		ok = false;
 	}
 	for(const QString &rel : m.added)
 	{
@@ -436,8 +494,12 @@ bool UpdateFolder::Undo(QString *why)
 		for(QString f = QFileInfo(rel).path(); f != QLatin1String("."); f = QFileInfo(f).path())
 			QDir().rmdir(install.filePath(f)); // only if empty
 	}
-	QFile::remove(previous.filePath(manifest_name));
-	RemoveEmptyFolders(previous.path(), m.replaced);
+	// The manifest goes last, so that an undo that stops before that is done again
+	RemoveIfNoFiles(previous.path());
+	if(!Move(previous.filePath(manifest_name), QDir(aside).filePath(manifest_name), total, why))
+		return false;
+	RemoveManifest(previous.path());
+	RemoveIfNoFiles(previous.path()); // KeepPreviousVersion() tries again if another program is looking into it
 	return true;
 }
 
@@ -445,13 +507,24 @@ UpdateFolder::Recovery UpdateFolder::Recover(const QString &running_version, QSt
 {
 	const QString previous = QDir(install_dir).filePath(previous_new_name);
 	Manifest m;
-	if(!ReadManifest(previous, &m) || m.complete)
+	if(!SwapUnfinished())
 		return Recovery::NotNeeded;
-	if(m.version != running_version)
+	if(!Lock())
+	{
+		if(LockedByOther())
+			return Recovery::Busy;
+		*why = QStringLiteral(".update.lock");
+		return Recovery::Failed;
+	}
+	if(!ReadManifest(previous, &m) || m.state == Manifest::State::Complete)
+		return Recovery::NotNeeded; // another copy has just finished
+	// The exe is the first to go back, so while it is still here the folder has the new version only
+	const bool undo_pending = m.state == Manifest::State::Undoing && !m.replaced.isEmpty() && QDir(previous).exists(m.replaced.last());
+	if(m.version != running_version && !undo_pending)
 	{
 		// The exe moves last, so everything was moved, or the player unzipped a release over the folder.
 		// Undoing would mix two versions.
-		m.complete = true;
+		m.state = Manifest::State::Complete;
 		return WriteManifest(previous, m) ? Recovery::NotNeeded : Recovery::Failed;
 	}
 	return Undo(why) ? Recovery::Undone : Recovery::Failed;
@@ -469,7 +542,7 @@ bool UpdateFolder::KeepPreviousVersion()
 	Manifest m;
 	if(ReadManifest(previous_new, &m))
 	{
-		if(!m.complete)
+		if(m.state != Manifest::State::Complete)
 			return false;
 		Manifest older;
 		if(ReadManifest(previous, &older))
@@ -482,18 +555,28 @@ bool UpdateFolder::KeepPreviousVersion()
 			}
 			if(!removed)
 				return false;
-			QFile::remove(QDir(previous).filePath(manifest_name));
+			RemoveManifest(previous);
 			RemoveEmptyFolders(previous, older.replaced);
 		}
 		// Files that we did not put there are not ours to delete
-		if(QFileInfo::exists(previous) && !Move(previous, previous + QDateTime::currentDateTime().toString(QStringLiteral("-yyyyMMdd-HHmmss")),
-			QDeadlineTimer(0), nullptr))
+		if(QFileInfo::exists(previous) && !Move(previous, DatedName(previous), QDeadlineTimer(0), nullptr))
 			return false;
 		if(!Move(previous_new, previous, QDeadlineTimer(0), nullptr))
 			return false;
 	}
-	else
-		QDir().rmdir(previous_new); // empty after a crash before the manifest was written
+	else if(QFileInfo::exists(previous_new))
+	{
+		QFile manifest(QDir(previous_new).filePath(manifest_name));
+		if(manifest.exists() && !manifest.open(QIODevice::ReadOnly))
+			return false; // held by another program for a moment, and it may say that an update is unfinished
+		manifest.close();
+		// Left by a crash before the manifest was written, or by an undo that could not remove a folder in use
+		if(!manifest.exists())
+			RemoveManifest(previous_new);
+		RemoveIfNoFiles(previous_new);
+		if(QFileInfo::exists(previous_new) && !Move(previous_new, DatedName(previous), QDeadlineTimer(0), nullptr))
+			return false;
+	}
 	return true;
 }
 
@@ -584,13 +667,13 @@ bool UpdateTrial::Start(QProcess *process, int timeout_ms)
 void UpdateTrial::Poll()
 {
 #ifdef Q_OS_WIN
+	const bool ended = !handle || WaitForSingleObject(handle, 0) == WAIT_OBJECT_0; // before the file: it may write that last
 	if(QFileInfo::exists(started_file))
 	{
 		timer->stop();
 		emit finished(true);
 		return;
 	}
-	const bool ended = !handle || WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
 	if(!ended && !deadline.hasExpired())
 		return;
 	timer->stop();
@@ -621,10 +704,10 @@ bool RecoverInterruptedUpdate(int argc, char *argv[])
 	UpdateFolder folder(QFileInfo(exe_path).absolutePath());
 	if(!folder.SwapUnfinished())
 		return false;
-	if(!folder.Lock())
-		return true; // the files are being replaced right now
 	QString why;
 	const UpdateFolder::Recovery result = folder.Recover(QStringLiteral(CHIAKI_VERSION), &why);
+	if(result == UpdateFolder::Recovery::Busy)
+		return true; // the files are being replaced right now
 	if(result == UpdateFolder::Recovery::NotNeeded)
 		return false;
 	QCoreApplication app(argc, argv);
@@ -651,16 +734,58 @@ bool RecoverInterruptedUpdate(int argc, char *argv[])
 #endif
 }
 
+void ReportUpdateStarted()
+{
+	if(trial_report.isEmpty())
+		return;
+	QFile started(trial_report);
+	if(started.open(QIODevice::WriteOnly))
+		trial_report.clear();
+	else
+		qCWarning(chiakiGui) << "[updater] could not report the start to the old version";
+}
+
+#ifdef Q_OS_WIN
+namespace
+{
+// Whether the window has ever been on screen. isExposed() is false again when the app quits.
+class ExposeWatch : public QObject
+{
+	public:
+		explicit ExposeWatch(QWindow *window) : QObject(window), seen(window->isExposed()) { window->installEventFilter(this); }
+		bool Seen() const { return seen; }
+	protected:
+		bool eventFilter(QObject *watched, QEvent *event) override
+		{
+			seen = seen || (event->type() == QEvent::Expose && static_cast<QWindow *>(watched)->isExposed());
+			return false;
+		}
+	private:
+		bool seen;
+};
+}
+#endif
+
 void WatchUpdateStart(QWindow *window, bool trial)
 {
 #ifdef Q_OS_WIN
 	const auto folder = std::make_shared<UpdateFolder>(QCoreApplication::applicationDirPath());
+	if(trial)
+	{
+		trial_report = folder->StartedFile();
+		// The player may close the window before the timer below has reported
+		auto *watch = new ExposeWatch(window);
+		QObject::connect(qApp, &QCoreApplication::aboutToQuit, watch, [watch]() {
+			if(watch->Seen())
+				ReportUpdateStarted();
+		});
+	}
 	const QDir install(QCoreApplication::applicationDirPath());
 	if(!trial && !install.exists(previous_new_name) && !install.exists(staging_name))
 		return;
 	auto *timer = new QTimer(window);
 	timer->setInterval(1000);
-	QObject::connect(timer, &QTimer::timeout, window, [window, timer, folder, trial, seen = 0, tries = 0]() mutable {
+	QObject::connect(timer, &QTimer::timeout, window, [window, timer, folder, seen = 0, tries = 0]() mutable {
 		// One interval on screen: by then the first pictures were drawn with the new libraries
 		if(!window->isExposed() && seen < 2)
 		{
@@ -669,12 +794,8 @@ void WatchUpdateStart(QWindow *window, bool trial)
 		}
 		if(++seen < 2)
 			return;
-		if(trial && seen == 2)
-		{
-			QFile started(folder->StartedFile());
-			if(!started.open(QIODevice::WriteOnly))
-				qCWarning(chiakiGui) << "[updater] could not report the start to the old version";
-		}
+		if(seen == 2)
+			ReportUpdateStarted();
 		// The old version holds the lock until it ends. After that nobody can go back any more.
 		if(folder->Lock())
 		{
@@ -762,7 +883,7 @@ bool UpdateInstallSelfTest()
 		{
 			it.next();
 			const QString rel = dir.relativeFilePath(it.filePath());
-			if(rel.startsWith(staging_name) || rel.startsWith(previous_new_name))
+			if(rel.startsWith(staging_name) || rel.startsWith(previous_new_name) || rel == QLatin1String(".update.lock"))
 				continue;
 			QFile f(it.filePath());
 			t.insert(rel, it.fileInfo().isDir() ? QByteArray("<folder>") : f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("<unreadable>"));
@@ -770,7 +891,7 @@ bool UpdateInstallSelfTest()
 		return t;
 	};
 	auto package = [&](const QByteArray &version, const Tree &extra = {}) {
-		Tree files { { "chiaki.exe", "exe " + version }, { "Qt6Core.dll", "core " + version },
+		Tree files { { "chiaki.exe", "exe " + version }, { "Qt6Core.dll", "core " + version }, { "Qt6Gui.dll", "gui " + version },
 			{ "platforms/qwindows.dll", "platform " + version }, { "qml/A/a.qml", "a " + version } };
 		files.insert(extra);
 		return files;
@@ -792,6 +913,20 @@ bool UpdateInstallSelfTest()
 		return true;
 	};
 	const QString exe = QStringLiteral("Player.exe");
+	// Without these of one version there is no start that could undo anything
+	const Tree old_start_files { { "Player.exe", "exe 1" }, { "Qt6Core.dll", "core 1" }, { "Qt6Gui.dll", "gui 1" } };
+	// What README tells the player to do then
+	auto copy_back = [&](const QString &dir) {
+		const QDir from(dir + "/previous-version.new");
+		QDirIterator it(from.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+		while(it.hasNext())
+		{
+			const QString rel = from.relativeFilePath(it.next());
+			QFile f(it.filePath());
+			if(rel != manifest_name && f.open(QIODevice::ReadOnly))
+				write(QDir(dir).filePath(rel), f.readAll());
+		}
+	};
 	QString why;
 	// The package lies where the updater unpacks it
 	auto swap = [&](const QString &dir, const Tree &files, const char *old_version) {
@@ -869,26 +1004,120 @@ bool UpdateInstallSelfTest()
 	{
 		// The power goes after every possible move
 		bool ok = true, came_through = false;
+		int no_start = 0;
 		for(int stop = 0; !came_through && stop < 100; stop++)
 		{
 			const QString dir = install();
 			const Tree before = tree(dir);
-			swap_stops_after = stop;
-			came_through = swap(dir, package("2", { { "qml/B/b.qml", "b 2" } }), "1");
-			swap_stops_after = -1;
+			moves_until_cut = stop;
+			came_through = swap(dir, package("2", { { "qml/B/b.qml", "b 2" }, { "tls/t.dll", "tls 2" } }), "1");
+			moves_until_cut = -1;
 			UpdateFolder next_start(dir);
-			const auto want = came_through ? UpdateFolder::Recovery::NotNeeded : UpdateFolder::Recovery::Undone;
-			ok = ok && next_start.SwapUnfinished() == !came_through && next_start.Recover("1", &why) == want
-				&& (came_through || (tree(dir) == before && !next_start.SwapUnfinished()));
+			ok = ok && next_start.SwapUnfinished() == !came_through;
+			if(came_through)
+				ok = ok && next_start.Recover("1", &why) == UpdateFolder::Recovery::NotNeeded;
+			else
+			{
+				if(!has(dir, old_start_files))
+				{
+					no_start++;
+					copy_back(dir);
+				}
+				ok = ok && has(dir, old_start_files) && next_start.Recover("1", &why) == UpdateFolder::Recovery::Undone
+					&& tree(dir) == before && !next_start.SwapUnfinished();
+			}
 		}
 		report("interrupted update is undone at the next start", ok && came_through, why);
+		// Two moves for each of these files, and no cut after the last one
+		report("old version can start until the last few moves", no_start == 2 * old_start_files.size() - 1, QString::number(no_start));
+	}
+	{
+		// The same while the update is undone because the new version did not start
+		bool ok = true, came_through = false;
+		for(int stop = 0; !came_through && stop < 100; stop++)
+		{
+			const QString dir = install();
+			ok = ok && swap(dir, package("1"), "0") && UpdateFolder(dir).Finish(); // an older previous-version, which has to stay
+			const Tree before = tree(dir);
+			ok = ok && swap(dir, package("2", { { "qml/B/b.qml", "b 2" } }), "1");
+			UpdateFolder folder(dir);
+			moves_until_cut = stop;
+			came_through = folder.Undo(&why);
+			moves_until_cut = -1;
+			if(!came_through)
+			{
+				ok = ok && folder.SwapUnfinished() && !folder.Finish();
+				const bool new_starts = has(dir, { { "Player.exe", "exe 2" }, { "Qt6Core.dll", "core 2" }, { "Qt6Gui.dll", "gui 2" } });
+				if(!new_starts && !has(dir, old_start_files))
+					copy_back(dir);
+				ok = ok && folder.Recover(new_starts ? "2" : "1", &why) == UpdateFolder::Recovery::Undone;
+			}
+			ok = ok && tree(dir) == before && !folder.SwapUnfinished() && folder.Finish() && tree(dir) == before
+				&& !QFileInfo::exists(dir + "/previous-version.new");
+		}
+		report("interrupted undo is finished at the next start", ok && came_through, why);
+	}
+	{
+		// The player unzipped a release over an undo that stopped halfway
+		const QString dir = install();
+		swap(dir, package("2"), "1");
+		UpdateFolder folder(dir);
+		moves_until_cut = 4;
+		const bool stopped = !folder.Undo(&why);
+		moves_until_cut = -1;
+		const Tree v3 = package("3", { { "Player.exe", "exe 3" } });
+		for(auto it = v3.begin(); it != v3.end(); it++)
+			write(QDir(dir).filePath(it.key()), it.value());
+		report("a release unzipped over an interrupted undo stays", stopped && folder.Recover("3", &why) == UpdateFolder::Recovery::NotNeeded
+			&& has(dir, v3) && folder.Finish(), why);
+	}
+	{
+		// What a crash or another program can leave in previous-version.new, without a manifest
+		auto goes_on = [&](const char *rel, bool keep) {
+			const QString dir = install();
+			const QString left = dir + "/previous-version.new/" + rel;
+			QDir().mkpath(left.endsWith('/') ? left : QFileInfo(left).path());
+			if(!left.endsWith('/'))
+				write(left, "left");
+			const bool ok = UpdateFolder(dir).Finish() && !QFileInfo::exists(dir + "/previous-version.new") && swap(dir, package("2"), "1");
+			const QStringList kept = QDir(dir).entryList({ "previous-version-*" }, QDir::Dirs);
+			return ok && (keep ? kept.size() == 1 && has(dir, { { kept.first() + "/" + rel, "left" } }) : kept.isEmpty());
+		};
+		report("leftover empty folders don't block updates", goes_on("qml/A/", false), why);
+		report("leftover temporary manifest does not block updates", goes_on("manifest.json.aB3dE6", false), why);
+		report("leftover files are kept and don't block updates", goes_on("qml/A/a.qml", true), why);
+		report("damaged manifest does not block updates", goes_on("manifest.json", true), why);
+	}
+	{
+		const QString dir = install();
+		moves_until_cut = 3;
+		swap(dir, package("2"), "1");
+		moves_until_cut = -1;
+		UpdateFolder folder(dir), other(dir);
+		report("another copy at work is left alone", folder.Lock() && other.LockedByOther() && other.Recover("1", &why) == UpdateFolder::Recovery::Busy);
+		folder.Unlock();
+		// A folder in its place can be neither created nor removed, like a file in a folder without write access
+		QDir().mkpath(dir + "/.update.lock/x");
+		why.clear();
+		report("lock that can't be made is not another copy", !other.LockedByOther() && other.Recover("1", &why) == UpdateFolder::Recovery::Failed
+			&& !why.isEmpty());
+	}
+	{
+		const QString file = temp.filePath("report");
+		ReportUpdateStarted();
+		const bool silent = !QFileInfo::exists(file);
+		trial_report = file;
+		ReportUpdateStarted();
+		const bool told = QFile::remove(file);
+		ReportUpdateStarted();
+		report("start is reported once, and only to a waiting version", silent && told && !QFileInfo::exists(file));
 	}
 	{
 		// Interrupted, then the player unzipped the new release over it
 		const QString dir = install();
-		swap_stops_after = 3;
+		moves_until_cut = 3;
 		swap(dir, package("2"), "1");
-		swap_stops_after = -1;
+		moves_until_cut = -1;
 		const Tree v2 = package("2");
 		for(auto it = v2.begin(); it != v2.end(); it++)
 			write(QDir(dir).filePath(it.key()), it.value());
@@ -916,6 +1145,30 @@ bool UpdateInstallSelfTest()
 		CloseHandle(held);
 		report("file in use: nothing changes", held != INVALID_HANDLE_VALUE && !swapped && same && why.contains("a.qml")
 			&& !QFileInfo::exists(dir + "/previous-version.new"), why);
+	}
+	{
+		const QString dir = install();
+		const Tree before = tree(dir);
+		swap(dir, package("2"), "1");
+		UpdateFolder folder(dir);
+		HANDLE held = CreateFileW(NativePath(dir + "/Qt6Gui.dll").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+		const bool failed = !folder.Undo(&why) && why.contains("Qt6Gui.dll") && folder.SwapUnfinished() && !folder.Finish();
+		CloseHandle(held);
+		report("undo with a file in use is done again", held != INVALID_HANDLE_VALUE && failed
+			&& folder.Recover("1", &why) == UpdateFolder::Recovery::Undone && tree(dir) == before, why);
+	}
+	{
+		// Explorer looks into a folder that the undo wants to remove
+		const QString dir = install();
+		swap(dir, package("2"), "1");
+		UpdateFolder folder(dir);
+		HANDLE held = CreateFileW(NativePath(dir + "/previous-version.new/qml/A").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+		const bool undone = folder.Undo(&why) && has(dir, old_start_files);
+		const bool waits = !folder.Finish();
+		CloseHandle(held);
+		report("folder in use blocks updates only while it is", held != INVALID_HANDLE_VALUE && undone && waits && folder.Finish()
+			&& swap(dir, package("2"), "1"), why);
 	}
 	{
 		// A running app has its DLLs loaded; those can be moved, but not overwritten or deleted

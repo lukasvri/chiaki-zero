@@ -417,14 +417,19 @@ These library changes are also active in the Android and Switch front-ends, whic
    the `tar.exe` of Windows.
 3. The new `chiaki.exe --check-start` has to exit with 0 and print the version of the release tag. **Every release has
    to keep this flag.** It loads Qt and the QML modules; it must not depend on settings, the network or timing.
-4. `UpdateFolder::Swap` moves the old files to `previous-version.new` and the new ones in, the exe last. The file list
-   is in `manifest.json` before the first move. Any failure undoes the swap; after a crash
-   `RecoverInterruptedUpdate` does it at the next start, before Qt loads its plugins.
+4. `UpdateFolder::Swap` moves the old files to `previous-version.new` and the new ones in: first everything in
+   subfolders, then the DLLs beside the exe, the exe last. The file list is in `manifest.json` before the first move.
+   Any failure undoes the swap; after a crash `RecoverInterruptedUpdate` does it at the next start, before Qt loads
+   its plugins. That needs an exe that starts, so a crash during the last moves (DLLs and exe) leaves an app that does
+   not start. README tells the player to copy `previous-version.new` back then.
 5. The old process hides its window and starts the new version, which writes `.update-staging/started` once its window
    has been on screen for a second. If it exits first or needs more than 30 s, the old process stops it, puts its own
-   files back, starts again and shows a message.
+   files back, starts again and shows a message. A new version that was on screen and is closed, or that relaunches
+   itself after a Vulkan failure, reports too. Undoing sets the manifest to `undoing` before the first move, so the
+   next start finishes an undo that was interrupted.
 6. After the old process has ended, the new one renames `previous-version.new` to `previous-version` and deletes the
-   download. `.update.lock` keeps two copies of the app from doing this at the same time.
+   download. What it finds in `previous-version.new` without a manifest is moved to `previous-version-<date>`, or
+   removed if there are no files in it. `.update.lock` keeps two copies of the app from doing this at the same time.
 
 Files that are not in the package stay where they are. That includes files of an older version that a new release no
 longer has.

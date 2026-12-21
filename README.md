@@ -61,6 +61,8 @@ Open **Settings -> About -> Updates** and click **Check for updates -> Install &
 
 **Want your previous version back?** Close Chiaki-Zero, copy everything from the `previous-version` folder into the Chiaki-Zero folder and let Windows replace the files.
 
+**The PC was switched off during an update?** Just start Chiaki-Zero again: it puts the old version back. If it does not start, copy everything from the `previous-version.new` folder into the Chiaki-Zero folder and let Windows replace the files. If that does not help either, download the latest zip and unzip it over the folder. Your settings are not stored there, so you keep them.
+
 ---
 
 ## Fast Remote Play Away From Home (Optional)
