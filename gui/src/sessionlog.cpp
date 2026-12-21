@@ -171,6 +171,13 @@ static const QRegularExpression &sanitize_uuid_re()
 		R"(\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b)");
 	return *re;
 }
+// The id of a console is its MAC address, too short for sanitize_long_hex_re
+static const QRegularExpression &sanitize_console_id_re()
+{
+	static const auto *re = new QRegularExpression(
+		R"((\b(?:id|mac)[\s:]+)[0-9A-F]{12}\b)", QRegularExpression::CaseInsensitiveOption);
+	return *re;
+}
 static const QRegularExpression &sanitize_long_hex_re()
 {
 	static const auto *re = new QRegularExpression(
@@ -209,7 +216,9 @@ QString SanitizeLogMessage(const QString &msg)
 	sanitized.replace(sanitize_session_id_token_re(), QStringLiteral("\\1<redacted>"));
 	sanitized.replace(sanitize_uuid_re(), QStringLiteral("<redacted-uuid>"));
 
-	// Catch unlabeled long hex identifiers, which commonly occur in console IDs and device UIDs.
+	sanitized.replace(sanitize_console_id_re(), QStringLiteral("\\1<redacted>"));
+
+	// Catch unlabeled long hex identifiers, such as device UIDs.
 	sanitized.replace(sanitize_long_hex_re(), QStringLiteral("<redacted-hex>"));
 
 	return sanitized;
@@ -228,7 +237,9 @@ bool SessionLogSelfTest()
 	};
 	check("Regist connected to 192.168.1.20, sending request", "192.168.1.20", "sending request");
 	check("Trying to request session from fe80::1234:5678:9abc:def0:9295", "5678", "Trying to request session");
-	check("Discovery Service detected new host with id 0123456789ABCDEF", "0123456789ABCDEF", "detected new host");
+	check("Discovery Service detected new host with id 0123456789AB", "0123456789AB", "detected new host");
+	check("no console with id mac:0123456789ab", "0123456789ab", "no console");
+	check("Device 0123456789ABCDEF0123456789ABCDEF found", "0123456789ABCDEF", "found");
 	// The app reads why linking failed from these lines (registReasonFromLog)
 	check("Regist failed to getaddrinfo on 192.168.1.20", "192.168.1.20", "failed to getaddrinfo");
 	check("Regist timed out waiting for search response", "", "timed out waiting for search response");

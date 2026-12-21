@@ -2466,7 +2466,7 @@ bool QmlBackend::deleteHostId(const QString &id)
     if (!server.registered || server.registered_host.GetServerMAC().GetValue() == 0)
         return false;
     const HostMAC mac = server.registered_host.GetServerMAC();
-    qCInfo(chiakiGui) << "Removing registered console" << server.registered_host.GetServerNickname() << mac.ToString();
+    qCInfo(chiakiGui) << "Removing registered console" << server.registered_host.GetServerNickname();
     for (const auto &manual_host : settings->GetManualHosts()) {
         if (manual_host.GetRegistered() && manual_host.GetMAC() == mac)
             settings->RemoveManualHost(manual_host.GetID());
@@ -2586,7 +2586,7 @@ QString QmlBackend::addManualHostAddress(const QString &address_in, const QStrin
     }
     ManualHost host(-1, address, registered, registered ? hmac : HostMAC());
     const int id = settings->SetManualHost(host);
-    qCInfo(chiakiGui) << "Saved console address" << address << (registered ? "linked to" : "") << (registered ? hmac.ToString() : QString());
+    qCInfo(chiakiGui) << "Saved console address" << address << (registered ? "of a linked console" : "");
     return QStringLiteral("manual:%1").arg(id);
 }
 
@@ -3099,7 +3099,7 @@ void QmlBackend::connectToHostId(const QString &id)
 {
     const DisplayServer server = displayServerById(id);
     if (!server.valid) {
-        qCWarning(chiakiGui) << "connectToHostId: no console with id" << id;
+        qCWarning(chiakiGui) << "connectToHostId: the console is not in the list";
         emit notice(QStringLiteral("error"), tr("Console not found"),
                     tr("That console is no longer in the list. Wait for the list to refresh and try again."), QString());
         return;

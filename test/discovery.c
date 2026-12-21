@@ -3,6 +3,7 @@
 #include <munit.h>
 
 #include <chiaki/discovery.h>
+#include <chiaki/discoveryservice.h>
 #include <chiaki/thread.h>
 
 #include "test_log.h"
@@ -120,6 +121,91 @@ static MunitResult test_discovery_response_addr(const MunitParameter params[], v
 	return MUNIT_OK;
 }
 
+typedef struct
+{
+	ChiakiMutex mutex;
+	ChiakiCond cond;
+	bool found;
+	bool lost;
+} ServiceTestState;
+
+static void service_cb(ChiakiDiscoveryHost *hosts, size_t hosts_count, void *user)
+{
+	(void)hosts;
+	ServiceTestState *state = user;
+	chiaki_mutex_lock(&state->mutex);
+	if(hosts_count > 0)
+		state->found = true;
+	else if(state->found)
+		state->lost = true;
+	chiaki_mutex_unlock(&state->mutex);
+	chiaki_cond_signal(&state->cond);
+}
+
+static bool lost_pred(void *user)
+{
+	return ((ServiceTestState *)user)->lost;
+}
+
+// A console that appears and disappears is logged, its id is not.
+static MunitResult test_service_log_has_no_id(const MunitParameter params[], void *user)
+{
+	(void)params;
+	(void)user;
+
+	ServiceTestState state;
+	memset(&state, 0, sizeof(state));
+	chiaki_mutex_init(&state.mutex, false);
+	chiaki_cond_init(&state.cond);
+	CollectedLog log;
+	collected_log_init(&log);
+
+	struct sockaddr_storage addr;
+	memset(&addr, 0, sizeof(addr));
+	struct sockaddr_in *addr_in = (struct sockaddr_in *)&addr;
+	addr_in->sin_family = AF_INET;
+	addr_in->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+	ChiakiDiscoveryServiceOptions options;
+	memset(&options, 0, sizeof(options));
+	options.hosts_max = 2;
+	options.host_drop_pings = 0; // lost at the next ping
+	options.ping_initial_ms = 300;
+	options.ping_ms = 300;
+	options.send_addr = &addr;
+	options.send_addr_size = sizeof(*addr_in);
+	options.cb = service_cb;
+	options.cb_user = &state;
+	ChiakiDiscoveryService service;
+	memset(&service, 0, sizeof(service));
+	munit_assert_int(chiaki_discovery_service_init(&service, &options, &log.log), ==, CHIAKI_ERR_SUCCESS);
+
+	struct sockaddr_in bound;
+	socklen_t bound_len = sizeof(bound);
+	munit_assert_int(getsockname(service.discovery.socket, (struct sockaddr *)&bound, &bound_len), ==, 0);
+	addr_in->sin_port = bound.sin_port;
+	chiaki_socket_t sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	munit_assert_false(CHIAKI_SOCKET_IS_INVALID(sender));
+	munit_assert_int((int)sendto(sender, standby_response, sizeof(standby_response) - 1, 0, (struct sockaddr *)addr_in, sizeof(*addr_in)), ==, (int)(sizeof(standby_response) - 1));
+
+	chiaki_mutex_lock(&state.mutex);
+	chiaki_cond_timedwait_pred(&state.cond, &state.mutex, 5000, lost_pred, &state);
+	const bool lost = state.lost;
+	chiaki_mutex_unlock(&state.mutex);
+
+	chiaki_discovery_service_fini(&service);
+	CHIAKI_SOCKET_CLOSE(sender);
+	munit_assert_true(lost);
+	munit_assert_false(collected_log_reveals(&log, "0123456789AB", 12));
+	munit_assert_not_null(strstr(log.text, "detected new host"));
+	munit_assert_not_null(strstr(log.text, "no longer available"));
+
+	collected_log_fini(&log);
+	chiaki_cond_fini(&state.cond);
+	chiaki_mutex_fini(&state.mutex);
+	return MUNIT_OK;
+}
+
 static char *family_params[] = {
 	"inet", "inet6", NULL
 };
@@ -137,6 +223,14 @@ MunitTest tests_discovery[] = {
 		NULL,
 		MUNIT_TEST_OPTION_NONE,
 		params
+	},
+	{
+		"/service_log_has_no_id",
+		test_service_log_has_no_id,
+		NULL,
+		NULL,
+		MUNIT_TEST_OPTION_NONE,
+		NULL
 	},
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };

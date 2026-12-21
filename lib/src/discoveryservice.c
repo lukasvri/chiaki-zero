@@ -275,7 +275,7 @@ static void discovery_service_drop_old_hosts(ChiakiDiscoveryService *service)
 			continue;
 
 		ChiakiDiscoveryHost *host = &service->hosts[i];
-		CHIAKI_LOGI(service->log, "Discovery Service: Host with id %s is no longer available", host->host_id ? host->host_id : "");
+		CHIAKI_LOGI(service->log, "Discovery Service: %s host is no longer available", chiaki_discovery_host_is_ps5(host) ? "PS5" : "PS4");
 
 #define FREE_STRING(name) do { free((char *)host->name); } while(0)
 		CHIAKI_DISCOVERY_HOST_STRING_FOREACH(FREE_STRING)
@@ -340,7 +340,7 @@ static void discovery_service_host_received(ChiakiDiscoveryHost *host, void *use
 			goto rzcon;
 		}
 
-		CHIAKI_LOGI(service->log, "Discovery Service detected new host with id %s", host->host_id);
+		CHIAKI_LOGI(service->log, "Discovery Service detected new host: %s", chiaki_discovery_host_is_ps5(host) ? "PS5" : "PS4");
 
 		change = true;
 		index = service->hosts_count++;
