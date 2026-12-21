@@ -27,6 +27,7 @@ extern MunitTest tests_aia[];
 extern MunitTest tests_bitstream[];
 extern MunitTest tests_holepunch[];
 extern MunitTest tests_stream_connection[];
+extern MunitTest tests_thread[];
 #if CHIAKI_LIB_ENABLE_FFMPEG_DECODER
 extern MunitTest tests_ffmpegdecoder[];
 #endif
@@ -177,6 +178,13 @@ static MunitSuite suites[] = {
 	{
 		"/stream_connection",
 		tests_stream_connection,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/thread",
+		tests_thread,
 		NULL,
 		1,
 		MUNIT_SUITE_OPTION_NONE

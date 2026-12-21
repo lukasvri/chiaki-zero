@@ -54,6 +54,13 @@ static DWORD WINAPI win32_thread_func(LPVOID param)
 	thread->ret = thread->func(thread->arg);
 	return 0;
 }
+
+/** After a join. Without a handle, a second join fails instead of waiting on a number that Windows has given to something else. */
+static void win32_thread_close(ChiakiThread *thread)
+{
+	CloseHandle(thread->thread);
+	thread->thread = NULL;
+}
 #endif
 
 #ifdef __SWITCH__
@@ -98,6 +105,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_join(ChiakiThread *thread, void **re
 		return CHIAKI_ERR_THREAD;
 	if(retval)
 		*retval = thread->ret;
+	win32_thread_close(thread);
 #else
 	int r = pthread_join(thread->thread, retval);
 	if(r != 0)
@@ -310,6 +318,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_thread_timedjoin(ChiakiThread *thread, void
 		return CHIAKI_ERR_THREAD;
 	if(retval)
 		*retval = thread->ret;
+	win32_thread_close(thread);
 #elif defined(__ANDROID__)
 	// Android Bionic lacks pthread_clockjoin_np/pthread_timedjoin_np.
 	// Use a helper thread + condvar to implement timed join portably.
