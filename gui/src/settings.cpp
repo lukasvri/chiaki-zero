@@ -310,8 +310,8 @@ struct StreamProfileDef
 	StreamProfileValues home, away;
 };
 const StreamProfileDef stream_profile_table[] = {
-	{ "recommended", { "1080p", 60, 120000, "h265", false }, { "1080p", 60, 12000,  "h265", true } },
-	{ "fps30",       { "1080p", 30, 120000, "h265", false }, { "1080p", 30, 12000,  "h265", true } },
+	{ "recommended", { "1080p", 60, 120000, "h265", false }, { "1080p", 60, 50000,  "h265", true } },
+	{ "fps30",       { "1080p", 30, 120000, "h265", false }, { "1080p", 30, 50000,  "h265", true } },
 	{ "stable",      { "1080p", 60, 30000,  "h265", true  }, { "1080p", 60, 8000,   "h265", true  } },
 };
 const unsigned bitrate_default_local_ps5 = stream_profile_table[0].home.kbps;
@@ -836,7 +836,7 @@ bool Settings::HomeAwaySelfTest()
 	}
 	QFile::remove(path);
 	{
-		// 14: a fresh store gives Home 120000 / ABR off, Away (default 12000) / ABR on, both Recommended
+		// 14: a fresh store gives Home 120000 / ABR off, Away (default 50000) / ABR on, both Recommended
 		QSettings s(path, QSettings::IniFormat);
 		const int w = MigrateHomeAway(&s);
 		bool ch = true, ca = true;

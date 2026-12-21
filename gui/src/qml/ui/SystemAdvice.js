@@ -140,7 +140,7 @@ function streamProfile(sys, loc) {
                      : "" };
     }
     return { value: "recommended", text: qsTranslate("SystemAdvice", "Recommended"),
-             reason: qsTranslate("SystemAdvice", "12 Mbps with adaptive bitrate fits Tailscale and typical home uploads.") };
+             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps with adaptive bitrate uses fast fiber over Tailscale and lowers automatically on slower links.") };
 }
 
 // Settings > Picture > Match display refresh rate (Windows only).
