@@ -786,10 +786,12 @@ public:
     Q_INVOKABLE void refreshAudioDevices();
     Q_INVOKABLE QString changeControllerKey(int button, int key);
     Q_INVOKABLE void clearKeyMapping();
-    Q_INVOKABLE void exportSettings();
+    // Asks for a file: {} if cancelled, else { ok, file }. includePrivate: also consoles and sign-in
+    Q_INVOKABLE QVariantMap exportSettings(bool includePrivate);
     Q_INVOKABLE QString chooseSteamBasePath();
     Q_INVOKABLE void exportPlaceboSettings();
-    // Asks for a file: {} if cancelled, else { file, name (without folder), set (settings set it replaces), valid }
+    // Asks for a file: {} if cancelled, else { file, name (without folder), set (settings set it replaces), valid,
+    // keepsSignIn (the file has no consoles and sign-in, so the ones in the set stay) }
     Q_INVOKABLE QVariantMap chooseSettingsImport();
     // { ok, backup (file with the settings from before, "" if there were none) }
     Q_INVOKABLE QVariantMap importSettings(const QString &file);

@@ -880,6 +880,7 @@ void QmlBackend::profileChanged()
     connect(settings, &Settings::ControllerMappingsUpdated, this, &QmlBackend::updateControllerMappings);
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hostsChanged);
     settings_qml->setSettings(settings);
+    updater->setSettings(settings);
     discovery_manager.SetSettings(settings);
     window->setSettings(settings);
     setupPsnTimers(); // also restores this profile's discovery choice

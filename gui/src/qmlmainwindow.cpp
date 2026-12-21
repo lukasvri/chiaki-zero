@@ -7,6 +7,7 @@
 #include "chiaki/log.h"
 #include "chiaki/time.h"
 #include "streamsession.h"
+#include "updateinstall.h"
 
 #include <qpa/qplatformnativeinterface.h>
 
@@ -3303,7 +3304,13 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(QGuiApplication::instance(), &QGuiApplication::quit, Qt::QueuedConnection);
         return;
     }
-    if (!renderer_fallback_reason.isEmpty()) {
+    if (qEnvironmentVariableIsSet(UPDATE_NOTICE_ENV)) {
+        const QString notice = qEnvironmentVariable(UPDATE_NOTICE_ENV);
+        qunsetenv(UPDATE_NOTICE_ENV); // not for processes this one starts
+        QMetaObject::invokeMethod(quick_item, "showInfoDialog",
+                                  Q_ARG(QVariant, QVariant::fromValue(tr("Update not installed"))),
+                                  Q_ARG(QVariant, QVariant::fromValue(notice)));
+    } else if (!renderer_fallback_reason.isEmpty()) {
         QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
                                   Q_ARG(QVariant, QVariant::fromValue(renderer_fallback_reason)));
     } else if (qEnvironmentVariableIsSet("CHIAKI_DECODER_FALLBACK_NOTICE")) {
@@ -7264,6 +7271,7 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
             env.insert(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"), fallback_reason);
         }
         process.setProcessEnvironment(env);
+        ReportUpdateStarted();
         if (!process.startDetached())
             qCCritical(chiakiGui) << "Failed to relaunch after Vulkan device loss, OpenGL:" << relaunch_with_opengl;
         else if (!relaunch_with_opengl)

@@ -245,14 +245,24 @@ class Settings : public QObject
 	public:
 		explicit Settings(const QString &conf, QObject *parent = nullptr);
 
-		void ExportSettings(QString filepath);
+		/**
+		 * Writes this settings set to a file, replacing what the file held.
+		 * @param include_private also the consoles (with their keys) and the PlayStation sign-in: only for the
+		 * player's own use. Without them the file can be shared.
+		 * @return false if the file could not be written
+		 */
+		bool ExportSettings(const QString &filepath, bool include_private);
 		/** Whether filepath is a file written by ExportSettings (not e.g. exported renderer settings or any other file). */
 		static bool IsSettingsExport(const QString &filepath);
 		/** The settings set filepath was exported from, "" for the default one. */
 		static QString SettingsExportProfile(const QString &filepath);
+		/** Whether filepath was exported without consoles and sign-in. */
+		static bool SettingsExportWithoutPrivate(const QString &filepath);
 		/**
 		 * Replaces the settings set the file was exported from and makes it the current one. What the set held before
 		 * is written to a file in the app's data folder first (importable the same way, path in backup_path).
+		 * A file without consoles and sign-in goes into the set in use instead, which keeps its own.
+		 * The updater's repository and the state of this PC are never taken from a file.
 		 * @return false if the file is no settings export or the backup could not be written (nothing is changed then,
 		 * backup_path stays empty), or if writing failed halfway (backup_path is set)
 		 */

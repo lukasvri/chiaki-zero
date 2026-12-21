@@ -163,6 +163,16 @@ jobs:
             Write-Output "::error::The packaged chiaki.exe failed its self-test with exit code $($test.ExitCode)"
             exit 1
           }
+          # The in-app updater runs the same check on a player's PC and refuses the package if the version is not the tag
+          $start = Start-Process $exe.FullName -ArgumentList '--check-start' -PassThru -NoNewWindow -RedirectStandardOutput version.txt -RedirectStandardError start.err
+          $null = $start.Handle
+          if (-not $start.WaitForExit(60000)) { $start.Kill(); Write-Output "::error::chiaki.exe --check-start did not end"; exit 1 }
+          Get-Content start.err
+          $version = "$(Get-Content version.txt)".Trim()
+          if ($start.ExitCode -ne 0 -or "v$version" -ne $env:TAG) {
+            Write-Output "::error::chiaki.exe --check-start ended with $($start.ExitCode) and version '$version', expected $env:TAG"
+            exit 1
+          }
           $expected = $env:TAG.Substring(1) + '.0'
           if ($exe.VersionInfo.FileVersion -ne $expected) {
             Write-Output "::error::chiaki.exe has version $($exe.VersionInfo.FileVersion), expected $expected"
