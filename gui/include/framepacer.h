@@ -61,10 +61,10 @@ private:
 	int stat_released = 0, stat_drops = 0;
 	int64_t stat_hold_us = 0;
 	// Adaptive hold: arrival lateness against a grid anchored on the earliest arrivals. The hold must
-	// cover the spread of lateness (p95 - mean) plus wake-up slack, between 1.5 and 4 ms (the old fixed value). CHIAKI_EXP_PACER_HOLD_US fixes it instead.
+	// cover the spread of lateness (p95 - mean) plus wake-up slack, between 0.6 and 4 ms. CHIAKI_EXP_PACER_HOLD_US fixes it instead.
 	int64_t fixed_hold_us = 0;
-	int64_t min_hold_us = 1500;
-	int64_t target_hold_us = 4000;
+	int64_t min_hold_us = 600;
+	int64_t target_hold_us = 1800;
 	int64_t grid_us = 0;
 	std::vector<int64_t> lateness;
 	size_t lateness_pos = 0;

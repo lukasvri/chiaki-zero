@@ -28,21 +28,21 @@ function entry(key, loc) {
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
     case "upscaling":
         return { title: qsTranslate("SettingText", "Upscaling"),
-                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to your screen. Fast: lightweight bicubic. Balanced: spline16 with anti-ringing and sharper colour edges, recommended for gaming. Best: lanczos with strong anti-ringing and sharper colour edges, measured sharpest for 1440p."),
+                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to your screen. Fast: lightest GPU load. Balanced: sharp 1440p picture with clean colours (recommended). Best: maximum detail for 1440p and 4K screens."),
                  recommended: qsTranslate("SettingText", "Balanced") };
     // Fast, Balanced and Best. The default lives only in gui/src/settings.cpp (kUpscaleSharpnessDefault);
     // the UI shows it via Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.
     case "upscaleSharpness":
         return { title: qsTranslate("SettingText", "Sharpness"),
-                 help: qsTranslate("SettingText", "How much edges are sharpened after upscaling. Lower looks more natural; higher looks crisper but can look harsh. 0 % turns sharpening off.") };
+                 help: qsTranslate("SettingText", "How much fine detail is restored after upscaling. Lower looks softer and more natural; higher looks crisper. 0 % turns it off.") };
     case "deband":
         return { title: qsTranslate("SettingText", "Remove banding"),
-                 help: qsTranslate("SettingText", "Smooths the stripes the stream's compression leaves in dark skies and flat walls. Costs well under 1 ms and kept the same detail in tests."),
+                 help: qsTranslate("SettingText", "Smooths visible colour stripes in dark skies and shadows with almost zero GPU cost."),
                  recommended: qsTranslate("SettingText", "On") };
     case "scalingFilter":
-        return { title: qsTranslate("SettingText", "Scaling filter"),
-                 help: qsTranslate("SettingText", "The filter Balanced uses to enlarge the picture before sharpening; Spline16 is slightly lighter, Lanczos slightly crisper."),
-                 recommended: "Spline16" };
+        return { title: qsTranslate("SettingText", "Scaling style"),
+                 help: qsTranslate("SettingText", "Smooth (Spline16) is light and clean. Crisp (Lanczos) gives the sharpest 1440p detail. Soft (EWA) smooths diagonal edges at higher GPU cost."),
+                 recommended: qsTranslate("SettingText", "Smooth") };
     case "vsync":
         return { title: qsTranslate("SettingText", "VSync"),
                  help: qsTranslate("SettingText", "Prevents tearing at the cost of a little delay; the app's frame pacing usually makes it unnecessary."),

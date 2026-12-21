@@ -3350,18 +3350,14 @@ int Settings::GetEffectiveUpscaleSharpness() const
 static QString NormalizeSharpenMode(const QString &mode)
 {
 	const QString m = mode.trimmed().toLower();
-	if(m == QLatin1String("rcas"))
+	if(m == QLatin1String("rcas") || m == QLatin1String("classic"))
 		return QStringLiteral("rcas");
-	if(m == QLatin1String("ssim") || m == QLatin1String("ssimsr"))
-		return QStringLiteral("ssim");
-	if(m == QLatin1String("edgedir") || m == QLatin1String("edge"))
-		return QStringLiteral("edgedir");
-	return QStringLiteral("clarity");
+	return QStringLiteral("zerowave");
 }
 
 QString Settings::GetSharpenMode() const
 {
-	return NormalizeSharpenMode(settings.value("settings/sharpen_mode", QStringLiteral("clarity")).toString());
+	return NormalizeSharpenMode(settings.value("settings/sharpen_mode", QStringLiteral("zerowave")).toString());
 }
 
 void Settings::SetSharpenMode(const QString &mode)

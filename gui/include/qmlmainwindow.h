@@ -591,20 +591,17 @@ private:
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
     pl_options renderparams_opts = {};
     bool renderparams_changed = false;
-    const struct pl_hook *fsr_hook = nullptr;
     const struct pl_hook *rcas_hook = nullptr;
     // Chroma-from-luma 4:2:0 chroma upsampling (Balanced and Best presets, gui/res/shaders/CfL.glsl)
     const struct pl_hook *cfl_hook = nullptr;
     // Optional user-supplied mpv/libplacebo .glsl hook (CHIAKI_EXP_EXTRA_HOOK, e.g. SSimSuperRes.glsl).
     const struct pl_hook *extra_post_hook = nullptr;
-    // 0 = Clarity1440, 1 = SSimSR, 2 = RCAS
+    // 0 = ZeroWave-43, 1 = RCAS
     std::atomic<int> sharpen_mode_idx{0};
     // Balanced-only sharpen hook with substituted SHARPNESS (render thread only).
     const struct pl_hook *balanced_rcas_hook = nullptr;
     int balanced_rcas_built_pct = 100;
     int balanced_rcas_built_mode = 0;
-    const struct pl_hook *fsrcnnx_hook_8 = nullptr;
-    const struct pl_hook *fsrcnnx_hook_16 = nullptr;
 
     struct {
         PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;

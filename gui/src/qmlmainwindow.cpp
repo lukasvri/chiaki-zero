@@ -2582,35 +2582,23 @@ static const struct pl_hook *load_rcas_hook_with_sharpness(pl_gpu gpu, const QSt
 
 static int sharpenModeToIdx(const QString &mode)
 {
-    if (mode == QLatin1String("ssim"))
-        return 1;
-    if (mode == QLatin1String("edgedir"))
-        return 2;
     if (mode == QLatin1String("rcas"))
-        return 3;
+        return 1;
     return 0;
 }
 
 static QString sharpenModeShaderPath(int idx)
 {
     if (idx == 1)
-        return QStringLiteral(":/shaders/SSimSR.glsl");
-    if (idx == 2)
-        return QStringLiteral(":/shaders/EdgeDir1440.glsl");
-    if (idx == 3)
         return QStringLiteral(":/shaders/RCAS.glsl");
-    return QStringLiteral(":/shaders/Clarity1440.glsl");
+    return QStringLiteral(":/shaders/ZeroWave43.glsl");
 }
 
 static QString sharpenModeLabel(int idx)
 {
     if (idx == 1)
-        return QStringLiteral("SSimSR");
-    if (idx == 2)
-        return QStringLiteral("EdgeDir");
-    if (idx == 3)
         return QStringLiteral("RCAS");
-    return QStringLiteral("Clarity1440");
+    return QStringLiteral("ZeroWave-43");
 }
 
 // Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the Balanced
@@ -2637,55 +2625,21 @@ static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default
                                        .arg(default_rcas ? QString::number(default_rcas->signature, 16) : QStringLiteral("-"));
 }
 
-static bool uses_fsrcnnx(PlaceboUpscaler upscaler)
+static bool is_legacy_custom_upscaler(PlaceboUpscaler upscaler)
 {
-    return upscaler == PlaceboUpscaler::FSRCNNX8 || upscaler == PlaceboUpscaler::FSRCNNX16;
-}
-
-static constexpr float spatial_upscale_threshold = 1.5f; // FSRCNNX is a 2x network; below 1.5x FSR (EASU+RCAS) is sharper and cheaper
-
-static bool uses_custom_upscale_hook(PlaceboUpscaler upscaler)
-{
-    return upscaler == PlaceboUpscaler::FSR || uses_fsrcnnx(upscaler);
+    return upscaler == PlaceboUpscaler::FSR
+        || upscaler == PlaceboUpscaler::FSRCNNX8
+        || upscaler == PlaceboUpscaler::FSRCNNX16;
 }
 
 static const struct pl_hook *select_spatial_hook(QmlMainWindow::VideoPreset preset,
-                                                 PlaceboUpscaler upscaler,
-                                                 float upscale_factor,
-                                                 const struct pl_hook *fsr_hook,
-                                                 const struct pl_hook *rcas_hook,
-                                                 const struct pl_hook *hook8,
-                                                 const struct pl_hook *hook16)
+                                                 const struct pl_hook *rcas_hook)
 {
-    // Fast and Balanced: the normal scaler plus RCAS on the output, at every size (the stream is
-    // soft from compression even when it is not upscaled). Measured on GTA stream captures, this
-    // beat FSR (EASU+RCAS) and FSRCNNX on detail and artifacts, and FSRCNNX 8 needs ~22 ms per
-    // frame at 1440p on Arc 140T, more than a 60 fps frame.
-    if (preset == QmlMainWindow::VideoPreset::Fast || preset == QmlMainWindow::VideoPreset::HighQualitySpatial
+    if (preset == QmlMainWindow::VideoPreset::Fast
+        || preset == QmlMainWindow::VideoPreset::HighQualitySpatial
         || preset == QmlMainWindow::VideoPreset::HighQualityAdvancedSpatial)
-        return rcas_hook ? rcas_hook : (upscale_factor > 1.0f ? fsr_hook : nullptr);
-
-    if (upscale_factor <= 1.0f)
-        return nullptr;
-
-    switch (preset) {
-    case QmlMainWindow::VideoPreset::HighQualityAdvancedSpatial:
-        // Best-quality profile: always the larger FSRCNNX network once there is real upscaling.
-        return upscale_factor >= 1.2f ? hook16 : fsr_hook;
-    case QmlMainWindow::VideoPreset::Custom:
-        switch (upscaler) {
-        case PlaceboUpscaler::FSR:
-            return fsr_hook;
-        case PlaceboUpscaler::FSRCNNX8:
-            return upscale_factor >= spatial_upscale_threshold ? hook8 : fsr_hook;
-        case PlaceboUpscaler::FSRCNNX16:
-            return upscale_factor >= spatial_upscale_threshold ? hook16 : fsr_hook;
-        default:
-            return nullptr;
-        }
-    default:
-        return nullptr;
-    }
+        return rcas_hook;
+    return nullptr;
 }
 
 static void clearQuickOpenGLTarget(QOpenGLFramebufferObject *fbo)
@@ -2923,15 +2877,12 @@ QmlMainWindow::~QmlMainWindow()
     pl_renderer_destroy(&placebo_renderer);
     // User shader hooks hold a reference to the GPU (their descriptors destroy
     // buffers/textures via p->gpu), so they must be released before the GPU is.
-    pl_mpv_user_shader_destroy(&fsr_hook);
     pl_mpv_user_shader_destroy(&rcas_hook);
     pl_mpv_user_shader_destroy(&cfl_hook);
     pl_mpv_user_shader_destroy(&extra_post_hook);
     pl_mpv_user_shader_destroy(&balanced_rcas_hook);
     balanced_rcas_built_pct = 100;
     balanced_rcas_applied_pct.store(100, std::memory_order_release);
-    pl_mpv_user_shader_destroy(&fsrcnnx_hook_8);
-    pl_mpv_user_shader_destroy(&fsrcnnx_hook_16);
     // The zero-copy pool's imported textures and semaphores belong to this Vulkan device
     shutdownD3D11VkBridge();
     if (render_backend == RenderBackend::Vulkan) {
@@ -3492,7 +3443,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
         }
         if (!startup_warmup_frame_active)
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
-        scheduleUpdate(false, UpdateRequestReason::PendingFrame);
+        scheduleUpdate(true, UpdateRequestReason::PendingFrame);
         return;
     }
 
@@ -5961,7 +5912,6 @@ renderer_backend_ready:
     this->renderparams_opts = pl_options_alloc(this->placebo_log);
     pl_options_reset(this->renderparams_opts, &pl_render_high_quality_params);
     this->renderparams_changed = true;
-    this->fsr_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSR.glsl"));
     chiaki_exp_reload();
     const int init_smode = settings ? sharpenModeToIdx(settings->GetEffectiveSharpenMode()) : 0;
     this->sharpen_mode_idx.store(init_smode, std::memory_order_release);
@@ -5987,9 +5937,6 @@ renderer_backend_ready:
                                            .arg(extra_post_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED"))
                                            .arg(extra_path);
     }
-    this->fsrcnnx_hook_8 = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSRCNNX_x2_8-0-4-1.glsl"));
-    this->fsrcnnx_hook_16 = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/FSRCNNX_x2_16-0-4-1.glsl"));
-
     syncVideoPresetFromSettings();
     setZoomFactor(settings->GetZoomFactor());
     if (!upscale_sharpness_debounce) {
@@ -6004,7 +5951,7 @@ renderer_backend_ready:
         });
     }
     if (qEnvironmentVariableIsSet("CHIAKI_SETTINGS_SELFTEST") || qEnvironmentVariableIsSet("CHIAKI_RCAS_SELFTEST")) {
-        for (int idx = 0; idx <= 3; idx++) {
+        for (int idx = 0; idx <= 1; idx++) {
             const QString sp = sharpenModeShaderPath(idx);
             const struct pl_hook *def_h = (idx == init_smode) ? rcas_hook : load_mpv_hook(placeboGpu(), sp);
             selftestRcasSharpnessHooks(placeboGpu(), def_h, sp);
@@ -7563,7 +7510,8 @@ void QmlMainWindow::render()
                 while (i.hasNext()) {
                     i.next();
                     if ((i.key() == QLatin1String("upscaler") || i.key() == QLatin1String("plane_upscaler"))
-                        && uses_custom_upscale_hook(configured_upscaler)) {
+                        && is_legacy_custom_upscaler(configured_upscaler)) {
+                        pl_options_set_str(this->renderparams_opts, i.key().toUtf8().constData(), "lanczos");
                         continue;
                     }
                     if(!pl_options_set_str(this->renderparams_opts, i.key().toUtf8().constData(), i.value().toUtf8().constData()))
@@ -8501,21 +8449,13 @@ void QmlMainWindow::render()
     const struct pl_hook *spatial_rcas =
         (preset_uses_slider && balanced_rcas_hook) ? balanced_rcas_hook : rcas_hook;
 
-    const struct pl_hook *fsrcnnx_hook = nullptr;
+    const struct pl_hook *spatial_hook = nullptr;
     if (hint_frame) {
-        const float src_width = fabsf(pl_rect_w(hint_frame->crop));
-        const float src_height = fabsf(pl_rect_h(hint_frame->crop));
-        const float dst_width = fabsf(pl_rect_w(target_frame.crop));
-        const float dst_height = fabsf(pl_rect_h(target_frame.crop));
-        if (src_width > 0.0f && src_height > 0.0f) {
-            const float upscale_factor = qMin(dst_width / src_width, dst_height / src_height);
-            fsrcnnx_hook = select_spatial_hook(video_preset, configured_upscaler, upscale_factor,
-                                               fsr_hook, spatial_rcas, fsrcnnx_hook_8, fsrcnnx_hook_16);
-        }
+        spatial_hook = select_spatial_hook(video_preset, spatial_rcas);
     }
-    // Sharpness 0 %: no output hook at all (not RCAS, and not the FSR fallback select_spatial_hook would pick).
+    // Sharpness 0 %: no output hook at all.
     if (picture_mode_now != 0 || (preset_uses_slider && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0))
-        fsrcnnx_hook = nullptr;
+        spatial_hook = nullptr;
     {
         static int logged_original = -1;
         if (picture_mode_now == 0 && !hint_frame)
@@ -8565,8 +8505,8 @@ void QmlMainWindow::render()
         active_hooks[active_hook_count++] = cfl_hook;
     if (use_extra)
         active_hooks[active_hook_count++] = extra_post_hook;
-    if (fsrcnnx_hook)
-        active_hooks[active_hook_count++] = fsrcnnx_hook;
+    if (spatial_hook)
+        active_hooks[active_hook_count++] = spatial_hook;
     if (active_hook_count) {
         params.hooks = active_hooks;
         params.num_hooks = active_hook_count;
@@ -8576,8 +8516,7 @@ void QmlMainWindow::render()
         planned_render_flags = RenderValid;
         if (use_cfl) planned_render_flags |= RenderCfl;
         if (params.deband_params) planned_render_flags |= RenderDeband;
-        if (fsrcnnx_hook && fsrcnnx_hook == spatial_rcas) planned_render_flags |= RenderRcas;
-        else if (fsrcnnx_hook) planned_render_flags |= RenderOtherHook;
+        if (spatial_hook) planned_render_flags |= RenderRcas;
         if (params.antiringing_strength > 0.0f) planned_render_flags |= RenderAntiring;
     }
     // [render] active: one line whenever what is actually rendered changes (preset, picture mode, scaler,
@@ -8588,7 +8527,7 @@ void QmlMainWindow::render()
             logged_sig = 0; // between sessions: log again in the next one
             render_flags.store(0, std::memory_order_release); // overlay label: preset plan until the next frame
         } else {
-            const bool rcas_on = fsrcnnx_hook && fsrcnnx_hook == spatial_rcas;
+            const bool rcas_on = spatial_hook != nullptr;
             const int rcas_pct = rcas_on ? balanced_rcas_applied_pct.load(std::memory_order_acquire) : -1;
             uint64_t sig = 1469598103934665603ull;
             auto mix = [&sig](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
@@ -8601,7 +8540,7 @@ void QmlMainWindow::render()
             mix(params.sigmoid_params ? 1 : 0);
             mix(use_cfl ? 1 : 0);
             mix(use_extra ? 1 : 0);
-            mix(reinterpret_cast<uintptr_t>(fsrcnnx_hook));
+            mix(reinterpret_cast<uintptr_t>(spatial_hook));
             mix(static_cast<uint64_t>(rcas_pct + 1));
             if (sig != logged_sig) {
                 logged_sig = sig;
@@ -8611,15 +8550,11 @@ void QmlMainWindow::render()
                 if (use_extra)
                     hooks += QStringLiteral("extra-hook ");
                 if (rcas_on)
-                    hooks += QStringLiteral("%1 (overshoot clamp) sharpness=%2 % ")
+                    hooks += QStringLiteral("%1 sharpness=%2 % ")
                                  .arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire)))
                                  .arg(rcas_pct);
                 else if (preset_uses_slider && picture_mode_now == 0 && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0)
-                    hooks += QStringLiteral("(sharpness 0 %: RCAS off) ");
-                else if (fsrcnnx_hook && fsrcnnx_hook == fsr_hook)
-                    hooks += QStringLiteral("FSR ");
-                else if (fsrcnnx_hook)
-                    hooks += QStringLiteral("FSRCNNX ");
+                    hooks += QStringLiteral("(sharpness 0 %: off) ");
                 const char *preset_name = video_preset == VideoPreset::Fast ? "fast"
                     : video_preset == VideoPreset::HighQualitySpatial ? "balanced"
                     : video_preset == VideoPreset::HighQualityAdvancedSpatial ? "best"
@@ -8637,32 +8572,8 @@ void QmlMainWindow::render()
             }
         }
     }
-    if (fsrcnnx_hook) {
-        switch (video_preset) {
-        case VideoPreset::Fast:
-        case VideoPreset::HighQualitySpatial:
-        case VideoPreset::HighQualityAdvancedSpatial:
-            qCDebug(chiakiGui) << (fsrcnnx_hook == spatial_rcas ? "Activating output sharpening: RCAS" : "Activating spatial upscaler: FSR");
-            break;
-        case VideoPreset::Custom:
-            if (fsrcnnx_hook == fsr_hook) {
-                qCDebug(chiakiGui) << "Activating custom upscaler: FSR";
-            } else {
-                switch (configured_upscaler) {
-                case PlaceboUpscaler::FSRCNNX8:
-                qCDebug(chiakiGui) << "Activating custom upscaler: FSRCNNX x2 8-0-4-1";
-                break;
-                case PlaceboUpscaler::FSRCNNX16:
-                qCDebug(chiakiGui) << "Activating custom upscaler: FSRCNNX x2 16-0-4-1";
-                break;
-                default:
-                    break;
-                }
-            }
-            break;
-        default:
-            break;
-        }
+    if (spatial_hook) {
+        qCDebug(chiakiGui) << "Activating output sharpening:" << sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire));
     }
 
     for (int i = 0; i < frame_mix.num_frames; i++) {
@@ -8738,8 +8649,8 @@ void QmlMainWindow::render()
                     disabled_mask |= RenderCfl;
                 if (use_extra && hook_disabled(extra_post_hook))
                     disabled_mask |= RenderOtherHook;
-                if (fsrcnnx_hook && hook_disabled(fsrcnnx_hook))
-                    disabled_mask |= (fsrcnnx_hook == spatial_rcas) ? RenderRcas : RenderOtherHook;
+                if (spatial_hook && hook_disabled(spatial_hook))
+                    disabled_mask |= RenderRcas;
             }
             if (rerrs.errors & PL_RENDER_ERR_HOOKS) {
                 const uint64_t key = (static_cast<uint64_t>(rerrs.num_disabled_hooks) << 8)
