@@ -48,4 +48,27 @@ struct VideoPathState
 };
 QString VideoPathText(const VideoPathState &s);
 
+// The output filter that restores detail (Fast, Balanced and Best). The first two are the values of the Detail
+// filter setting (QmlMainWindow::sharpen_mode_idx).
+enum class DetailFilter
+{
+	None = -1,
+	ZeroWave = 0,        // the whole of ZeroWave43.glsl
+	Rcas = 1,
+	ZeroWaveNative = 2,  // only its last pass, the one that runs when the picture is not enlarged
+	ZeroWaveWhole = 3,   // the whole file, although only that pass runs: the pass alone would look different
+};
+// fast: the Fast preset, which always gets the single RCAS pass. sdr_converted: an SDR stream whose colours
+// libplacebo converts for the screen. Sizes: the picture in the stream and on screen.
+DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h);
+QString DetailFilterLabel(DetailFilter filter);
+// The last pass of ZeroWave43.glsl as a shader of its own, or an empty string if the file is not as expected.
+// libplacebo prepares the whole linear-light scaling chain as soon as a shader has a LINEAR pass, even if none of
+// those passes will run. At 1:1 this pass alone needs half the GPU passes.
+QString ZeroWaveNativeShader(const QString &zerowave);
+
+// Whether libplacebo's main scaler enlarges, shrinks (in at least one direction) or does nothing
+enum class ScaleDirection { None, Up, Down };
+ScaleDirection ScaleDirectionFor(float src_w, float src_h, float dst_w, float dst_h);
+
 bool PictureSelfTest();

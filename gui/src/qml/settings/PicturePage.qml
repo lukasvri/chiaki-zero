@@ -241,11 +241,12 @@ SettingsPage {
     ExpertSection {
         SettingCard {
             title: qsTr("Upscaler details")
-            visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0
+            visible: [3, 4].indexOf(Chiaki.settings.videoPreset) >= 0
 
+            // Not for Fast: it always uses Classic, which costs the least
             SettingRow {
                 rowId: "sharpenMode"
-                visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
+                visible: [3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
                 title: qsTr("Detail filter")
                 help: Chiaki.settings.sharpenMode === "zerowave"
                     ? qsTr("ZeroWave: restores real 1440p texture detail while keeping PS5 menus and text clean (recommended).")

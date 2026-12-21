@@ -6,6 +6,7 @@
 #include <chiaki/log.h>
 
 #include <QCoreApplication>
+#include <QFile>
 
 bool RefreshFits(unsigned int hz, unsigned int fps)
 {
@@ -65,6 +66,60 @@ QString VideoPathText(const VideoPathState &s)
 	if (s.decoder == QLatin1String("cuda"))
 		return tr("NVIDIA CUDA decode");
 	return tr("Hardware decode (%1)").arg(s.decoder);
+}
+
+// Scale factors this close to 1 are 1 for libplacebo too: the sizes are floats from an aspect ratio fit
+static bool Enlarged(float src, float dst) { return dst / src > 1.0f + 1e-6f; }
+static bool Shrunk(float src, float dst) { return dst / src < 1.0f - 1e-6f; }
+
+DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h)
+{
+	if (sharpness_pct <= 0)
+		return DetailFilter::None;
+	if (fast || !zerowave_wanted)
+		return DetailFilter::Rcas;
+	// The same rule as the //!WHEN lines of ZeroWave43.glsl
+	const bool wider = Enlarged(src_w, dst_w), higher = Enlarged(src_h, dst_h);
+	if (wider && higher)
+		return DetailFilter::ZeroWave;
+	// The LINEAR stage of the whole file does more than prepare passes that will not run: it makes libplacebo scale
+	// HDR in linear light, and it clips colours below black (at coloured edges) before the filter reads them. The
+	// pass alone gives the same picture only when nothing is stretched and the colour conversion clips them too.
+	return wider || higher || !sdr_converted ? DetailFilter::ZeroWaveWhole : DetailFilter::ZeroWaveNative;
+}
+
+QString DetailFilterLabel(DetailFilter filter)
+{
+	switch (filter) {
+	case DetailFilter::None: return QStringLiteral("none");
+	case DetailFilter::Rcas: return QStringLiteral("RCAS");
+	case DetailFilter::ZeroWave: return QStringLiteral("ZeroWave-43");
+	case DetailFilter::ZeroWaveNative:
+	case DetailFilter::ZeroWaveWhole: break;
+	}
+	return QStringLiteral("ZeroWave 1:1 detail");
+}
+
+QString ZeroWaveNativeShader(const QString &zerowave)
+{
+	const qsizetype start = zerowave.lastIndexOf(QLatin1String("//!HOOK "));
+	if (start < 0)
+		return QString();
+	QString pass = zerowave.mid(start);
+	if (!pass.startsWith(QLatin1String("//!HOOK OUTPUT\n")))
+		return QString();
+	// Its condition is "not enlarged", which the caller has checked already
+	const qsizetype when = pass.indexOf(QLatin1String("//!WHEN "));
+	if (when >= 0)
+		pass.remove(when, pass.indexOf(QLatin1Char('\n'), when) + 1 - when);
+	return pass;
+}
+
+ScaleDirection ScaleDirectionFor(float src_w, float src_h, float dst_w, float dst_h)
+{
+	if (Shrunk(src_w, dst_w) || Shrunk(src_h, dst_h))
+		return ScaleDirection::Down;
+	return Enlarged(src_w, dst_w) || Enlarged(src_h, dst_h) ? ScaleDirection::Up : ScaleDirection::None;
 }
 
 static bool RefreshSelfTest()
@@ -194,6 +249,55 @@ static bool VideoPathSelfTest()
 	return all;
 }
 
+static bool DetailFilterSelfTest()
+{
+	using D = DetailFilter;
+	using S = ScaleDirection;
+	struct Case { const char *name; bool fast, zerowave; int pct; bool sdr; float sw, sh, dw, dh; D want; S want_dir; };
+	const Case cases[] = {
+		{ "Fast, 1440p", true, true, 50, true, 1920, 1080, 2560, 1440, D::Rcas, S::Up },
+		{ "Fast, 1080p", true, true, 50, true, 1920, 1080, 1920, 1080, D::Rcas, S::None },
+		{ "Fast, sharpness 0", true, true, 0, true, 1920, 1080, 2560, 1440, D::None, S::Up },
+		{ "1440p", false, true, 50, true, 1920, 1080, 2560, 1440, D::ZeroWave, S::Up },
+		{ "4K", false, true, 50, true, 1920, 1080, 3840, 2160, D::ZeroWave, S::Up },
+		{ "Classic, 1440p", false, false, 50, true, 1920, 1080, 2560, 1440, D::Rcas, S::Up },
+		{ "Classic, 1080p", false, false, 50, true, 1920, 1080, 1920, 1080, D::Rcas, S::None },
+		{ "sharpness 0", false, true, 0, true, 1920, 1080, 1920, 1080, D::None, S::None },
+		{ "1080p", false, true, 50, true, 1920, 1080, 1920, 1080, D::ZeroWaveNative, S::None },
+		{ "1080p with float noise", false, true, 50, true, 1920, 1080, 1920, 1080.0001f, D::ZeroWaveNative, S::None },
+		{ "smaller window", false, true, 50, true, 1920, 1080, 1280, 720, D::ZeroWaveNative, S::Down },
+		{ "one line larger", false, true, 50, true, 1920, 1080, 1921.8f, 1081, D::ZeroWave, S::Up },
+		{ "HDR, 1440p", false, true, 50, false, 1920, 1080, 2560, 1440, D::ZeroWave, S::Up },
+		{ "HDR or unconverted SDR, 1080p", false, true, 50, false, 1920, 1080, 1920, 1080, D::ZeroWaveWhole, S::None },
+		{ "HDR or unconverted SDR, smaller window", false, true, 50, false, 1920, 1080, 1280, 720, D::ZeroWaveWhole, S::Down },
+		{ "stretched to 16:10", false, true, 50, true, 1920, 1080, 1920, 1200, D::ZeroWaveWhole, S::Up },
+		{ "wider and lower", false, true, 50, true, 1920, 1080, 2560, 720, D::ZeroWaveWhole, S::Down },
+	};
+	bool all = true;
+	for (const Case &c : cases) {
+		const D got = DetailFilterFor(c.fast, c.zerowave, c.pct, c.sdr, c.sw, c.sh, c.dw, c.dh);
+		const bool ok = got == c.want && ScaleDirectionFor(c.sw, c.sh, c.dw, c.dh) == c.want_dir;
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Picture selftest detail filter, %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(DetailFilterLabel(got)));
+	}
+
+	// Only the labels of the whole chain may say that it runs
+	const QString full = DetailFilterLabel(D::ZeroWave);
+	const bool label_ok = DetailFilterLabel(D::ZeroWaveNative) != full && DetailFilterLabel(D::ZeroWaveWhole) != full;
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, label at 1:1: %s", label_ok ? "PASS" : "FAIL");
+
+	QFile file(QStringLiteral(":/shaders/ZeroWave43.glsl"));
+	QString zerowave;
+	if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+		zerowave = QString::fromUtf8(file.readAll());
+	const QString native = ZeroWaveNativeShader(zerowave);
+	const bool shader_ok = native.count(QLatin1String("//!HOOK ")) == 1 && native.contains(QLatin1String("//!HOOK OUTPUT\n"))
+		&& !native.contains(QLatin1String("//!WHEN")) && native.count(QLatin1String("#define SHARPNESS ")) == 1
+		&& zerowave.contains(native.mid(native.indexOf(QLatin1String("//!DESC")))) && ZeroWaveNativeShader(QString()).isEmpty();
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, 1:1 shader is one output pass: %s", shader_ok ? "PASS" : "FAIL");
+	return all && label_ok && shader_ok;
+}
+
 static bool RestartEnvironmentSelfTest()
 {
 	const char *const one_run[] = { "CHIAKI_FORCE_VULKAN_FALLBACK", "CHIAKI_FORCE_VULKAN_FALLBACK_REASON", "CHIAKI_DECODER_FALLBACK_NOTICE" };
@@ -218,6 +322,7 @@ bool PictureSelfTest()
 	all &= QuickHoldSelfTest();
 	all &= VulkanStartupSelfTest();
 	all &= VideoPathSelfTest();
+	all &= DetailFilterSelfTest();
 	all &= RestartEnvironmentSelfTest();
 	return all;
 }

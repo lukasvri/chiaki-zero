@@ -1,5 +1,4 @@
 #include "qmlmainwindow.h"
-#include "picturelogic.h"
 #include "pipelinestats.h"
 #include "chiaki/launchspec.h"
 #include "qmlbackend.h"
@@ -2560,15 +2559,25 @@ static const struct pl_hook *load_mpv_hook(pl_gpu gpu, const QString &path)
     return hook;
 }
 
-// The client's RCAS.glsl with its SHARPNESS define replaced (Balanced sharpness slider).
-static const struct pl_hook *load_rcas_hook_with_sharpness(pl_gpu gpu, const QString &path, const char *sharpness)
+static QString detailFilterShaderPath(DetailFilter filter)
 {
+    if (filter == DetailFilter::Rcas)
+        return QStringLiteral(":/shaders/RCAS.glsl");
+    return QStringLiteral(":/shaders/ZeroWave43.glsl");
+}
+
+// The shader of a detail filter with its SHARPNESS define replaced (sharpness slider).
+static const struct pl_hook *load_detail_hook_with_sharpness(pl_gpu gpu, DetailFilter filter, const char *sharpness)
+{
+    const QString path = detailFilterShaderPath(filter);
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         qCWarning(chiakiGui) << "Failed to open shader resource" << path;
         return nullptr;
     }
     QString shader = QString::fromUtf8(file.readAll());
+    if (filter == DetailFilter::ZeroWaveNative)
+        shader = ZeroWaveNativeShader(shader);
     static const QRegularExpression sharpness_define(QStringLiteral("#define SHARPNESS [0-9.]+"));
     if (!shader.contains(sharpness_define)) {
         qCWarning(chiakiGui) << "No SHARPNESS define in" << path;
@@ -2589,29 +2598,15 @@ static int sharpenModeToIdx(const QString &mode)
     return 0;
 }
 
-static QString sharpenModeShaderPath(int idx)
-{
-    if (idx == 1)
-        return QStringLiteral(":/shaders/RCAS.glsl");
-    return QStringLiteral(":/shaders/ZeroWave43.glsl");
-}
-
-static QString sharpenModeLabel(int idx)
-{
-    if (idx == 1)
-        return QStringLiteral("RCAS");
-    return QStringLiteral("ZeroWave-43");
-}
-
 // Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the Balanced
 // sharpness slider's substituted RCAS.glsl text parses at its end points and the middle. CPU-only parse:
 // RCAS has no //!TEXTURE or //!BUFFER, so no GPU objects are created and nothing is compiled.
-static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default_rcas, const QString &shader_path)
+static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default_rcas, DetailFilter filter)
 {
     bool all_ok = gpu != nullptr && default_rcas != nullptr;
     for (const int pct : {0, 50, 95}) {
         const QByteArray s = Settings::UpscaleSharpnessToRcasDefine(pct);
-        const struct pl_hook *h = gpu ? load_rcas_hook_with_sharpness(gpu, shader_path, s.constData()) : nullptr;
+        const struct pl_hook *h = gpu ? load_detail_hook_with_sharpness(gpu, filter, s.constData()) : nullptr;
         const bool distinct = h && default_rcas && h->signature != default_rcas->signature;
         all_ok = all_ok && h && distinct;
         qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] rcas selftest (%5): sharpness=%1 -> \"#define SHARPNESS %2\" parse=%3 signature=%4")
@@ -2619,7 +2614,7 @@ static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default
                                            .arg(QString::fromLatin1(s))
                                            .arg(h ? QStringLiteral("OK") : QStringLiteral("FAILED"))
                                            .arg(h ? QString::number(h->signature, 16) : QStringLiteral("-"))
-                                           .arg(shader_path);
+                                           .arg(DetailFilterLabel(filter));
         pl_mpv_user_shader_destroy(&h);
     }
     qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] rcas selftest: %1 (default hook signature=%2)")
@@ -2632,16 +2627,6 @@ static bool is_legacy_custom_upscaler(PlaceboUpscaler upscaler)
     return upscaler == PlaceboUpscaler::FSR
         || upscaler == PlaceboUpscaler::FSRCNNX8
         || upscaler == PlaceboUpscaler::FSRCNNX16;
-}
-
-static const struct pl_hook *select_spatial_hook(QmlMainWindow::VideoPreset preset,
-                                                 const struct pl_hook *rcas_hook)
-{
-    if (preset == QmlMainWindow::VideoPreset::Fast
-        || preset == QmlMainWindow::VideoPreset::HighQualitySpatial
-        || preset == QmlMainWindow::VideoPreset::HighQualityAdvancedSpatial)
-        return rcas_hook;
-    return nullptr;
 }
 
 static void clearQuickOpenGLTarget(QOpenGLFramebufferObject *fbo)
@@ -3202,13 +3187,15 @@ void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
             scaler_name = QStringLiteral("lanczos");
             chroma_log = false;
         }
-        qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 rcas=%2 scaler=%3 chroma=%4 deband=%6 preset=%5")
+        const DetailFilter filter = video_preset == VideoPreset::Fast ? DetailFilter::Rcas : static_cast<DetailFilter>(smode);
+        qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 filter=%7 define=%2 scaler=%3 chroma=%4 deband=%6 preset=%5")
                                            .arg(pct)
                                            .arg(pct == 0 ? QStringLiteral("off") : QString::fromLatin1(Settings::UpscaleSharpnessToRcasDefine(pct)))
                                            .arg(scaler_name)
                                            .arg(chroma_log ? QStringLiteral("lanczos") : QStringLiteral("bilinear"))
                                            .arg(preset_name)
-                                           .arg(deband_log ? QStringLiteral("on") : QStringLiteral("off"));
+                                           .arg(deband_log ? QStringLiteral("on") : QStringLiteral("off"))
+                                           .arg(DetailFilterLabel(filter));
     }
 }
 
@@ -3229,13 +3216,15 @@ QString QmlMainWindow::renderChainLabel() const
     if (mode == 2)
         return QStringLiteral("original 1:1, nothing added (Ctrl+R)");
     const int f = render_flags.load(std::memory_order_acquire);
-    const int pct = balanced_rcas_applied_pct.load(std::memory_order_acquire);
     const bool slider = video_preset == VideoPreset::Fast || video_preset == VideoPreset::HighQualitySpatial
         || video_preset == VideoPreset::HighQualityAdvancedSpatial;
     if (!(f & RenderValid)) {
-        // No frame rendered yet: the preset's plan.
+        // No frame rendered yet: the preset's plan for a picture that is enlarged.
+        const int pct = balanced_sharpness_pct.load(std::memory_order_acquire);
+        const DetailFilter plan = video_preset == VideoPreset::Fast ? DetailFilter::Rcas
+            : static_cast<DetailFilter>(sharpen_mode_idx.load(std::memory_order_acquire));
         switch (video_preset) {
-        case VideoPreset::Fast: return pct ? QStringLiteral("bicubic + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral("bicubic");
+        case VideoPreset::Fast: return pct ? QStringLiteral("bicubic + %1 %2 %").arg(DetailFilterLabel(plan)).arg(pct) : QStringLiteral("bicubic");
         case VideoPreset::Custom: return QStringLiteral("custom");
         default: break;
         }
@@ -3245,10 +3234,10 @@ QString QmlMainWindow::renderChainLabel() const
             : video_preset == VideoPreset::HighQuality ? "high quality (libplacebo)" : "default (libplacebo)";
         QString s = QString::fromLatin1(name);
         if (slider)
-            s += pct ? QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral(" (no sharpening)");
+            s += pct ? QStringLiteral(" + %1 %2 %").arg(DetailFilterLabel(plan)).arg(pct) : QStringLiteral(" (no sharpening)");
         return s;
     }
-    const char *up = render_upscaler_name.load(std::memory_order_acquire);
+    const char *up = render_scaler_name.load(std::memory_order_acquire);
     QString s = QString::fromLatin1(up ? up : "default");
     if (f & RenderAntiring)
         s += QStringLiteral(" AR");
@@ -3257,7 +3246,8 @@ QString QmlMainWindow::renderChainLabel() const
     if (f & RenderDeband)
         s += QStringLiteral(" + deband");
     if (f & RenderRcas)
-        s += QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct);
+        s += QStringLiteral(" + %1 %2 %").arg(DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire)))
+                 .arg(balanced_rcas_applied_pct.load(std::memory_order_acquire));
     else if (f & RenderOtherHook)
         s += QStringLiteral(" + FSR/FSRCNNX");
     else if (slider)
@@ -5939,11 +5929,12 @@ renderer_backend_ready:
     chiaki_exp_reload();
     const int init_smode = settings ? sharpenModeToIdx(settings->GetEffectiveSharpenMode()) : 0;
     this->sharpen_mode_idx.store(init_smode, std::memory_order_release);
-    this->balanced_rcas_built_mode = init_smode;
-    const QString sharpen_shader_path = sharpenModeShaderPath(init_smode);
-    this->rcas_hook = load_mpv_hook(placeboGpu(), sharpen_shader_path);
+    const DetailFilter init_filter = static_cast<DetailFilter>(init_smode);
+    this->detail_filter_built = init_filter;
+    this->applied_detail_filter.store(init_filter, std::memory_order_release);
+    this->rcas_hook = load_mpv_hook(placeboGpu(), detailFilterShaderPath(init_filter));
     qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpen shader: %1 (%2)")
-                                       .arg(sharpenModeLabel(init_smode))
+                                       .arg(DetailFilterLabel(init_filter))
                                        .arg(rcas_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED"));
     this->cfl_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/CfL.glsl"));
     qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] chroma-from-luma hook %1").arg(cfl_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED to load (Balanced/Best use plain chroma)"));
@@ -5975,12 +5966,10 @@ renderer_backend_ready:
         });
     }
     if (qEnvironmentVariableIsSet("CHIAKI_SETTINGS_SELFTEST") || qEnvironmentVariableIsSet("CHIAKI_RCAS_SELFTEST")) {
-        for (int idx = 0; idx <= 1; idx++) {
-            const QString sp = sharpenModeShaderPath(idx);
-            const struct pl_hook *def_h = (idx == init_smode) ? rcas_hook : load_mpv_hook(placeboGpu(), sp);
-            selftestRcasSharpnessHooks(placeboGpu(), def_h, sp);
-            if (idx != init_smode)
-                pl_mpv_user_shader_destroy(&def_h);
+        for (const DetailFilter filter : {DetailFilter::ZeroWave, DetailFilter::Rcas, DetailFilter::ZeroWaveNative}) {
+            const struct pl_hook *def_h = load_detail_hook_with_sharpness(placeboGpu(), filter, "0.0"); // as in the files
+            selftestRcasSharpnessHooks(placeboGpu(), def_h, filter);
+            pl_mpv_user_shader_destroy(&def_h);
         }
     }
     refreshBalancedScalerCache(true);
@@ -7444,7 +7433,7 @@ void QmlMainWindow::render()
     case VideoPreset::Fast: {
         // Fast: lowest GPU work while keeping HUD text and edges clean in motion.
         // 4-tap bicubic upscaler + Hermite downscaler, no sigmoid and no deband;
-        // output sharpening still applies at the sharpness slider.
+        // output sharpening is always the single RCAS pass (DetailFilterFor), at the sharpness slider.
         static const struct pl_render_params fast_params = []() {
             struct pl_render_params p = pl_render_default_params;
             const struct pl_filter_config *bicubic = pl_find_filter_config("bicubic", PL_FILTER_UPSCALING);
@@ -8460,22 +8449,32 @@ void QmlMainWindow::render()
     // when the (debounced) percent changed. CPU-only parse (~3 KB text, no GPU objects); the first frame using a
     // new value compiles one shader (pl_cache keeps it across runs). 100 % uses the original rcas_hook, so the
     // default is byte-identical to the old behaviour. Fast, Balanced and Best all use the slider.
+    // Which filter it is depends on the preset and on whether the picture is enlarged, so it can change while the
+    // window is resized. Picture modes 1 and 2 use no filter.
     const bool preset_uses_slider = video_preset == VideoPreset::Fast || video_preset == VideoPreset::HighQualitySpatial
         || video_preset == VideoPreset::HighQualityAdvancedSpatial;
-    if (preset_uses_slider) {
+    const float src_w = hint_frame ? fabsf(pl_rect_w(hint_frame->crop)) : 0.0f, src_h = hint_frame ? fabsf(pl_rect_h(hint_frame->crop)) : 0.0f;
+    const float dst_w = fabsf(pl_rect_w(target_frame.crop)), dst_h = fabsf(pl_rect_h(target_frame.crop));
+    if (preset_uses_slider && picture_mode_now == 0 && src_w > 0.0f && src_h > 0.0f) {
         const int want = balanced_sharpness_pct.load(std::memory_order_acquire);
-        const int want_mode = sharpen_mode_idx.load(std::memory_order_acquire);
-        if (want != balanced_rcas_built_pct || want_mode != balanced_rcas_built_mode) {
+        struct pl_color_space src_color = hint_frame->color, dst_color = target_frame.color;
+        pl_color_space_infer(&src_color);
+        pl_color_space_infer(&dst_color);
+        const bool sdr_converted = !pl_color_space_is_hdr(&src_color) && src_color.transfer != dst_color.transfer;
+        const DetailFilter want_filter = DetailFilterFor(video_preset == VideoPreset::Fast,
+            sharpen_mode_idx.load(std::memory_order_acquire) == static_cast<int>(DetailFilter::ZeroWave), want, sdr_converted, src_w, src_h, dst_w, dst_h);
+        if (want != balanced_rcas_built_pct || want_filter != detail_filter_built) {
             const qint64 t0 = static_cast<qint64>(chiaki_time_now_monotonic_us());
             const QByteArray s = Settings::UpscaleSharpnessToRcasDefine(want);
             const struct pl_hook *h = nullptr;
             if (want != 0) // 0 % = sharpening off; always build from the active filter so modes switch live
-                h = load_rcas_hook_with_sharpness(placeboGpu(), sharpenModeShaderPath(want_mode), s.constData());
+                h = load_detail_hook_with_sharpness(placeboGpu(), want_filter, s.constData());
             const bool ok = want == 0 || h;
             if (ok) {
                 pl_mpv_user_shader_destroy(&balanced_rcas_hook);
                 balanced_rcas_hook = h;
                 balanced_rcas_applied_pct.store(want, std::memory_order_release);
+                applied_detail_filter.store(want_filter, std::memory_order_release);
                 if (placebo_renderer && want != 0 && h) {
                     const uint64_t sig = h->signature;
                     struct pl_render_errors reset_errs = {};
@@ -8486,22 +8485,19 @@ void QmlMainWindow::render()
                 }
             }
             balanced_rcas_built_pct = want; // also on failure: no retry every frame, the previous hook stays
-            balanced_rcas_built_mode = want_mode;
+            detail_filter_built = want_filter;
             qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] %5 hook %1 sharpness=%2 define=%3 parse_us=%4")
                                                .arg(ok ? QStringLiteral("rebuilt") : QStringLiteral("FAILED"))
                                                .arg(want)
                                                .arg(want == 0 ? QStringLiteral("off (no sharpen pass)") : QString::fromLatin1(s))
                                                .arg(static_cast<qint64>(chiaki_time_now_monotonic_us()) - t0)
-                                               .arg(sharpenModeLabel(want_mode).toLower());
+                                               .arg(DetailFilterLabel(want_filter).toLower());
         }
     }
     const struct pl_hook *spatial_rcas =
         (preset_uses_slider && balanced_rcas_hook) ? balanced_rcas_hook : rcas_hook;
 
-    const struct pl_hook *spatial_hook = nullptr;
-    if (hint_frame) {
-        spatial_hook = select_spatial_hook(video_preset, spatial_rcas);
-    }
+    const struct pl_hook *spatial_hook = hint_frame && preset_uses_slider ? spatial_rcas : nullptr;
     // Sharpness 0 %: no output hook at all.
     if (picture_mode_now != 0 || (preset_uses_slider && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0))
         spatial_hook = nullptr;
@@ -8560,13 +8556,17 @@ void QmlMainWindow::render()
         params.hooks = active_hooks;
         params.num_hooks = active_hook_count;
     }
+    // The scaler that really runs: none when the picture has the size it has on screen
+    const ScaleDirection scale_direction = src_w > 0.0f && src_h > 0.0f ? ScaleDirectionFor(src_w, src_h, dst_w, dst_h) : ScaleDirection::Up;
+    const struct pl_filter_config *main_scaler = scale_direction == ScaleDirection::Down ? params.downscaler : params.upscaler;
+    const char *scaler_name = scale_direction == ScaleDirection::None ? "no scaling" : main_scaler ? main_scaler->name : nullptr;
     int planned_render_flags = 0;
     if (hint_frame) {
         planned_render_flags = RenderValid;
         if (use_cfl) planned_render_flags |= RenderCfl;
         if (params.deband_params) planned_render_flags |= RenderDeband;
         if (spatial_hook) planned_render_flags |= RenderRcas;
-        if (params.antiringing_strength > 0.0f) planned_render_flags |= RenderAntiring;
+        if (params.antiringing_strength > 0.0f && scale_direction != ScaleDirection::None) planned_render_flags |= RenderAntiring;
     }
     // [render] active: one line whenever what is actually rendered changes (preset, picture mode, scaler,
     // antiringing, deband, sigmoid, hooks, sharpness), so a session log shows which filters really ran.
@@ -8582,7 +8582,7 @@ void QmlMainWindow::render()
             auto mix = [&sig](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
             mix(static_cast<uint64_t>(video_preset));
             mix(static_cast<uint64_t>(picture_mode_now));
-            mix(reinterpret_cast<uintptr_t>(params.upscaler));
+            mix(reinterpret_cast<uintptr_t>(scaler_name));
             mix(reinterpret_cast<uintptr_t>(params.plane_upscaler));
             mix(static_cast<uint64_t>(params.antiringing_strength * 1000.0f));
             mix(params.deband_params ? 1 : 0);
@@ -8591,6 +8591,7 @@ void QmlMainWindow::render()
             mix(use_extra ? 1 : 0);
             mix(reinterpret_cast<uintptr_t>(spatial_hook));
             mix(static_cast<uint64_t>(rcas_pct + 1));
+            mix(static_cast<uint64_t>(applied_detail_filter.load(std::memory_order_acquire)));
             if (sig != logged_sig) {
                 logged_sig = sig;
                 QString hooks;
@@ -8600,7 +8601,7 @@ void QmlMainWindow::render()
                     hooks += QStringLiteral("extra-hook ");
                 if (rcas_on)
                     hooks += QStringLiteral("%1 sharpness=%2 % ")
-                                 .arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire)))
+                                 .arg(DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire)))
                                  .arg(rcas_pct);
                 else if (preset_uses_slider && picture_mode_now == 0 && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0)
                     hooks += QStringLiteral("(sharpness 0 %: off) ");
@@ -8611,7 +8612,7 @@ void QmlMainWindow::render()
                 qCInfo(chiakiGui).noquote() << QStringLiteral("[render] active: preset=%1 picture_mode=%2 scaler=%3 chroma=%4 antiring=%5 deband=%6 sigmoid=%7 hooks=%8")
                     .arg(QString::fromLatin1(preset_name))
                     .arg(picture_mode_now)
-                    .arg(QString::fromLatin1(params.upscaler && params.upscaler->name ? params.upscaler->name : "default"))
+                    .arg(QString::fromLatin1(scaler_name ? scaler_name : "default"))
                     .arg(use_cfl ? QStringLiteral("chroma-from-luma")
                          : QString::fromLatin1(params.plane_upscaler ? (params.plane_upscaler->name ? params.plane_upscaler->name : "?") : "main scaler"))
                     .arg(QString::number(params.antiringing_strength, 'f', 2))
@@ -8622,7 +8623,7 @@ void QmlMainWindow::render()
         }
     }
     if (spatial_hook) {
-        qCDebug(chiakiGui) << "Activating output sharpening:" << sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire));
+        qCDebug(chiakiGui) << "Activating output sharpening:" << DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire));
     }
 
     for (int i = 0; i < frame_mix.num_frames; i++) {
@@ -8708,7 +8709,7 @@ void QmlMainWindow::render()
                     logged_disabled_key = key;
                     QStringList names;
                     if (disabled_mask & RenderCfl) names << QStringLiteral("cfl");
-                    if (disabled_mask & RenderRcas) names << QStringLiteral("rcas");
+                    if (disabled_mask & RenderRcas) names << DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire));
                     if (disabled_mask & RenderOtherHook) names << QStringLiteral("other");
                     qCWarning(chiakiGui).noquote()
                         << QStringLiteral("[upscale] hook disabled by libplacebo: n=%1 hooks=%2")
@@ -8718,7 +8719,7 @@ void QmlMainWindow::render()
             } else if (logged_disabled_key != 0) {
                 logged_disabled_key = 0;
             }
-            render_upscaler_name.store(params.upscaler && params.upscaler->name ? params.upscaler->name : nullptr, std::memory_order_release);
+            render_scaler_name.store(scaler_name, std::memory_order_release);
             render_flags.store(planned_render_flags & ~disabled_mask, std::memory_order_release);
         }
     }

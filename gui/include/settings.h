@@ -409,7 +409,7 @@ class Settings : public QObject
 		static QByteArray UpscaleSharpnessToRcasDefine(int pct);	// "0.00" .. "2.00"
 		QString GetSharpenMode() const;
 		void SetSharpenMode(const QString &mode);
-		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("clarity" or "rcas")
+		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("zerowave" or "rcas")
 
 		// Keyboard & mouse play
 		QString GetKbmBindingsJson() const		{ return settings.value("settings/kbm_bindings", QString()).toString(); }

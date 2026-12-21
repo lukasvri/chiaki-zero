@@ -34,7 +34,7 @@ function entry(key, loc) {
     // the UI shows it via Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.
     case "upscaleSharpness":
         return { title: qsTranslate("SettingText", "Sharpness"),
-                 help: qsTranslate("SettingText", "Controls how strongly ZeroWave-43 restores fine detail. Lower looks softer and more natural; higher looks crisper. 0 % turns it off.") };
+                 help: qsTranslate("SettingText", "Controls how strongly fine detail is sharpened. Lower looks softer and more natural; higher looks crisper. 0 % turns it off.") };
     case "deband":
         return { title: qsTranslate("SettingText", "Remove banding"),
                  help: qsTranslate("SettingText", "Smooths visible colour stripes in dark skies and shadows with almost zero GPU cost."),
