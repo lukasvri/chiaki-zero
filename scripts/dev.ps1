@@ -47,11 +47,12 @@ function Invoke-Build {
 		if($LASTEXITCODE -ne 0) { throw 'Could not fetch the submodules.' }
 	}
 	New-Item -ItemType Directory -Force $logs | Out-Null
+	$dir = '"' + $BuildDir + '"' # Start-Process joins the arguments without quoting them
 	$steps = @()
 	if(-not (Test-Path "$build\build.ninja")) {
-		$steps += , @('configure', @('-S', '.', '-B', $BuildDir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCHIAKI_ENABLE_CLI=OFF', '-DCHIAKI_ENABLE_TESTS=ON'))
+		$steps += , @('configure', @('-S', '.', '-B', $dir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCHIAKI_ENABLE_CLI=OFF', '-DCHIAKI_ENABLE_TESTS=ON'))
 	}
-	$steps += , @('build', @('--build', $BuildDir, '-j', "$Jobs", '--target', 'chiaki', 'chiaki-unit'))
+	$steps += , @('build', @('--build', $dir, '-j', "$Jobs", '--target', 'chiaki', 'chiaki-unit'))
 	foreach($step in $steps) {
 		$run = Invoke-Logged $step[0] "$ucrt\cmake.exe" $step[1]
 		$ok = Complete-Logged $run
