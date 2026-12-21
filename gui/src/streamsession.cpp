@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 
 #include <cstring>
 
@@ -910,9 +911,15 @@ StreamSession::~StreamSession()
 		raw_mouse->Detach();	// ClipCursor(nullptr), raw input off, window procedure restored
 #endif
 	mic_active.storeRelaxed(false);
-	StopAudioOutDrainThread();
-	if(audio_out)
-		SDL_CloseAudioDevice(audio_out);
+	{
+		// The audio receive thread runs until chiaki_session_join below
+		audio_out_ready.store(false);
+		QMutexLocker audio_out_locker(&audio_out_mutex);
+		StopAudioOutDrainThread();
+		if(audio_out)
+			SDL_CloseAudioDevice(audio_out);
+		audio_out = 0;
+	}
 	{
 		QMutexLocker locker(&audio_out_ring_mutex);
 		audio_out_ring_buf.clear();
@@ -1683,10 +1690,11 @@ void StreamSession::BuildAndSendState(bool from_dpad_timer)
 void StreamSession::InitAudio(unsigned int channels, unsigned int rate)
 {
 	audio_out_ready.store(false);
-	StopAudioOutDrainThread();
 	allow_unmute = true;
 	if(start_mic_unmuted)
 		ToggleMute();
+	QMutexLocker audio_out_locker(&audio_out_mutex);
+	StopAudioOutDrainThread();
 	if(audio_out)
 	{
 		SDL_CloseAudioDevice(audio_out);
@@ -2327,7 +2335,8 @@ void StreamSession::StopSdeckHaptics()
 
 void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 {
-	if(!audio_out_ready.load())
+	std::unique_lock<QMutex> audio_out_lock(audio_out_mutex, std::try_to_lock);
+	if(!audio_out_lock.owns_lock() || !audio_out_ready.load())
 		return;
 	if(!audio_volume)
 	{

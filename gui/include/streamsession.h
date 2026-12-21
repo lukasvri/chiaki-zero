@@ -321,6 +321,10 @@ class StreamSession : public QObject
 		SDL_AudioDeviceID audio_out;
 		// Set last by InitAudio (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
 		std::atomic<bool> audio_out_ready{false};
+		// Held by the GUI thread while it opens or closes audio_out and by PushAudioFrame while it uses it.
+		// PushAudioFrame only tries it, so the network thread never waits; the drain thread must not take it,
+		// because it is joined while the GUI thread holds it.
+		QMutex audio_out_mutex;
 		SDL_AudioDeviceID audio_in;
 		size_t audio_out_sample_size;
 		QMutex audio_out_ring_mutex;
