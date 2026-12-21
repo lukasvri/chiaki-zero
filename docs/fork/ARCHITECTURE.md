@@ -205,7 +205,8 @@ The renderer re-applies the preset after a profile switch or import.
 - **Opening the device:** `InitAudio` runs for an audio header from the console; only the first one of a
   session applies "mic on at start". `OpenAudioOut` opens the device, also for a changed setting or a lost
   device, and never touches the microphone. `audio_out_device_name` stays the wanted device while the
-  system default stands in for it. When to reopen is decided in `gui/src/deviceplan.cpp`.
+  system default stands in for it. When to reopen is decided in `gui/src/deviceplan.cpp`. A device that
+  comes back is tried for about 14 s, beside the default, which plays until it opens.
 - **Threads:** the GUI thread opens and closes the device under `audio_out_mutex`. `PushAudioFrame` runs on
   the network thread, only tries that mutex and drops the frame if it is taken. The drain thread must never
   take it, because the GUI thread waits for the drain thread while holding it.

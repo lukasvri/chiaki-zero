@@ -734,12 +734,17 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	audio_out_reopen_timer = new QTimer(this);
 	audio_out_reopen_timer->setSingleShot(true);
 	connect(audio_out_reopen_timer, &QTimer::timeout, this, &StreamSession::OpenAudioOut);
+	audio_out_retry_timer = new QTimer(this);
+	audio_out_retry_timer->setSingleShot(true);
+	connect(audio_out_retry_timer, &QTimer::timeout, this, &StreamSession::RetryAudioOut);
 #if CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &StreamSession::UpdateGamepads);
 	connect(ControllerManager::GetInstance(), &ControllerManager::AudioOutputDeviceAdded, this, [this](const QString &name) {
-		// The device may not open for a moment after it appears
 		if(audio_out_channels && ReopenForAddedDevice(GetAudioOutState(), name))
-			audio_out_reopen_timer->start(1000);
+		{
+			audio_out_retry_attempt = 0;
+			WaitAudioOut();
+		}
 		// haptics_resampler_buf is only allocated when DualSense features are on
 		if(haptics_output > 0 || !haptics_resampler_buf || !name.contains(DUALSENSE_AUDIO_DEVICE_NEEDLE))
 			return;
@@ -1755,6 +1760,39 @@ void StreamSession::SetAudioOutDevice(const QString &name)
 	audio_out_device_name = name;
 	if(reopen && audio_out_channels)
 		OpenAudioOut();
+}
+
+void StreamSession::WaitAudioOut()
+{
+	const int delay_ms = AudioOutRetryDelayMs(GetAudioOutState(), audio_out_retry_attempt++);
+	if(delay_ms >= 0)
+		audio_out_retry_timer->start(delay_ms);
+}
+
+void StreamSession::RetryAudioOut()
+{
+	if(audio_out && !audio_out_on_fallback)
+		return; // opened in the meantime
+	bool open = true;
+	if(audio_out)
+	{
+		// The default plays meanwhile. Try the wanted device beside it: closing the default for a device that
+		// does not open yet would make a gap each time.
+		SDL_AudioSpec spec = {0};
+		spec.freq = audio_out_rate;
+		spec.channels = audio_out_channels;
+		spec.format = AUDIO_S16SYS;
+		spec.samples = 1024;
+		const SDL_AudioDeviceID probe = SDL_OpenAudioDevice(qUtf8Printable(audio_out_device_name), false, &spec, nullptr, 0);
+		open = probe != 0;
+		if(probe)
+			SDL_CloseAudioDevice(probe);
+		else
+			CHIAKI_LOGW(log.GetChiakiLog(), "Audio Output Device '%s' is back but does not open yet: %s", qPrintable(audio_out_device_name), SDL_GetError());
+	}
+	if(open)
+		OpenAudioOut();
+	WaitAudioOut();
 }
 
 void StreamSession::OpenAudioOut()

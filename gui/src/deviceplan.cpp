@@ -4,6 +4,8 @@
 
 #include <QLoggingCategory>
 
+#include <iterator>
+
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui)
 
 HapticsPlan PlanHaptics(const std::vector<HapticsPad> &pads, int bt_id)
@@ -38,6 +40,13 @@ bool ReopenForAddedDevice(const AudioOutState &state, const QString &name)
 bool ReopenForRemovedDevice(const AudioOutState &state, quint32 id)
 {
 	return id && id == state.device;
+}
+
+int AudioOutRetryDelayMs(const AudioOutState &state, int attempt)
+{
+	static const int delays_ms[] = { 1000, 1000, 2000, 2000, 4000, 4000 };
+	const bool playing_as_wanted = state.device && !state.on_fallback;
+	return playing_as_wanted || attempt >= static_cast<int>(std::size(delays_ms)) ? -1 : delays_ms[attempt];
 }
 
 bool DevicePlanSelfTest()
@@ -87,6 +96,28 @@ bool DevicePlanSelfTest()
 			continue;
 		all = false;
 		qCWarning(chiakiGui) << "Device plan selftest FAIL: audio output," << c.name << "-> reopen" << c.got;
+	}
+	// A Bluetooth headset can take several seconds before it opens, but the tries must end
+	const struct { const char *name; AudioOutState state; int min_ms, max_ms; } retries[] = {
+		{ "the wanted device does not open yet", fallback, 10000, 20000 },
+		{ "nothing opens yet", silent, 10000, 20000 },
+		{ "the wanted device plays", on_headset, 0, 0 },
+		{ "the default was wanted and plays", on_default, 0, 0 },
+	};
+	for(const auto &c : retries)
+	{
+		int total_ms = 0;
+		for(int attempt = 0; attempt < 100; attempt++)
+		{
+			const int delay_ms = AudioOutRetryDelayMs(c.state, attempt);
+			if(delay_ms < 0)
+				break;
+			total_ms += delay_ms;
+		}
+		if(total_ms >= c.min_ms && total_ms <= c.max_ms)
+			continue;
+		all = false;
+		qCWarning(chiakiGui) << "Device plan selftest FAIL: audio output retries," << c.name << "-> for" << total_ms << "ms";
 	}
 	qCInfo(chiakiGui) << "Device plan selftest:" << (all ? "PASS" : "FAIL");
 	return all;

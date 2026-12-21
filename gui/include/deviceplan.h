@@ -39,6 +39,9 @@ struct AudioOutState
 bool ReopenForSetting(const AudioOutState &state, const QString &new_wanted);
 bool ReopenForAddedDevice(const AudioOutState &state, const QString &name);
 bool ReopenForRemovedDevice(const AudioOutState &state, quint32 id);
+// After a device appeared for which ReopenForAddedDevice is true: how long to wait before the next try to open
+// it (attempt counts from 0), or -1 to stop. It may not open for a while after it appears.
+int AudioOutRetryDelayMs(const AudioOutState &state, int attempt);
 
 // Runs in chiaki.exe --test-stream-profiles
 bool DevicePlanSelfTest();

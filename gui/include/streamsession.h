@@ -323,7 +323,9 @@ class StreamSession : public QObject
 		QString audio_out_device_name; // the wanted one, empty for the system default
 		bool audio_out_on_fallback = false; // the wanted one was not there, the default is open
 		unsigned int audio_out_channels = 0; // from the audio header, 0 before the first one
-		QTimer *audio_out_reopen_timer = nullptr;
+		QTimer *audio_out_reopen_timer = nullptr; // after the open device was removed
+		QTimer *audio_out_retry_timer = nullptr;  // after a device appeared
+		int audio_out_retry_attempt = 0;
 		QString audio_in_device_name;
 		SDL_AudioDeviceID audio_out;
 		// Set last by OpenAudioOut (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
@@ -458,6 +460,8 @@ class StreamSession : public QObject
 		// Opens the wanted output device, or the default if it is not there, and closes the one before.
 		// Changes nothing about the microphone.
 		void OpenAudioOut();
+		void WaitAudioOut();
+		void RetryAudioOut();
 		AudioOutState GetAudioOutState() const { return { audio_out_device_name, audio_out, audio_out_on_fallback }; }
 		void StartAudioOutDrainThread();
 		void StopAudioOutDrainThread();
