@@ -1889,6 +1889,12 @@ void StreamSession::WaitAudioOut()
 		audio_out_retry_timer->start(delay_ms);
 }
 
+// For the log. Not the name: headsets are often named after their owner.
+static const char *AudioDeviceForLog(bool selected)
+{
+	return selected ? "selected device" : "default device";
+}
+
 void StreamSession::RetryAudioOut()
 {
 	if(audio_out && !audio_out_on_fallback)
@@ -1908,7 +1914,7 @@ void StreamSession::RetryAudioOut()
 		if(probe)
 			SDL_CloseAudioDevice(probe);
 		else
-			CHIAKI_LOGW(log.GetChiakiLog(), "Audio Output Device '%s' is back but does not open yet: %s", qPrintable(audio_out_device_name), SDL_GetError());
+			CHIAKI_LOGW(log.GetChiakiLog(), "Audio output (%s) is back but does not open yet: %s", AudioDeviceForLog(true), SDL_GetError());
 	}
 	if(open)
 		OpenAudioOut();
@@ -1978,7 +1984,7 @@ void StreamSession::OpenAudioOut()
 	audio_out = SDL_OpenAudioDevice(audio_out_device_name.isEmpty() ? nullptr : qUtf8Printable(audio_out_device_name), false, &spec, &obtained, allowed_changes);
 	if(!audio_out)
 	{
-		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open Audio Output Device '%s': %s", qPrintable(audio_out_device_name), SDL_GetError());
+		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open audio output (%s): %s", AudioDeviceForLog(!audio_out_device_name.isEmpty()), SDL_GetError());
 		if(audio_out_device_name.isEmpty())
 			return;
 		audio_out_on_fallback = true;
@@ -1989,7 +1995,7 @@ void StreamSession::OpenAudioOut()
 			return;
 		}
 	}
-	const QString opened_name = audio_out_on_fallback || audio_out_device_name.isEmpty() ? QStringLiteral("Auto") : audio_out_device_name;
+	const char *const opened_device = AudioDeviceForLog(!audio_out_on_fallback && !audio_out_device_name.isEmpty());
 	if(allowed_changes & SDL_AUDIO_ALLOW_SAMPLES_CHANGE)
 	{
 		if(obtained.samples)
@@ -1999,8 +2005,8 @@ void StreamSession::OpenAudioOut()
 
 	if(obtained.format != spec.format || obtained.channels != spec.channels || obtained.freq != spec.freq)
 		CHIAKI_LOGW(log.GetChiakiLog(),
-			"Audio output '%s' opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
-			qPrintable(opened_name), obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
+			"Audio output (%s) opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
+			opened_device, obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
 
 	{
 		QMutexLocker locker(&audio_out_ring_mutex);
@@ -2015,8 +2021,8 @@ void StreamSession::OpenAudioOut()
 	StartAudioOutDrainThread();
 	audio_out_ready.store(true);
 
-	CHIAKI_LOGI(log.GetChiakiLog(), "Audio Device '%s' opened with %u channels @ %d Hz, buffer size %u (%s)",
-				qPrintable(opened_name), obtained.channels, obtained.freq, obtained.size,
+	CHIAKI_LOGI(log.GetChiakiLog(), "Audio output (%s) opened with %u channels @ %d Hz, buffer size %u (%s)",
+				opened_device, obtained.channels, obtained.freq, obtained.size,
 				audio_lowlat ? "low latency: 10 ms device buffer, adaptive queue" : "fixed queue");
 }
 
@@ -2132,7 +2138,7 @@ void StreamSession::InitMic(unsigned int channels, unsigned int rate)
 	audio_in = SDL_OpenAudioDevice(audio_in_device_name.isEmpty() ? nullptr : qUtf8Printable(audio_in_device_name), true, &spec, &obtained, false);
 	if(!audio_in)
 	{
-		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open Microphone '%s': %s", qPrintable(audio_in_device_name), SDL_GetError());
+		CHIAKI_LOGE(log.GetChiakiLog(), "Failed to open microphone (%s): %s", AudioDeviceForLog(!audio_in_device_name.isEmpty()), SDL_GetError());
 		if(audio_in_device_name.isEmpty())
 		{
 			clear_mic_buffers();
@@ -2148,16 +2154,17 @@ void StreamSession::InitMic(unsigned int channels, unsigned int rate)
 		}
 	}
 
+	const char *const opened_device = AudioDeviceForLog(!audio_in_device_name.isEmpty());
 	if(audio_in_device_name.isEmpty())
 		audio_in_device_name = "Auto";
 
 	if(obtained.format != spec.format || obtained.channels != spec.channels || obtained.freq != spec.freq)
 		CHIAKI_LOGW(log.GetChiakiLog(),
-			"Microphone '%s' opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
-			qPrintable(audio_in_device_name), obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
+			"Microphone (%s) opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
+			opened_device, obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
 
-	CHIAKI_LOGI(log.GetChiakiLog(), "Microphone '%s' opened with %u channels @ %u Hz, buffer size %u",
-			qPrintable(audio_in_device_name), obtained.channels, obtained.freq, obtained.size);
+	CHIAKI_LOGI(log.GetChiakiLog(), "Microphone (%s) opened with %u channels @ %u Hz, buffer size %u",
+			opened_device, obtained.channels, obtained.freq, obtained.size);
 }
 
 void StreamSession::QueueMicData(const uint8_t *micdata, size_t micdata_size)

@@ -608,9 +608,11 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
 - Control messages are dumped only for the types in `ctrl_message_payload_loggable` (`lib/src/ctrl.c`); others, and all
   RUDP and stream messages, are logged as type and size.
 - `chiaki_log` checks its arguments like `printf`, and text from elsewhere as the format is a build error.
+- Names of audio devices are not written, because headsets are often named after their owner: only whether it was the
+  selected or the default device.
 - `SanitizeLogMessage` (`gui/src/sessionlog.cpp`) takes addresses and ids out of single lines on top of that, for the
   session log, the registration log and the PSN console list, unless "Sanitize logs" is off.
-- `registReasonFromLog` (`gui/src/qmlbackend.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
+- `RegistReasonFromLog` (`gui/src/playererror.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
 - `/chiaki/log/sources` fails for a new hexdump in `lib/src` and for a PSN message logged without `chiaki_log_json`.
 - Still open: `lib/src/takion.c` dumps packets it could not check or did not expect.
 
