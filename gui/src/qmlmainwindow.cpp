@@ -1,4 +1,5 @@
 #include "qmlmainwindow.h"
+#include "picturelogic.h"
 #include "pipelinestats.h"
 #include "chiaki/launchspec.h"
 #include "qmlbackend.h"
@@ -6921,7 +6922,7 @@ void QmlMainWindow::beginFrame()
         return;
     }
 
-    if (!quick_tex || !quick_sem || !quick_vk_image)
+    if (!quick_tex || !quick_sem || !quick_vk_image || vulkan_device_lost.loadAcquire() != 0)
         return;
     quick_sem_value += 1;
 
@@ -6935,7 +6936,8 @@ void QmlMainWindow::beginFrame()
             .value = quick_sem_value,
         }
     };
-    pl_vulkan_hold_ex(placebo_vulkan->gpu, &hold_params);
+    // Fails if the texture is still held, or if the GPU takes no more work. quick_sem is then never signalled.
+    const bool held = pl_vulkan_hold_ex(placebo_vulkan->gpu, &hold_params);
     const qint64 quick_hold_after_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (quick_hold_after_us >= quick_hold_begin_us) {
         const qint64 quick_hold_us = quick_hold_after_us - quick_hold_begin_us;
@@ -6953,20 +6955,43 @@ void QmlMainWindow::beginFrame()
         .pSemaphores = &quick_sem,
         .pValues = &quick_sem_value,
     };
-    const VkResult wait_result = vk_funcs.vkWaitSemaphores(placebo_vulkan->device, &wait_info, UINT64_MAX);
+    // The GUI thread waits for this thread in sync(), so an endless wait would freeze the whole app. The limit is
+    // longer than the 2 s Windows gives a stuck driver before it resets the GPU.
+    static constexpr uint64_t kQuickWaitTimeoutNs = 5000000000ull;
+    const VkResult wait_result = held
+        ? vk_funcs.vkWaitSemaphores(placebo_vulkan->device, &wait_info, kQuickWaitTimeoutNs) : VK_NOT_READY;
     if (wait_result != VK_SUCCESS) {
+        const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        if (quick_hold_failures++ == 0)
+            quick_hold_failure_first_us = quick_hold_begin_us;
+        const bool device_lost = wait_result == VK_ERROR_DEVICE_LOST || pl_gpu_is_failed(placebo_vulkan->gpu);
+        const qint64 failing_us = now_us - quick_hold_failure_first_us;
         qCWarning(chiakiGui)
-            << "Failed waiting for Qt Quick Vulkan semaphore"
-            << "result=" << wait_result;
-        struct pl_vulkan_release_params release_params = {
-            .tex = quick_tex,
-            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .qf = VK_QUEUE_FAMILY_IGNORED,
-        };
-        pl_vulkan_release_ex(placebo_vulkan->gpu, &release_params);
-        if (wait_result == VK_ERROR_DEVICE_LOST) {
-            handleVulkanDeviceLost(QStringLiteral("vkWaitSemaphores returned VK_ERROR_DEVICE_LOST"));
+            << (held ? "Failed waiting for Qt Quick Vulkan semaphore" : "Failed to hold the Qt Quick Vulkan texture")
+            << "result=" << wait_result
+            << "device_lost=" << device_lost
+            << "consecutive_failures=" << quick_hold_failures
+            << "failure_duration_us=" << failing_us;
+        if (held) {
+            struct pl_vulkan_release_params release_params = {
+                .tex = quick_tex,
+                .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .qf = VK_QUEUE_FAMILY_IGNORED,
+            };
+            pl_vulkan_release_ex(placebo_vulkan->gpu, &release_params);
+        }
+        const QuickHoldAction action = AfterQuickHoldFailure(device_lost, quick_hold_failures, failing_us);
+        if (action == QuickHoldAction::DeviceLost) {
+            handleVulkanDeviceLost(wait_result == VK_ERROR_DEVICE_LOST
+                ? QStringLiteral("vkWaitSemaphores returned VK_ERROR_DEVICE_LOST")
+                : QStringLiteral("libplacebo reports a failed GPU"));
+        } else if (action == QuickHoldAction::GiveUp) {
+            handleVulkanRendererFallback(
+                tr("Vulkan renderer stalled"),
+                tr("The graphics driver stopped answering. %1 will relaunch with OpenGL for this run only.").arg(AppDisplayName()),
+                tr("The graphics driver stopped answering while the menu was drawn. OpenGL is being used for this launch only."));
         } else {
+            // A new swapchain comes with a new quick_tex, which is not held
             swapchain_recreate_pending.storeRelease(1);
             QMetaObject::invokeMethod(this, [this]() {
                 scheduleUpdate(true, UpdateRequestReason::VSync);
@@ -6974,6 +6999,7 @@ void QmlMainWindow::beginFrame()
         }
         return;
     }
+    quick_hold_failures = 0;
     const qint64 quick_wait_after_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (quick_wait_after_us >= quick_wait_begin_us) {
         quick_begin_wait_last_us = quick_wait_after_us - quick_wait_begin_us;

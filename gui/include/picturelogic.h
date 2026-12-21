@@ -5,6 +5,7 @@
 // Decisions about the picture (display rate, renderer recovery, decode path, detail filter), pure and testable:
 // no settings, no window, no GPU. The callers collect the facts and act on the answer.
 
+#include <cstdint>
 #include <vector>
 
 // Whether every stream frame can be shown for the same number of refreshes. Windows cuts 59.94, 119.88 and
@@ -12,5 +13,12 @@
 bool RefreshFits(unsigned int hz, unsigned int fps);
 // cur_hz if it fits, otherwise the highest mode that fits and is not above it, otherwise 0
 unsigned int BestRefreshHz(unsigned int cur_hz, const std::vector<unsigned int> &modes, unsigned int fps);
+
+// What to do when libplacebo does not hand back the texture Qt draws the menu and overlay into
+// (QmlMainWindow::beginFrame). failures in a row, this one included; failing_us since the first of them.
+enum class QuickHoldAction { Retry, DeviceLost, GiveUp };
+// Retry builds a new texture. GiveUp takes three failures and at least 3 s: a hold can also fail at once, and
+// three attempts would then be over before anything had time to recover.
+QuickHoldAction AfterQuickHoldFailure(bool device_lost, int failures, int64_t failing_us);
 
 bool PictureSelfTest();

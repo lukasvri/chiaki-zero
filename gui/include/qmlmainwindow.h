@@ -554,6 +554,8 @@ private:
     QOpenGLFramebufferObject *quick_fbo = {};
     VkSemaphore quick_sem = VK_NULL_HANDLE;
     uint64_t quick_sem_value = 0;
+    int quick_hold_failures = 0; // in a row, render thread only (beginFrame)
+    qint64 quick_hold_failure_first_us = 0;
     VkImage quick_vk_image = VK_NULL_HANDLE;
     bool quick_frame = false;
     QAtomicInteger<int> quick_need_sync = 0;

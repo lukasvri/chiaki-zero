@@ -21,6 +21,13 @@ unsigned int BestRefreshHz(unsigned int cur_hz, const std::vector<unsigned int> 
 	return best;
 }
 
+QuickHoldAction AfterQuickHoldFailure(bool device_lost, int failures, int64_t failing_us)
+{
+	if (device_lost)
+		return QuickHoldAction::DeviceLost;
+	return failures >= 3 && failing_us >= 3000000 ? QuickHoldAction::GiveUp : QuickHoldAction::Retry;
+}
+
 static bool RefreshSelfTest()
 {
 	struct Case { unsigned int cur; std::vector<unsigned int> modes; unsigned int fps, want; };
@@ -48,9 +55,31 @@ static bool RefreshSelfTest()
 	return all;
 }
 
+static bool QuickHoldSelfTest()
+{
+	struct Case { const char *name; bool device_lost; int failures; int64_t failing_us; QuickHoldAction want; };
+	const Case cases[] = {
+		{ "first failure", false, 1, 0, QuickHoldAction::Retry },
+		{ "device lost", true, 1, 0, QuickHoldAction::DeviceLost },
+		{ "device lost on the third", true, 3, 15000000, QuickHoldAction::DeviceLost },
+		{ "second timeout", false, 2, 10000000, QuickHoldAction::Retry },
+		{ "third timeout", false, 3, 15000000, QuickHoldAction::GiveUp },
+		{ "three quick failures", false, 3, 20000, QuickHoldAction::Retry },
+		{ "quick failures for 3 s", false, 90, 3000000, QuickHoldAction::GiveUp },
+	};
+	bool all = true;
+	for (const Case &c : cases) {
+		const bool ok = AfterQuickHoldFailure(c.device_lost, c.failures, c.failing_us) == c.want;
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Picture selftest texture hold, %s: %s", c.name, ok ? "PASS" : "FAIL");
+	}
+	return all;
+}
+
 bool PictureSelfTest()
 {
 	bool all = true;
 	all &= RefreshSelfTest();
+	all &= QuickHoldSelfTest();
 	return all;
 }
