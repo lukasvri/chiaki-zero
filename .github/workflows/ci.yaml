@@ -70,6 +70,10 @@ jobs:
         shell: pwsh
         run: node test/qml/abrtext.test.mjs
 
+      - name: Test the PSN and Tailscale choices of a console (RouteText.js)
+        shell: pwsh
+        run: node test/qml/routetext.test.mjs
+
       - name: Test what the pages say and show about personal data
         shell: pwsh
         run: node test/qml/privacy.test.mjs

@@ -81,7 +81,8 @@ Want to play your PS5 from another house or on the road without waiting ~30 seco
 1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on a PC at home on the same network as your PS5.
 2. Approve the route in your Tailscale dashboard.
 3. Add your PS5's home IP in **Chiaki-Zero** once.
-4. Chiaki-Zero automatically recognizes your Tailscale connection, optimizes packet sizes for VPNs, and starts the next stream at a lower bitrate if the last one lost packets.
+4. To pick the way yourself, open the menu of your PS5 on the home screen: **Play over PSN** or **Play over Tailscale**.
+5. Chiaki-Zero automatically recognizes your Tailscale connection, optimizes packet sizes for VPNs, and starts the next stream at a lower bitrate if the last one lost packets.
 
 ---
 

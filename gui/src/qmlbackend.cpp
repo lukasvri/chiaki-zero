@@ -39,6 +39,8 @@
 #include <QImageReader>
 #include <QProcessEnvironment>
 #include <QDesktopServices>
+#include <QNetworkInterface>
+#include <QProcess>
 #include <QtConcurrent>
 #include <QTimer>
 #include <QScreen>
@@ -2933,6 +2935,7 @@ void QmlBackend::autoRegister()
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
     current_host_name = displayNameOf(server);
     last_connect_id = QStringLiteral("link:") + server.duid;
+    last_connect_route.clear();
     auto_regist_pending = true;
     setProgress(QStringLiteral("registering"), {{"playAfter", auto_regist_play_after}, {"attempt", 1}, {"maxAttempts", 1}});
     StreamSessionConnectInfo info(
@@ -3109,6 +3112,130 @@ void QmlBackend::connectToHostId(const QString &id)
     connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
 }
 
+// The console with this id, reached over the chosen route; not valid when that route doesn't lead to it.
+QmlBackend::DisplayServer QmlBackend::displayServerVia(const QString &id, const QString &route) const
+{
+    DisplayServer server = displayServerById(id);
+    if (!server.valid || !server.registered)
+        return {};
+    if (route == QLatin1String("psn")) {
+        if (!server.psn_only) {
+            // The account knows the console by its name only.
+            const QString name = !server.IsPS5() ? QStringLiteral("Main PS4 Console")
+                : (server.discovered ? server.discovery_host.host_name : server.registered_host.GetServerNickname());
+            if (!server.IsPS5() && settings->GetPS4RegisteredHostsRegistered() != 1)
+                return {};
+            int matches = 0;
+            for (const auto &host : psn_hosts) {
+                if (host.GetName() != name)
+                    continue;
+                matches++;
+                server.psn_host = host;
+            }
+            if (matches != 1)
+                return {}; // two consoles with the same name: don't guess
+            server.duid = server.psn_host.GetDuid();
+            server.psn_only = true;
+            server.discovered = false;
+            server.discovery_host = {};
+            server.manual_host = ManualHost();
+        }
+        server.route = route;
+        return server;
+    }
+    if (server.psn_only || server.GetHostAddr().isEmpty()) {
+        // The card is the PSN one: find a saved address of the same console, a Tailscale one first.
+        const HostMAC mac = server.registered_host.GetServerMAC();
+        DisplayServer found;
+        if (mac.GetValue() != 0) {
+            const auto servers = buildDisplayServers(nullptr);
+            for (const auto &other : servers) {
+                if (!other.registered || other.psn_only || other.registered_host.GetServerMAC() != mac)
+                    continue;
+                const QString address = other.GetHostAddr();
+                const bool tailscale = Settings::RouteKind(address, Settings::RouteSource(address)) == QLatin1String("tailscale");
+                if (!found.valid || tailscale)
+                    found = other;
+                if (tailscale)
+                    break;
+            }
+        }
+        server = found;
+    }
+    server.route = route;
+    return server;
+}
+
+static QString TailscaleApp()
+{
+#ifdef Q_OS_WINDOWS
+    const QString path = qEnvironmentVariable("ProgramFiles") + QStringLiteral("/Tailscale/tailscale-ipn.exe");
+    if (QFile::exists(path))
+        return path;
+#endif
+    return QString();
+}
+
+QVariantMap QmlBackend::connectRoutes(const QString &id) const
+{
+    QVariantMap m{{"psn", QString()}, {"address", QString()}, {"tailscale", QString()}};
+    const DisplayServer server = displayServerById(id);
+    if (!server.valid || !server.registered)
+        return m;
+    if (!psnSignedIn())
+        m["psn"] = QStringLiteral("signIn");
+    else
+        m["psn"] = displayServerVia(id, QStringLiteral("psn")).valid ? QStringLiteral("ready") : QStringLiteral("missing");
+    const DisplayServer direct = displayServerVia(id, QStringLiteral("address"));
+    if (direct.valid && !direct.GetHostAddr().isEmpty())
+        m["address"] = Settings::RouteKind(direct.GetHostAddr(), Settings::RouteSource(direct.GetHostAddr()));
+    bool on = false;
+    const auto addresses = QNetworkInterface::allAddresses();
+    for (const auto &address : addresses)
+        on |= Settings::IsTailscaleAddress(address.toString());
+    if (on)
+        m["tailscale"] = QStringLiteral("on");
+    else if (!TailscaleApp().isEmpty())
+        m["tailscale"] = QStringLiteral("off");
+    return m;
+}
+
+void QmlBackend::connectToHostVia(const QString &id, const QString &route)
+{
+    if (route.isEmpty()) {
+        connectToHostId(id);
+        return;
+    }
+    const DisplayServer server = displayServerVia(id, route);
+    if (server.valid) {
+        connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
+        return;
+    }
+    const DisplayServer card = displayServerById(id);
+    const QString name = card.valid ? displayNameOf(card) : tr("The console");
+    qCWarning(chiakiGui).noquote() << "connectToHostVia: no way to" << id << "over" << route;
+    if (route == QLatin1String("psn"))
+        emit notice(QStringLiteral("warning"), tr("Not available over PlayStation Network"),
+                    tr("%1 was not found on your PlayStation account. Check that Remote Play is on and that the console "
+                       "is signed in to the same account, then refresh the list and try again.").arg(name), QString());
+    else
+        emit notice(QStringLiteral("warning"), tr("No address for this console"),
+                    tr("Add the address of %1 with Add console, then try again.").arg(name), QString());
+}
+
+void QmlBackend::openTailscale()
+{
+    const QString app = TailscaleApp();
+    if (app.isEmpty() || !QProcess::startDetached(app, {})) {
+        qCWarning(chiakiGui) << "Could not start Tailscale";
+        emit notice(QStringLiteral("error"), tr("Could not open Tailscale"),
+                    tr("Open it from the Start menu instead."), QString());
+        return;
+    }
+    emit notice(QStringLiteral("info"), tr("Tailscale is starting"),
+                tr("Click its icon next to the clock and choose Connect. Your console shows up here when it answers."), QString());
+}
+
 QString QmlBackend::displayNameOf(const DisplayServer &server) const
 {
     QString name = server.discovered ? server.discovery_host.host_name : QString();
@@ -3133,6 +3260,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
     psn_auto_retries_left = 1;
     psn_reconnect_tries = 0;
     last_connect_id = server.id;
+    last_connect_route = server.route;
     current_host_id = server.id;
     current_host_ps5 = server.IsPS5();
     current_host_name = displayNameOf(server);
@@ -3144,7 +3272,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
                     .arg(current_host_name), true);
         return;
     }
-    if (server.psn_only && server.registered && server.registered_host.GetServerMAC().GetValue() != 0
+    if (server.psn_only && server.route.isEmpty() && server.registered && server.registered_host.GetServerMAC().GetValue() != 0
         && !discovery_manager.GetActive() && lan_check_id != server.id) {
         // Search is off, so a linked console on this network shows as "Over internet". Look for it on the
         // LAN for up to 2.5 s first and play locally when it answers (E5), else continue over PSN.
@@ -5014,7 +5142,8 @@ void QmlBackend::retryLastConnect()
         QTimer::singleShot(0, this, [this, duid, play_after]() { autoRegisterDuid(duid, play_after); });
         return;
     }
-    QTimer::singleShot(0, this, [this, id]() { connectToHostId(id); });
+    const QString route = last_connect_route;
+    QTimer::singleShot(0, this, [this, id, route]() { connectToHostVia(id, route); });
 }
 
 void QmlBackend::snapshotSessionStartSettings()

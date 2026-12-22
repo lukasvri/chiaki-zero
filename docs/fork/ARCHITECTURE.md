@@ -368,6 +368,9 @@ The renderer re-applies the preset after a profile switch or import.
 - **`lib/src/ctrl.c`:** logs the RP-Server-Type bytes at verbose level.
 - **`lib/src/takion.c`:** SO_RCVBUF is best effort (4 MB, halved on failure); logs
   `[netquality] socket rcvbuf requested=N effective=M`.
+- **Choosing the route:** Play uses the address when the console answers, else PSN. The card menu also offers both
+  (`ui/RouteText.js`, `QmlBackend::connectRoutes` / `connectToHostVia`), because a console that answers over Tailscale
+  hides its PSN card. Try again keeps the chosen route. Nothing is stored.
 - **PSN connect** (ported from other forks):
   - `lib/src/session.c`: over PSN, waits for the control Login success instead of a 10 s Session-ID
     timeout. If the RUDP connection or the registration cannot be started, the session quits at once with

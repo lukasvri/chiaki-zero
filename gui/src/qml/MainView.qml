@@ -7,6 +7,7 @@ import org.streetpea.chiaking
 import "ui"
 import "ui/StreamProfiles.js" as StreamProfiles
 import "ui/Privacy.js" as Privacy
+import "ui/RouteText.js" as RouteText
 import "controls" as C
 
 // Home screen: header (app name + status, account, Add console, settings, quit), a compact row of
@@ -204,6 +205,7 @@ Pane {
             return;
         grid.currentIndex = index;
         cardMenu.host = h;
+        cardMenu.routes = h.registered ? Chiaki.connectRoutes(h.hostId) : null;
         const anchor = anchorItem || (grid.currentItem ? grid.currentItem : grid);
         cardMenu.parent = anchor;
         cardMenu.x = anchorItem ? anchor.width - cardMenu.width : Math.round((anchor.width - cardMenu.width) / 2);
@@ -808,6 +810,7 @@ Pane {
     AppMenu {
         id: cardMenu
         property var host: null
+        property var routes: null // Chiaki.connectRoutes() of host, read when the menu opens
         readonly property bool hasHost: host !== null
         modal: true
 
@@ -828,6 +831,34 @@ Pane {
                   ? (cardMenu.host.hostState === "standby" && cardMenu.host.canWake ? qsTr("Wake and play") : qsTr("Play"))
                   : qsTr("Link this console…")
             onTriggered: home.primaryAction(cardMenu.host)
+        }
+        AppMenuItem {
+            text: RouteText.psnText(cardMenu.routes)
+            visible: text !== ""
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                if (cardMenu.routes.psn === "signIn")
+                    root.showSignIn("settings");
+                else
+                    Chiaki.connectToHostVia(cardMenu.host.hostId, "psn");
+            }
+        }
+        AppMenuItem {
+            text: RouteText.addressText(cardMenu.routes)
+            visible: text !== ""
+            height: visible ? implicitHeight : 0
+            onTriggered: Chiaki.connectToHostVia(cardMenu.host.hostId, "address")
+        }
+        AppMenuItem {
+            text: RouteText.tailscaleText(cardMenu.routes)
+            visible: text !== ""
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                if (cardMenu.routes.tailscale === "off")
+                    Chiaki.openTailscale();
+                else
+                    root.showAddConsole({ startStep: "pick", initialFocus: "ip" });
+            }
         }
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canWake

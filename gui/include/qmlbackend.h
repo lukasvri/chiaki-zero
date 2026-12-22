@@ -281,6 +281,11 @@ public:
 
     // ---- UI overhaul (U3) ----
     Q_INVOKABLE void connectToHostId(const QString &id);
+    // The ways to reach a linked console: { psn, address, tailscale }, see ui/RouteText.js
+    Q_INVOKABLE QVariantMap connectRoutes(const QString &id) const;
+    // Like connectToHostId, but over the chosen route: "psn" or "address"
+    Q_INVOKABLE void connectToHostVia(const QString &id, const QString &route);
+    Q_INVOKABLE void openTailscale();
     Q_INVOKABLE bool wakeUpHostId(const QString &id);
     Q_INVOKABLE bool deleteHostId(const QString &id);
     Q_INVOKABLE bool hideHostId(const QString &id);
@@ -385,6 +390,7 @@ private:
         bool psn_only = false;
         bool display = true;
         QString id;
+        QString route; // chosen by the player: "psn" or "address", empty = automatic
 
         QString GetHostAddr() const { return discovered ? discovery_host.host_addr : manual_host.GetHost(); }
         bool IsPS5() const { return discovered ? discovery_host.ps5 :
@@ -402,6 +408,7 @@ private:
     QList<DisplayServer> buildDisplayServers(QVariantList *entries) const;
     DisplayServer displayServerAt(int index) const;
     DisplayServer displayServerById(const QString &id) const;
+    DisplayServer displayServerVia(const QString &id, const QString &route) const;
     QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
@@ -546,6 +553,7 @@ private:
     QTimer *countdown_timer = {};               // 1 s ticks for connectProgress.secondsLeft
     int countdown_left = 0;
     QString last_connect_id;                    // retryLastConnect()
+    QString last_connect_route;                 // the route chosen for it (DisplayServer::route)
     QString current_host_id, current_host_name; // the console the current connect / session is for
     bool current_host_ps5 = true;
     bool reconnecting_session = false;

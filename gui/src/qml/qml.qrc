@@ -53,6 +53,7 @@
     <file>ui/LocationBadge.qml</file>
     <file>ui/ExpertSection.qml</file>
     <file>ui/AbrText.js</file>
+    <file>ui/RouteText.js</file>
     <file>ui/SettingText.js</file>
     <file>ui/FocusNav.js</file>
     <file>ui/Privacy.js</file>

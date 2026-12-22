@@ -579,21 +579,31 @@ bool Settings::ResolveLocation(const QString &duid, const QString &host, QString
 {
 	const int mode = GetLocationMode();
 	QString source;
-	if(mode == 0 && duid.isEmpty() && IsLocalAddress(host))
-	{
-		// A subnet router preserves the console's LAN address. Ask the OS which
-		// source address it would use. UDP connect sends no discovery or wake packet.
-		const QHostAddress destination(host.trimmed());
-		if(!destination.isNull())
-		{
-			QUdpSocket route;
-			route.setProxy(QNetworkProxy::NoProxy);
-			route.connectToHost(destination, 9302);
-			if(route.state() == QAbstractSocket::ConnectedState)
-				source = route.localAddress().toString();
-		}
-	}
+	if(mode == 0 && duid.isEmpty())
+		source = RouteSource(host);
 	return ResolveLocationFor(mode, duid, host, reason, source);
+}
+
+QString Settings::RouteSource(const QString &host)
+{
+	if(!IsLocalAddress(host))
+		return QString();
+	// A subnet router preserves the console's LAN address. Ask the OS which
+	// source address it would use. UDP connect sends no discovery or wake packet.
+	const QHostAddress destination(host.trimmed());
+	if(destination.isNull())
+		return QString();
+	QUdpSocket route;
+	route.setProxy(QNetworkProxy::NoProxy);
+	route.connectToHost(destination, 9302);
+	return route.state() == QAbstractSocket::ConnectedState ? route.localAddress().toString() : QString();
+}
+
+QString Settings::RouteKind(const QString &host, const QString &source)
+{
+	QString kind;
+	ResolveLocationFor(0, QString(), host, &kind, source);
+	return kind;
 }
 
 bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason, const QString &source)
@@ -1085,6 +1095,12 @@ bool Settings::HomeAwaySelfTest()
 		const bool forced = !ResolveLocationFor(1, {}, console, &reason, tunnel)
 			&& reason == QLatin1String("forced");
 		report("subnet route", routed && local && forced, QStringLiteral("Tailscale, LAN and manual override"));
+		report("route kind", RouteKind(console, tunnel) == QLatin1String("tailscale")
+			&& RouteKind(console, QStringLiteral("10.1.2.4")) == QLatin1String("lan")
+			&& RouteKind(tunnel, {}) == QLatin1String("tailscale")
+			&& RouteKind(QStringLiteral("203.0.113.10"), {}) == QLatin1String("internet")
+			&& RouteSource(QStringLiteral("203.0.113.10")).isEmpty()
+			&& RouteSource(QStringLiteral("127.0.0.1")).isEmpty(), QStringLiteral("subnet route, LAN, Tailscale, internet"));
 		// 20: ResolveLocation (incl. Tailscale IPv4/IPv6 ranges)
 		QString r1, r2, r3, r4, r5, r6, r7, r8, r9;
 		const bool a = ResolveLocationFor(1, QStringLiteral("abcd"), QString(), &r1);

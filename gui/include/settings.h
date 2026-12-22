@@ -577,6 +577,10 @@ class Settings : public QObject
 				const QString &source = {});
 		static bool IsLocalAddress(const QString &host);
 		static bool IsTailscaleAddress(const QString &host);
+		/// The address this PC would send from to reach the private address host (empty when unknown). Sends nothing.
+		static QString RouteSource(const QString &host);
+		/// How host is reached, whatever the Home/Away choice is: "tailscale", "lan" or "internet"
+		static QString RouteKind(const QString &host, const QString &source);
 		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,
 		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
 		static bool HomeAwaySelfTest();
