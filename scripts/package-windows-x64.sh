@@ -48,7 +48,7 @@ zip -r -9 "${STAGE}.zip" "$STAGE"
 unzip -tq "${STAGE}.zip"
 contents=$(unzip -Z1 "${STAGE}.zip")
 for file in chiaki.exe libcpp-steam-tools.dll COPYING THIRD-PARTY.md LICENSES/AGPL-3.0-only-OpenSSL.txt \
-  LICENSES/Apache-2.0.txt LICENSES/MIT.txt package-files.txt; do
+  LICENSES/Apache-2.0.txt LICENSES/MIT.txt package-files.txt Qt6Core.dll CHANGES-FORK.md; do
   grep -Fxq "$STAGE/$file" <<< "$contents" || { echo "Missing in the package: $file" >&2; exit 1; }
 done
 ls -lh "${STAGE}.zip" build/gui/chiaki.exe

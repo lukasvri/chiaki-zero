@@ -2,14 +2,14 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1 [-Package <folder>] [-Compression <Inno Setup value>] [-Part <name>]
 #
-# Needs Inno Setup 6.7 and the folder that scripts/package-windows-x64.sh makes. The small parts use made-up packages.
-# The test versions have their own AppId and name, install under build/installer-test and put their shortcuts there, so a
-# real installation, the desktop and the Start menu are left alone. Everything is removed again, also after a failure.
+# Needs Inno Setup 6.7.1 and the folder that scripts/package-windows-x64.sh makes. The small parts use made-up packages.
+# The test versions have an AppId and a name of their own in every run, install under build/installer-test and put their shortcuts there, so a
+# real installation, the desktop, the Start menu and other runs are left alone. Everything is removed again, also after a failure.
 #Requires -PSEdition Desktop
 param(
 	[string]$Package = 'Chiaki-Zero-Windows-x64',
 	[string]$Compression = 'lzma2/fast',
-	[string[]]$Part = @('RealPackage', 'OverInstall', 'FolderWithOtherFiles', 'OldWayIn', 'Shortcuts', 'RunningApp')
+	[string[]]$Part = @('RealPackage', 'OverInstall', 'FolderWithOtherFiles', 'Stopped', 'OldWayIn', 'Shortcuts', 'RunningApp')
 )
 $ErrorActionPreference = 'Stop'
 
@@ -19,20 +19,25 @@ if(-not [IO.Path]::IsPathRooted($Package)) { $Package = Join-Path $root $Package
 $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
 if(-not $iscc) { throw 'Inno Setup 6 is not installed.' }
 
-$appId = '7D0C7C0B-5B0E-4B53-9A35-6C6F0E3B9D11'
-$appName = 'Chiaki-Zero installer test'
+$appId = [guid]::NewGuid().ToString().ToUpper()
+$appName = 'Chiaki-Zero installer test ' + $appId.Substring(0, 8)
 $entryKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$appId}_is1"
 $work = Join-Path $root ("build\installer-test\Sm{0} spill {1}" -f [char]0xE5, $PID) # spaces and Norwegian letters
 $app = Join-Path $work 'app'
 $startMenu = Join-Path $work 'startmenu'
 $desktop = Join-Path $work 'desktop'
-$settingsKey = "HKCU:\Software\ChiakiInstallerTest$PID"
+# Stand-ins for what the app keeps outside its folder. Only a CI runner has no player's settings, so only there they have the
+# real names, and the test shows that the uninstaller leaves the real places alone.
+$onRunner = $env:GITHUB_ACTIONS -eq 'true'
+$settingsKey = if($onRunner) { 'HKCU:\Software\Chiaki\Chiaki' } else { "HKCU:\Software\ChiakiInstallerTest$PID" }
+$settingsFile = if($onRunner) { "$env:APPDATA\Chiaki\Chiaki\installer-test.ini" } else { "$work\Chiaki\installer-test.ini" }
+$settingsValue = 'installer-test'
 $started = New-Object Collections.ArrayList # processes to end if the test stops halfway
 $failed = New-Object Collections.ArrayList
 
 function Check([string]$Name, [bool]$Ok, $Details) {
 	if($Ok) { Write-Host "PASS  $Name"; return }
-	Write-Host "FAIL  $Name $(($Details | Select-Object -First 12) -join '; ')"
+	Write-Host "FAIL  $Name $(($Details | ForEach-Object { $_ } | Select-Object -First 12) -join '; ')"
 	[void]$failed.Add($Name)
 }
 
@@ -71,9 +76,9 @@ function New-FakePackage([string]$Version, [string[]]$Extra) {
 	$dir
 }
 
-function New-Setup([string]$From, [string]$Name, [string]$With = 'zip/1') {
+function New-Setup([string]$From, [string]$Name, [string]$With = 'zip/1', [string]$Script = $script) {
 	& $iscc /Q "/O$work" "/F$Name" "/DAppId=$appId" "/DAppName=$appName" "/DPackage=$From" "/DCompression=$With" `
-		"/DDefaultDir=$app" "/DStartMenuDir=$startMenu" "/DDesktopDir=$desktop" $script | Out-Host
+		"/DDefaultDir=$app" "/DStartMenuDir=$startMenu" "/DDesktopDir=$desktop" $Script | Out-Host
 	if($LASTEXITCODE -ne 0) { throw "Inno Setup could not build $Name" }
 	Join-Path $work "$Name.exe"
 }
@@ -175,6 +180,18 @@ public static class Win {
 	[DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
 	// What a pressed button tells its parent. BM_CLICK may do nothing while another window is active.
 	public static void Click(IntPtr h) { PostMessageW(GetParent(h), 0x111, IntPtr.Zero, h); }
+	// A list box: 0x18B count, 0x18A length and 0x189 text of a line, 0x186 select a line
+	public static string[] Lines(IntPtr h) {
+		IntPtr r; SendMessageTimeoutW(h, 0x18B, IntPtr.Zero, null, 2, 1000, out r);
+		var lines = new string[(int)r];
+		for(int i = 0; i < lines.Length; i++) { var s = new StringBuilder(1024); SendMessageTimeoutW(h, 0x189, (IntPtr)i, s, 2, 1000, out r); lines[i] = s.ToString(); }
+		return lines;
+	}
+	// Space on a line of a list with check boxes
+	public static void Toggle(IntPtr h, int line) {
+		IntPtr r; SendMessageTimeoutW(h, 0x186, (IntPtr)line, null, 2, 1000, out r);
+		PostMessageW(h, 0x100, (IntPtr)0x20, IntPtr.Zero); PostMessageW(h, 0x101, (IntPtr)0x20, IntPtr.Zero);
+	}
 	public static void Close(IntPtr h) { PostMessageW(h, 0x10, IntPtr.Zero, IntPtr.Zero); }
 }
 '@
@@ -209,11 +226,22 @@ function Stop-Wizard($Wizard) {
 }
 
 # Presses the default button on every page until the installer has ended. While it installs that would be Cancel.
-function Complete-Wizard($Wizard) {
+# @param Untick the start of the line whose tick is taken away on the page with check boxes
+function Complete-Wizard($Wizard, [string]$Untick) {
 	$owner = [Win]::Pid($Wizard)
+	$script:choices = $null # the lines of that page, if there was one
+	$script:lastPage = ''
 	Wait-For {
 		$button = [Win]::DefaultButton($Wizard)
-		$busy = [Win]::Children($Wizard) | Where-Object { [Win]::Class($_) -eq 'TNewProgressBar' }
+		$parts = [Win]::Children($Wizard)
+		$busy = $parts | Where-Object { [Win]::Class($_) -eq 'TNewProgressBar' }
+		$list = $parts | Where-Object { [Win]::Class($_) -eq 'TNewCheckListBox' } | Select-Object -First 1
+		if($list -and -not $script:choices) {
+			$script:choices = [Win]::Lines($list)
+			for($i = 0; $Untick -and $i -lt $choices.Count; $i++) { if($choices[$i] -like "$Untick*") { [Win]::Toggle($list, $i); Start-Sleep -Milliseconds 300 } }
+		}
+		$text = ($parts | Where-Object { [Win]::Class($_) -eq 'TNewStaticText' } | ForEach-Object { [Win]::Text($_) }) -join ' '
+		if($text) { $script:lastPage = $text }
 		if($button -ne [IntPtr]::Zero -and -not $busy) { [Win]::Click($button); Start-Sleep -Milliseconds 300 }
 		-not (Get-Process -Id $owner -ErrorAction SilentlyContinue)
 	} 60
@@ -221,10 +249,17 @@ function Complete-Wizard($Wizard) {
 
 # --- What the apps do -----------------------------------------------------------------------------------------------------
 
+# WriteManifest in gui/src/updateinstall.cpp
+function Write-Manifest([string]$Dir, [string]$State, [string[]]$Replaced, [string[]]$Added) {
+	$list = { param($files) '[' + ((@($files | Where-Object { $_ }) | ForEach-Object { "`n        `"$_`"" }) -join ',') + "`n    ]" }
+	Write-File "$Dir\manifest.json" "{`n    `"added`": $(& $list $Added),`n    `"replaced`": $(& $list $Replaced),`n    `"state`": `"$State`",`n    `"version`": `"1.0.0`"`n}`n"
+}
+
 # The folder after an update from inside the app, see UpdateFolder in gui/src/updateinstall.cpp
 function Invoke-InAppUpdate([string]$From, [string]$To) {
 	$new = Get-Tree $To
-	foreach($rel in (Get-Tree $From).Keys) {
+	$old = Get-Tree $From
+	foreach($rel in $old.Keys) {
 		[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$app\previous-version\$rel"))
 		[IO.File]::Move("$app\$rel", "$app\previous-version\$rel")
 	}
@@ -232,7 +267,7 @@ function Invoke-InAppUpdate([string]$From, [string]$To) {
 		[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$app\$rel"))
 		[IO.File]::Copy("$To\$rel", "$app\$rel")
 	}
-	Write-File "$app\previous-version\manifest.json" '{ "state": "complete", "version": "1.0.0", "replaced": [], "added": [] }'
+	Write-Manifest "$app\previous-version" 'complete' @($old.Keys) @($new.Keys | Where-Object { -not $old.ContainsKey($_) })
 	Write-File "$app\.update.lock" '1234'
 }
 
@@ -290,7 +325,9 @@ function Remove-Test {
 		if($entry.InstallLocation) { [void](Invoke-Uninstall $entry.InstallLocation.TrimEnd('\')) }
 		if(Test-Path $entryKey) { Remove-Item $entryKey -Recurse }
 	}
-	if(Test-Path $settingsKey) { Remove-Item $settingsKey -Recurse }
+	if((Test-Path $settingsKey) -and $onRunner) { Remove-ItemProperty $settingsKey $settingsValue -ErrorAction SilentlyContinue }
+	elseif(Test-Path $settingsKey) { Remove-Item $settingsKey -Recurse }
+	if(Test-Path -LiteralPath $settingsFile) { Remove-Item -LiteralPath $settingsFile }
 }
 
 function Test-RealPackage {
@@ -338,6 +375,18 @@ function Test-UninstallQuestion {
 	Check '7 and a no changes nothing' ($ended -and (Test-Path "$app\chiaki.exe") -and (Get-Entry)) ''
 }
 
+# The log below does not show what a script deletes with its own commands. So the script may not name any other place at all.
+function Test-NamesNothingOutside {
+	$source = ([IO.File]::ReadAllLines($script) | Where-Object { $_ -notmatch '^\s*(;|//)' }) -join "`n"
+	$constants = [regex]::Matches($source, '\{([a-z][a-z0-9]*)[}:]') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+	$bad = @($constants | Where-Object { $_ -notin 'app', 'tmp', 'src', 'srcexe', 'localappdata', 'userprograms', 'userdesktop', 'cm' } | ForEach-Object { "{$_}" })
+	$bad += @([regex]::Matches($source, '(?i)\{(localappdata|userprograms|userdesktop)\}[^"]*') | ForEach-Object { $_.Value } | Where-Object { $_ -notin '{localappdata}\Programs\Chiaki-Zero', '{userprograms}', '{userdesktop}' })
+	$bad += @([regex]::Matches($source, '(?i)\b(Reg(Delete|Write)\w*|GetEnv|GetShellFolder\w*|ShellExec\w*|CreateOleObject|DeleteIniSection|\[(Registry|INI|UninstallRun|UninstallDelete)\])') | ForEach-Object { $_.Value })
+	$bad += @([regex]::Matches($source, '(?i)\b(DelTree|DeleteFile|RemoveDir)\(([^)]*)') | ForEach-Object { $_.Groups[2].Value } | Where-Object { $_ -notmatch '^(App|Dir|Folder|Path|Setup)\b|^ExtractFilePath\(Path$' })
+	$bad += @([regex]::Matches($source, "'(Software[^']*)'") | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -ne 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppId}}_is1' })
+	Check '7 the installer names no other folder or registry key' ($bad.Count -eq 0 -and $constants.Count) $bad
+}
+
 function Test-OverInstall {
 	$own = @{ 'notes/mine.txt' = 'mine'; 'qml/A/mine.qml' = 'mine too' }
 	[void](Invoke-Setup $setup1)
@@ -369,16 +418,17 @@ function Test-OverInstall {
 	Write-File "$app\previous-version-20260102-030405\mine.txt" 'mine'
 	Write-File "$app\previous-version-20260102-030405\Qt6Core.dll" 'old'
 	Write-File "$app\previous-versions\README.md" 'a folder of the player with a similar name'
-	New-Item $settingsKey -Force | Out-Null
-	Set-ItemProperty $settingsKey 'console' 'kept'
-	Write-File "$work\Chiaki\settings.ini" 'kept'
+	if(-not (Test-Path $settingsKey)) { New-Item $settingsKey -Force | Out-Null }
+	Set-ItemProperty $settingsKey $settingsValue 'kept'
+	Write-File $settingsFile 'kept'
 	$expected = Join-Tree $ownTree @{}
 	(Get-Tree $app).GetEnumerator() | Where-Object { $_.Key -match 'mine\.|my copy|previous-versions' } | ForEach-Object { $expected[$_.Key] = $_.Value }
 	$log = Invoke-Uninstall
 	Check-Tree "4 uninstall leaves nothing but the player's own files" $expected $app
 	Check '4 no entry in Installed apps' (-not (Get-Entry)) ''
 	Check '4 the uninstaller itself is gone' (@(Get-ChildItem $app -Filter 'unins*').Count -eq 0) ''
-	Check '7 the settings are left alone' ((Get-ItemProperty $settingsKey).console -eq 'kept' -and (Test-Path "$work\Chiaki\settings.ini")) ''
+	Check "7 the settings are left alone$(if(-not $onRunner) { ' (stand-ins here, the real places on the CI runner)' })" ((Get-ItemProperty $settingsKey).$settingsValue -eq 'kept' -and (Test-Path -LiteralPath $settingsFile)) ''
+	Test-NamesNothingOutside
 	# Everything the uninstaller says it deletes has to be in the folder, a shortcut of the test or its own copy in TEMP
 	$outside = @($log | Where-Object { $_ -match 'Deleting (file|directory): (.+)$' } | ForEach-Object { $Matches[2] } |
 		Where-Object { -not $_.StartsWith($app, 'OrdinalIgnoreCase') -and -not $_.StartsWith($startMenu, 'OrdinalIgnoreCase') -and -not $_.StartsWith($desktop, 'OrdinalIgnoreCase') })
@@ -398,6 +448,52 @@ function Test-OverInstall {
 	Write-File "$app\.update-staging\unpacked\Chiaki-Zero-Windows-x64\package-files.txt" ([IO.File]::ReadAllText("$package2\package-files.txt"))
 	[void](Invoke-Uninstall)
 	Check '4 uninstall after an interrupted update' (-not (Test-Path $app)) (Get-Tree $app).Keys
+
+	# An update from inside the app did not start, and undoing it failed at its first file. The app would try again.
+	[void](Invoke-Setup $setup1)
+	Invoke-InAppUpdate $package1 $package2
+	[IO.Directory]::Move("$app\previous-version", "$app\previous-version.new")
+	Write-Manifest "$app\previous-version.new" 'undoing' @($tree1.Keys) @('new.dll', 'new/dir/new.txt')
+	Write-File "$app\previous-version.new\manifest.json.aB3dE6" ''
+	Write-File "$app\.update-staging\undone-0\chiaki.exe" 'aside'
+	[void](Invoke-Setup $setup2)
+	Check '3 the old update is over after installing' (-not (Get-Item "$app\previous-version.new\manifest.json*") -and -not (Test-Path "$app\.update-staging")) ''
+	$tree = Get-Tree $app
+	Check '3 and the old version is still there' ($tree['previous-version.new/chiaki.exe'] -eq $tree1['chiaki.exe'] -and $tree['chiaki.exe'] -eq $tree2['chiaki.exe']) ''
+	[void](Invoke-Uninstall)
+	Check '4 uninstall after that' (-not (Test-Path $app)) (Get-Tree $app).Keys
+
+	# The way back that the README describes
+	foreach($way in 'uninstall', 'install over') {
+		[void](Invoke-Setup $setup1)
+		Invoke-InAppUpdate $package1 $package2
+		Copy-Item "$app\previous-version\*" $app -Recurse -Force
+		if($way -eq 'install over') {
+			Write-File "$app\previous-version\mine.txt" 'mine' # so that the uninstaller has to leave the folder
+			[void](Invoke-Setup $setup1)
+			$left = @('new.dll', 'new', 'manifest.json') | Where-Object { Test-Path "$app\$_" }
+			Check '3 over a previous version that the player copied back' (-not $left) $left
+			Remove-Item "$app\previous-version\mine.txt"
+		}
+		[void](Invoke-Uninstall)
+		Check "4 uninstall after copying the previous version back ($way)" (-not (Test-Path $app)) (Get-Tree $app).Keys
+	}
+	# A manifest.json of the player's own
+	[void](Invoke-Setup $setup1)
+	Write-File "$app\manifest.json" '{ "name": "my web page", "version": "1" }'
+	[void](Invoke-Uninstall)
+	Check "4 uninstall keeps a manifest.json of the player's own" (Test-Path "$app\manifest.json") ''
+	if(Test-Path $app) { Remove-Item $app -Recurse }
+
+	# Restored from a backup
+	[void](Invoke-Setup $setup1)
+	foreach($f in 'chiaki.exe', 'Qt6Core.dll', 'old-only.dll') { (Get-Item "$app\$f").IsReadOnly = $true }
+	$code = Invoke-Setup $setup2
+	Check '3 over read-only files' ($code -eq 0 -and -not (Compare-Tree $tree2 (Get-Tree $app))) @("exit code $code", (Compare-Tree $tree2 (Get-Tree $app)))
+	Invoke-InAppUpdate $package2 $package1
+	foreach($f in 'chiaki.exe', 'Qt6Core.dll', 'old-only.dll', 'previous-version\new.dll') { (Get-Item "$app\$f").IsReadOnly = $true }
+	[void](Invoke-Uninstall)
+	Check '4 uninstall read-only files' (-not (Test-Path $app)) (Get-Tree $app).Keys
 }
 
 function Test-FolderWithOtherFiles {
@@ -418,6 +514,37 @@ function Test-FolderWithOtherFiles {
 	Check "5 the player's own README.md is not replaced" ($code -ne 0 -and -not (Get-Entry)) "exit code $code"
 	Check-Tree '5 nothing is changed then' $before $dir
 	if(Get-Entry) { [void](Invoke-Uninstall $dir) }
+
+	# The same in a folder where a file of the player's has the name of the package's list
+	$dir = Join-Path $work 'my project'
+	Write-File "$dir\package-files.txt" "src/main.c`nthesis.docx`nREADME.md"
+	foreach($f in 'src\main.c', 'thesis.docx') { Write-File "$dir\$f" 'mine' }
+	$before = Get-Tree $dir
+	$code = Invoke-Setup $setup1 "`"/DIR=$dir`""
+	Check "5 a package-files.txt of the player's own is not a list" ($code -ne 0 -and -not (Get-Entry)) "exit code $code"
+	Check-Tree '5 nothing is changed then either' $before $dir
+	if(Get-Entry) { [void](Invoke-Uninstall $dir) }
+
+	# A file of the player gets the name of a file that only a newer version has
+	$dir = Join-Path $work 'my things'
+	Remove-Item "$dir\README.md"
+	Write-File "$dir\new.dll" 'mine'
+	Write-File "$dir\new.dll.old1" 'mine too'
+	[void](Invoke-Setup $setup1 "`"/DIR=$dir`"")
+	$code = Invoke-Setup $setup2 "`"/DIR=$dir`""
+	$new = (Get-Tree $dir)['new.dll'] -eq $tree2['new.dll']
+	[void](Invoke-Uninstall $dir)
+	Check "5 a newer version does not replace the player's file" ($code -eq 0 -and $new -and -not (Test-Path "$dir\new.dll") -and
+		(Get-Content "$dir\new.dll.old2" -ErrorAction SilentlyContinue) -eq 'mine' -and (Get-Content "$dir\new.dll.old1") -eq 'mine too') @("exit code $code", (Get-Tree $dir).Keys)
+
+	# A player who has moved the folder to another drive
+	[void][IO.Directory]::CreateDirectory("$work\other drive")
+	New-Item -ItemType Junction "$work\junction" -Target "$work\other drive" | Out-Null
+	$code = Invoke-Setup $setup1 "`"/DIR=$work\junction\inst`""
+	$there = -not (Compare-Tree $tree1 (Get-Tree "$work\other drive\inst"))
+	[void](Invoke-Uninstall "$work\junction\inst")
+	Check '5 install and uninstall through a junction' ($code -eq 0 -and $there -and -not (Test-Path "$work\other drive\inst")) "exit code $code"
+	[IO.Directory]::Delete("$work\junction") # the link, not what it points to
 
 	# A list that wants more than the folder
 	$victims = Join-Path $work 'victims'
@@ -440,6 +567,69 @@ function Test-FolderWithOtherFiles {
 	}
 }
 
+# Starts a setup that can't write one of its files, because a folder has that name
+# @param Kill end it at that point, like a PC that is switched off. Otherwise it stops by itself.
+# @return the exit code
+function Invoke-StuckSetup([string]$Setup, [string]$At, [switch]$Kill) {
+	[void][IO.Directory]::CreateDirectory("$app\$At")
+	if(-not $Kill) { Invoke-Setup $Setup }
+	else {
+		$p = Start-Process $Setup '/SILENT', '/NORESTART' -PassThru
+		[void]$started.Add($p.Id)
+		$ours = { @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $p.Id -and "$($_.CommandLine)".Contains($Setup) } | ForEach-Object { [int]$_.ProcessId }) }
+		$asks = Wait-For { $ids = & $ours; [Win]::Top() | Where-Object { [int][Win]::Pid($_) -in $ids -and (Get-Buttons $_).Count } }
+		$script:canCancel = @(Get-Wizards | Where-Object { [int][Win]::Pid($_) -in (& $ours) } | ForEach-Object { [Win]::Children($_) } | Where-Object { [Win]::Class($_) -eq 'TNewButton' }).Count -ne 0
+		foreach($id in (& $ours) + $p.Id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+		[void](Wait-For { -not (Get-Process -Id ((& $ours) + $p.Id) -ErrorAction SilentlyContinue) } 10)
+		if(-not $asks) { throw "$Setup did not stop at $At" }
+	}
+	[IO.Directory]::Delete("$app\$At")
+}
+
+function Test-Stopped {
+	# Before the package's own list and Qt6Core.dll are there
+	Invoke-StuckSetup $setup2 'new.dll' -Kill
+	Check '10 a first installation that is killed leaves a part' ((Test-Path "$app\chiaki.exe") -and -not (Test-Path "$app\package-files.txt") -and -not (Get-Entry)) (Get-Tree $app).Keys
+	Write-File "$app\is-LP6DJ1SKF9.tmp" 'half' # Inno Setup's name for a file it is copying
+	Check '10 the player can not cancel while files are replaced' (-not $canCancel) ''
+	$code = Invoke-Setup $setup2
+	Check '10 the same setup finishes it' ($code -eq 0 -and -not (Compare-Tree $tree2 (Get-Tree $app))) @("exit code $code", (Compare-Tree $tree2 (Get-Tree $app)))
+	[void](Invoke-Uninstall)
+	Check '10 and it can be uninstalled' (-not (Test-Path $app)) (Get-Tree $app).Keys
+
+	$code = Invoke-StuckSetup $setup2 'new.dll'
+	Check '10 a first installation that fails leaves nothing' ($code -ne 0 -and -not (Get-Entry) -and (Get-Tree $app).Count -eq 0) @("exit code $code", (Get-Tree $app).Keys)
+	if(Test-Path $app) { Remove-Item $app -Recurse }
+
+	# After the list of the old version was replaced. The copy was updated inside the app, so Inno Setup does not know old-only.dll.
+	foreach($way in 'install again', 'uninstall') {
+		[void](Invoke-Setup $setup2)
+		Invoke-InAppUpdate $package2 $package1
+		Write-File "$app\mine.txt" 'mine'
+		Invoke-StuckSetup $setup2 'new/dir/new.txt' -Kill
+		Check "10 an update is killed after the list was replaced ($way)" ((Get-Tree $app)['package-files.txt'] -eq $tree2['package-files.txt'] -and (Test-Path "$app\old-only.dll")) ''
+		if($way -eq 'install again') {
+			[void](Invoke-Setup $setup2)
+			$tree = Get-Tree $app
+			foreach($k in @($tree.Keys)) { if($k -match '^(previous-version/|\.update|mine\.txt)') { $tree.Remove($k) } }
+			$diff = @(Compare-Tree $tree2 $tree)
+			Check '10 the next one still removes the files of the old version' ($diff.Count -eq 0) $diff
+		}
+		[void](Invoke-Uninstall)
+		$diff = @((Get-Tree $app).Keys | Where-Object { $_ -ne 'mine.txt' })
+		Check "10 uninstall after that leaves only the player's file ($way)" ($diff.Count -eq 0 -and (Test-Path "$app\mine.txt")) $diff
+		if(Test-Path $app) { Remove-Item $app -Recurse }
+	}
+
+	[void](Invoke-Setup $setup1)
+	$code = Invoke-StuckSetup $setup2 'new/dir/new.txt'
+	Check '10 an update that fails says that it has to be run again' ($code -ne 0 -and
+		[bool](Select-String (Join-Path $work "log-$logs-setup.txt") -Pattern 'did not finish.*Run this installer again' -Quiet)) "exit code $code"
+	$code = Invoke-Setup $setup2
+	Check '10 which repairs it' ($code -eq 0 -and -not (Compare-Tree $tree2 (Get-Tree $app))) @("exit code $code", (Compare-Tree $tree2 (Get-Tree $app)))
+	[void](Invoke-Uninstall)
+}
+
 function Test-OldWayIn {
 	$old = Join-Path $work 'old copy'
 	New-FakeExe "$old\chiaki.exe" '2.2.0'
@@ -450,7 +640,11 @@ function Test-OldWayIn {
 		Check "6 the old version is back in its folder $When" ((Get-Tree $old)['chiaki.exe'] -eq $oldExe -and (Test-Path "$old\chiaki.exe.bak-20250101-000000")) (Get-ChildItem $old | ForEach-Object { "$($_.Name) $($_.Length)" })
 	}
 
-	Invoke-OldUpdater $setup1 $old
+	# Without a language for this PC, because Inno Setup's question about it would come first
+	$source = [IO.File]::ReadAllText($script).Replace('..\gui\', "$root\gui\")
+	$source = [regex]::Replace($source, '(?m)^Name: "(?!japanese|korean)\w+"; MessagesFile.*\r?\n', '')
+	[IO.File]::WriteAllText("$work\two-languages.iss", $source)
+	Invoke-OldUpdater (New-Setup $package1 'two-languages' -Script "$work\two-languages.iss") $old
 	$wizard = Wait-Wizard
 	Check '6 the old updater opens the installer' ([bool]$wizard) 'no window'
 	if(-not $wizard) { return }
@@ -471,6 +665,7 @@ function Test-OldWayIn {
 	Invoke-OldUpdater $setup1 $old
 	$wizard = Wait-Wizard
 	Check '6 the installer goes through page by page' ((Complete-Wizard $wizard) -and (Test-Path "$app\chiaki.exe")) ''
+	Check '6 the last page says where the old copy is' ($lastPage -like "*old copy is still in $old*") $lastPage
 	Test-OldVersion 'after installing'
 	Check '6 it starts the new version at the end' (Wait-For { Test-Path "$app\started.txt" } 10) ''
 	$setups = @(Get-ChildItem $old -Filter *.exe | Where-Object { $_.Name -ne 'chiaki.exe' })
@@ -502,6 +697,19 @@ function Test-Shortcuts {
 	Check '8 shortcuts are gone after uninstalling' ((Get-Shortcuts) -eq '' -and -not (Test-Path $app)) (Get-Shortcuts)
 	Test-Choice 'none on a new PC' '/TASKS=""' ''
 	[void](Invoke-Uninstall)
+
+	# The same with the mouse
+	function Test-ChoicePage([string]$Name, [string]$Untick, [string]$Expected) {
+		Start-Process $setup1 '/LANG=english'
+		$ended = Complete-Wizard (Wait-Wizard) $Untick
+		$found = Get-Shortcuts
+		Check "8 wizard: $Name" ($ended -and ($choices -join '|') -eq 'Start menu shortcut|Desktop shortcut' -and $found -eq $Expected) "ended $ended, choices '$($choices -join '|')', found '$found', expected '$Expected'"
+	}
+	Test-ChoicePage 'a tick taken away' 'Desktop' 'start'
+	Test-ChoicePage 'the choice is remembered, and shown again' '' 'start'
+	Test-ChoicePage 'the other tick taken away' 'Start' ''
+	[void](Invoke-Uninstall)
+	if(Test-Path $app) { Remove-Item $app -Recurse }
 }
 
 function Test-RunningApp {
@@ -559,12 +767,33 @@ function Test-RunningApp {
 	Check '9 the player can stop if the app can not be closed' ($ended -and -not $p.HasExited) "ended: $ended, app closed: $($p.HasExited)"
 	Check-Tree '9 which leaves the old version whole' $before $app
 	if(-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
+
+	# The app is started while the uninstaller asks its question
+	Remove-Item "$app\started.txt" -ErrorAction SilentlyContinue
+	Start-Process "$app\unins000.exe" '/LANG=english'
+	$find = { [Win]::Top() | Where-Object { [Win]::Text($_) -like "$appName*" -and (Get-Buttons $_).Count } | Select-Object -First 1 }
+	[void](Wait-For { & $find } 15)
+	$question = & $find
+	$owner = [Win]::Pid($question)
+	$p = Start-Process "$app\chiaki.exe" --stay -PassThru
+	[void]$started.Add($p.Id)
+	[void](Wait-For { Test-Path "$app\started.txt" } 10)
+	$before = Get-Tree $app
+	[Win]::Click((Get-Buttons $question)[-1]) # Yes
+	$next = { [Win]::Top() | Where-Object { $_ -ne $question -and [Win]::Pid($_) -eq $owner -and (Get-Buttons $_).Count } | Select-Object -First 1 }
+	[void](Wait-For { & $next } 15)
+	$box = & $next
+	$text = if($box) { ([Win]::Children($box) | ForEach-Object { [Win]::Text($_) }) -join ' ' }
+	if($box) { [Win]::Click((Get-Buttons $box)[0]) } # Cancel
+	$ended = Wait-For { -not (Get-Process -Id $owner -ErrorAction SilentlyContinue) } 15
+	Check '9 the uninstaller looks again after its question' ($ended -and $text -like '*currently running*' -and -not $p.HasExited -and (Get-Entry)) "ended: $ended, text: $text"
+	Check-Tree '9 and changes nothing' $before $app
+	if(-not $p.HasExited) { $p.Kill(); $p.WaitForExit() }
 	[void](Invoke-Uninstall)
 	if(Test-Path $app) { Remove-Item $app -Recurse }
 }
 
 if(-not (Test-Path "$Package\package-files.txt")) { throw "No package in $Package. Make it with scripts/package-windows-x64.sh." }
-if(Get-Entry) { throw "A test version is still installed: $((Get-Entry).InstallLocation). Uninstall '$appName' first." }
 $time = [Diagnostics.Stopwatch]::StartNew()
 try {
 	$id = [regex]::Match([IO.File]::ReadAllText($script), '#define AppId "([0-9A-F-]{36})"').Groups[1].Value

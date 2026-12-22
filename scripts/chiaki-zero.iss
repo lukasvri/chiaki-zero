@@ -1,4 +1,4 @@
-; The Windows installer, Chiaki-Zero-Setup.exe. Needs Inno Setup 6.7 and the folder that scripts/package-windows-x64.sh
+; The Windows installer, Chiaki-Zero-Setup.exe. Needs Inno Setup 6.7.1 and the folder that scripts/package-windows-x64.sh
 ; makes in the repository root:
 ;
 ;   ISCC.exe scripts\chiaki-zero.iss
@@ -51,7 +51,14 @@ DefaultDirName={#DefaultDir}
 DisableProgramGroupPage=yes
 ; The app does not tell Windows how to start it again, and the last page offers it
 RestartApplications=no
-ShowLanguageDialog=auto
+; Inno Setup does not put replaced files back, so stopping halfway would leave files of two versions
+AllowCancelDuringInstall=no
+; It protects installers that run as administrator. This one never does, and the player may have moved the folder to another
+; drive with a junction.
+RedirectionGuard=no
+; The question would come before InitializeSetup, which has to run also when the player cancels. Without it the installer is
+; in English if Windows has a language that is not below.
+ShowLanguageDialog=no
 WizardStyle=modern dynamic
 SetupIconFile=..\gui\chiaking.ico
 OutputDir=..
@@ -62,6 +69,7 @@ LZMAUseSeparateProcess=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"
 Name: "armenian"; MessagesFile: "compiler:Languages\Armenian.isl"
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "bulgarian"; MessagesFile: "compiler:Languages\Bulgarian.isl"
@@ -85,6 +93,9 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "slovak"; MessagesFile: "compiler:Languages\Slovak.isl"
 Name: "slovenian"; MessagesFile: "compiler:Languages\Slovenian.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "swedish"; MessagesFile: "compiler:Languages\Swedish.isl"
+Name: "tamil"; MessagesFile: "compiler:Languages\Tamil.isl"
+Name: "thai"; MessagesFile: "compiler:Languages\Thai.isl"
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "ukrainian"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
@@ -102,10 +113,14 @@ Name: "desktopicon"; Description: "Desktop shortcut"
 Type: files; Name: "{#StartMenuDir}\{#AppName}.lnk"; Tasks: not startmenuicon; Check: MadeBefore('startmenuicon')
 Type: files; Name: "{#DesktopDir}\{#AppName}.lnk"; Tasks: not desktopicon; Check: MadeBefore('desktopicon')
 
+[Dirs]
+; Or it would stay, empty, if an installation that was stopped had made it
+Name: "{app}"; Flags: uninsalwaysuninstall
+
 [Files]
 ; First, because PrepareToInstall reads it before anything is installed
 Source: "{#Package}\package-files.txt"; Flags: dontcopy
-Source: "{#Package}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Package}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs overwritereadonly uninsremovereadonly; BeforeInstall: BeforeFile
 
 [Icons]
 Name: "{#StartMenuDir}\{#AppName}"; Filename: "{app}\chiaki.exe"; Tasks: startmenuicon
@@ -118,13 +133,26 @@ Filename: "{app}\chiaki.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flag
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppId}}_is1';
   FileList = 'package-files.txt';
+  // Names every file that may be the package's while the installer replaces them. It stays only if the installer is stopped,
+  // and then the next one, or the uninstaller, knows what to clean up.
+  UnfinishedList = '.chiaki-zero-setup.txt';
+  UnfinishedMark = ': the installation is not finished'; // no path has a colon there
 
 var
   FilesBefore: TArrayOfString;
+  Copying, Finished, Resumed: Boolean;
 
 // RenameFile() refuses to rename the running installer
 function MoveFileEx(ExistingName, NewName: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall setuponly';
+function CreateFile(Name: String; Access, Share: Cardinal; Security: THandle; Disposition, Flags: Cardinal; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+function GetFileAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+function SetFileAttributes(Name: String; Attributes: Cardinal): Boolean;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
 
 function MadeBefore(Task: String): Boolean;
 var
@@ -178,15 +206,81 @@ begin
     Lines[Before + I] := More[I];
 end;
 
+// Only a list that names what every version has is ours. Others may use the same file name.
+procedure AddOwnList(var Lines: TArrayOfString; FileName: String);
+var
+  List: TArrayOfString;
+  I, Known: Integer;
+begin
+  AddLines(List, FileName);
+  Known := 0;
+  for I := 0 to GetArrayLength(List) - 1 do
+    if (List[I] = 'chiaki.exe') or (List[I] = 'Qt6Core.dll') or (List[I] = 'CHANGES-FORK.md') or (List[I] = FileList) then
+      Known := Known + 1;
+  if Known >= 4 then
+    AddLines(Lines, FileName);
+end;
+
+// The updater's manifest, see WriteManifest in gui/src/updateinstall.cpp
+function ReadManifest(FileName: String; var Text: String): Boolean;
+var
+  Content: AnsiString;
+begin
+  Result := LoadStringFromFile(FileName, Content);
+  Text := String(Content);
+  Result := Result and (Pos('"added"', Text) > 0) and (Pos('"replaced"', Text) > 0) and (Pos('"state"', Text) > 0);
+end;
+
+// The files an update added. No list in the folder names them once the player has copied the previous version back.
+procedure AddAdded(var Lines: TArrayOfString; FileName: String);
+var
+  Text: String;
+  I: Integer;
+begin
+  if not ReadManifest(FileName, Text) then
+    exit;
+  Delete(Text, 1, Pos('"added"', Text) + Length('"added"') - 1);
+  Text := Copy(Text, 1, Pos(']', Text));
+  while Pos('"', Text) > 0 do
+  begin
+    Delete(Text, 1, Pos('"', Text));
+    I := GetArrayLength(Lines);
+    SetArrayLength(Lines, I + 1);
+    Lines[I] := Copy(Text, 1, Pos('"', Text) - 1);
+    Delete(Text, 1, Pos('"', Text));
+  end;
+end;
+
+function Unfinished(App: String): Boolean;
+var
+  Lines: TArrayOfString;
+begin
+  AddLines(Lines, App + '\' + UnfinishedList);
+  Result := (GetArrayLength(Lines) > 0) and (Lines[0] = UnfinishedMark);
+end;
+
 // The package's files in the app's folder. An update that stopped halfway leaves files of two versions there.
 procedure ReadFileList(App: String; var Lines: TArrayOfString);
 begin
-  AddLines(Lines, App + '\' + FileList);
+  AddOwnList(Lines, App + '\' + FileList);
+  if Unfinished(App) then
+    AddLines(Lines, App + '\' + UnfinishedList);
+  AddAdded(Lines, App + '\previous-version\manifest.json');
   if DirExists(App + '\previous-version.new') then
   begin
-    AddLines(Lines, App + '\previous-version.new\' + FileList);
-    AddLines(Lines, App + '\.update-staging\unpacked\Chiaki-Zero-Windows-x64\' + FileList);
+    AddOwnList(Lines, App + '\previous-version.new\' + FileList);
+    AddOwnList(Lines, App + '\.update-staging\unpacked\Chiaki-Zero-Windows-x64\' + FileList);
+    AddAdded(Lines, App + '\previous-version.new\manifest.json');
   end;
+end;
+
+// Windows neither opens a read-only file for writing nor deletes it
+// @return the attributes before
+function MakeWritable(Path: String): Cardinal;
+begin
+  Result := GetFileAttributes(Path);
+  if Result and FILE_ATTRIBUTE_READONLY <> 0 then
+    SetFileAttributes(Path, Result and not FILE_ATTRIBUTE_READONLY);
 end;
 
 // Deletes the listed files that are not in Keep, and the folders that are empty after that
@@ -201,6 +295,7 @@ begin
       if FileExists(Path) then
       begin
         Log('Deleting file: ' + Path);
+        MakeWritable(Path);
         DeleteFile(Path);
       end;
       Folder := ExtractFileDir(Path);
@@ -210,6 +305,34 @@ begin
         Folder := ExtractFileDir(Folder);
       end;
     end;
+end;
+
+// Inno Setup gives a file its name when it is complete. One that was being copied when the installer was stopped keeps this one.
+procedure DeleteHalfCopied(Dir: String; Lines: TArrayOfString);
+var
+  I: Integer;
+  Path: String;
+begin
+  for I := 0 to GetArrayLength(Lines) - 1 do
+    if ListedPath(Dir, Lines[I], Path) then
+      DelTree(ExtractFilePath(Path) + 'is-??????????.tmp', False, True, False);
+end;
+
+// What the app's own updater needs only until an update is finished or undone. The app would still undo it, over the files of
+// another version. What is in previous-version.new stays; the app gives it a name with a date.
+procedure ForgetUpdate(App: String);
+var
+  Text: String;
+begin
+  if not IsLink(App + '\previous-version.new') then
+  begin
+    DeleteFile(App + '\previous-version.new\manifest.json');
+    DelTree(App + '\previous-version.new\manifest.json.??????', False, True, False);
+  end;
+  DelTree(App + '\.update-staging', True, True, True);
+  // Copied there with the rest of previous-version by a player who wanted that version back
+  if ReadManifest(App + '\manifest.json', Text) then
+    DeleteFile(App + '\manifest.json');
 end;
 
 // ---- Installing ----
@@ -265,16 +388,20 @@ end;
 // Files of a running program can't be opened for writing
 function InUse(Path: String): Boolean;
 var
-  Stream: TFileStream;
+  Handle: THandle;
+  Attributes: Cardinal;
 begin
   Result := False;
-  if FileExists(Path) then
-    try
-      Stream := TFileStream.Create(Path, $42); // read and write, others may do the same
-      Stream.Free;
-    except
-      Result := True;
-    end;
+  if not FileExists(Path) then
+    exit;
+  Attributes := MakeWritable(Path);
+  Handle := CreateFile(Path, $C0000000 { read and write }, 3 { others may do the same }, 0, 3 { only if it exists }, 0, 0);
+  if Handle = THandle(-1) then
+    Result := DLLGetLastError = 32 // ERROR_SHARING_VIOLATION
+  else
+    CloseHandle(Handle);
+  if Attributes and FILE_ATTRIBUTE_READONLY <> 0 then
+    SetFileAttributes(Path, Attributes);
 end;
 
 // The player may have renamed chiaki.exe, but it always loads this library
@@ -283,38 +410,121 @@ begin
   Result := InUse(App + '\chiaki.exe') or InUse(App + '\Qt6Core.dll');
 end;
 
-// Whether a copy of Chiaki-Zero is in the folder: installed, or unzipped from a release
-function IsOwnFolder(App: String): Boolean;
+// Earlier releases had no list of their files
+function UnzippedWithoutList(App: String; Own: TArrayOfString): Boolean;
+begin
+  Result := (GetArrayLength(Own) = 0) and FileExists(App + '\Qt6Core.dll') and FileExists(App + '\CHANGES-FORK.md');
+end;
+
+// Whether a copy of Chiaki-Zero is in the folder: installed, unzipped from a release, or both only halfway
+function IsOwnFolder(App: String; Own: TArrayOfString): Boolean;
 var
   Installed: String;
 begin
-  Result := (RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Installed) and
-      (CompareText(RemoveBackslashUnlessRoot(Installed), App) = 0)) or
-    FileExists(App + '\' + FileList) or
-    (FileExists(App + '\Qt6Core.dll') and FileExists(App + '\CHANGES-FORK.md'));
+  Result := (GetArrayLength(Own) > 0) or UnzippedWithoutList(App, Own) or
+    (RegQueryStringValue(HKCU, UninstallKey, 'InstallLocation', Installed) and
+      (CompareText(RemoveBackslashUnlessRoot(Installed), App) = 0));
+end;
+
+// Files that this version would replace, although no version of Chiaki-Zero put them there
+function PlayersFiles(App: String; Own: TArrayOfString): TArrayOfString;
+var
+  Lines: TArrayOfString;
+  Known: TStringList;
+  I, Count: Integer;
+begin
+  if UnzippedWithoutList(App, Own) then
+    exit;
+  AddLines(Lines, ExpandConstant('{tmp}\') + FileList);
+  Known := TStringList.Create;
+  try
+    Known.Sorted := True; // IndexOf() ignores the case, like Windows
+    for I := 0 to GetArrayLength(Own) - 1 do
+      Known.Add(Own[I]);
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      if FileExists(App + '\' + Lines[I]) and (Known.IndexOf(Lines[I]) < 0) then
+      begin
+        Count := GetArrayLength(Result);
+        SetArrayLength(Result, Count + 1);
+        Result[Count] := Lines[I];
+      end;
+  finally
+    Known.Free;
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   App: String;
-  Lines: TArrayOfString;
-  I: Integer;
+  Own, Others: TArrayOfString;
 begin
   App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  ExtractTemporaryFile(FileList);
   // With a wizard, Inno Setup asks the player whether it may close the app. Without one there is nobody to ask.
   if WizardSilent and AppRunning(App) then
-    Result := FmtMessage(SetupMessage(msgSetupAppRunningError), ['{#AppName}'])
-  else if not IsOwnFolder(App) then
   begin
-    ExtractTemporaryFile(FileList);
-    AddLines(Lines, ExpandConstant('{tmp}\') + FileList);
-    for I := 0 to GetArrayLength(Lines) - 1 do
-      if FileExists(App + '\' + Lines[I]) then
+    Result := FmtMessage(SetupMessage(msgSetupAppRunningError), ['{#AppName}']);
+    exit;
+  end;
+  ReadFileList(App, Own);
+  Others := PlayersFiles(App, Own);
+  if not IsOwnFolder(App, Own) and (GetArrayLength(Others) > 0) then
+    Result := FmtMessage('The folder %1 has other files in it, and %2 would be replaced.' + #13#10#13#10 +
+      'Go back and choose another folder.', [App, Others[0]]);
+end;
+
+// Called for every file. Before the first one nothing has changed yet, and the app is closed.
+procedure BeforeFile;
+var
+  App, Path: String;
+  Others, Lines: TArrayOfString;
+  I, Number: Integer;
+begin
+  if Copying then
+    exit;
+  Copying := True;
+  App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Resumed := Unfinished(App);
+  ReadFileList(App, FilesBefore);
+  // A file of the player with the name of a file that is new in this version. In a folder of its own the installer can't ask
+  // for another one.
+  Others := PlayersFiles(App, FilesBefore);
+  for I := 0 to GetArrayLength(Others) - 1 do
+  begin
+    Path := App + '\' + Others[I];
+    Number := 1;
+    while FileOrDirExists(Path + '.old' + IntToStr(Number)) do
+      Number := Number + 1;
+    Log('Keeping ' + Path + ' as .old' + IntToStr(Number));
+    RenameFile(Path, Path + '.old' + IntToStr(Number));
+  end;
+  SetArrayLength(Lines, 1);
+  Lines[0] := UnfinishedMark;
+  for I := 0 to GetArrayLength(FilesBefore) - 1 do
+  begin
+    SetArrayLength(Lines, I + 2);
+    Lines[I + 1] := FilesBefore[I];
+  end;
+  AddLines(Lines, ExpandConstant('{tmp}\') + FileList);
+  SaveStringsToUTF8File(App + '\' + UnfinishedList, Lines, False);
+end;
+
+// Inno Setup makes the uninstaller and an empty log first, and fills the log last. Without a log that uninstaller is of no
+// use, and the next one would be put beside it.
+procedure DeleteUnfinishedUninstaller(App: String);
+var
+  Found: TFindRec;
+begin
+  if FindFirst(App + '\unins???.dat', Found) then
+  begin
+    repeat
+      if (Found.SizeLow = 0) and (Found.SizeHigh = 0) then
       begin
-        Result := FmtMessage('The folder %1 has other files in it, and %2 would be replaced.' + #13#10#13#10 +
-          'Go back and choose another folder.', [App, Lines[I]]);
-        exit;
+        DeleteFile(App + '\' + ChangeFileExt(Found.Name, '.exe'));
+        DeleteFile(App + '\' + Found.Name);
       end;
+    until not FindNext(Found);
+    FindClose(Found);
   end;
 end;
 
@@ -326,23 +536,44 @@ var
   I: Integer;
 begin
   App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
-  if CurStep = ssInstall then
-    ReadFileList(App, FilesBefore)
-  else if CurStep = ssPostInstall then
+  if (CurStep = ssInstall) and Unfinished(App) then
+    DeleteUnfinishedUninstaller(App);
+  if CurStep <> ssPostInstall then
+    exit;
+  // Files that this version does not have any more
+  Keep := TStringList.Create;
+  try
+    Keep.Sorted := True;
+    AddLines(Lines, ExpandConstant('{tmp}\') + FileList);
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      if ListedPath(App, Lines[I], Path) then
+        Keep.Add(Path);
+    if Resumed then
+      DeleteHalfCopied(App, FilesBefore);
+    DeleteListed(App, FilesBefore, Keep);
+  finally
+    Keep.Free;
+  end;
+  ForgetUpdate(App);
+  DeleteFile(App + '\' + UnfinishedList);
+  Finished := True;
+end;
+
+procedure DeinitializeSetup;
+var
+  App: String;
+begin
+  if not Copying or Finished then
+    exit;
+  App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if (GetArrayLength(FilesBefore) > 0) or FileExists(App + '\chiaki.exe') then
+    SuppressibleMsgBox('The installation did not finish, and {#AppName} may not start like this. Run this installer again.' + #13#10#13#10 +
+      'Your settings are not affected.', mbError, MB_OK, IDOK)
+  else
   begin
-    // Files that this version does not have any more
-    Keep := TStringList.Create;
-    try
-      Keep.Sorted := True;
-      AddLines(Lines, App + '\' + FileList);
-      for I := 0 to GetArrayLength(Lines) - 1 do
-        if ListedPath(App, Lines[I], Path) then
-          Keep.Add(Path);
-      if Keep.Count > 0 then
-        DeleteListed(App, FilesBefore, Keep);
-    finally
-      Keep.Free;
-    end;
+    // Inno Setup has removed the files of a first installation again
+    DeleteFile(App + '\' + UnfinishedList);
+    RemoveDir(App);
   end;
 end;
 
@@ -364,14 +595,6 @@ end;
 
 // ---- Uninstalling ----
 
-function InitializeUninstall: Boolean;
-begin
-  Result := True;
-  while Result and AppRunning(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) do
-    Result := SuppressibleMsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#AppName}']),
-      mbError, MB_OKCANCEL, IDCANCEL) = IDOK;
-end;
-
 // Inno Setup removes what this installer installed. The rest came from the app's own updater.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
@@ -380,12 +603,19 @@ var
   Nothing: TStringList;
   Found: TFindRec;
 begin
+  App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  // After the player has said yes, because the app may be started while the question is open
+  if CurUninstallStep = usAppMutexCheck then
+    while AppRunning(App) do
+      if SuppressibleMsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['{#AppName}']), mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then
+        Abort;
   if CurUninstallStep <> usUninstall then
     exit;
-  App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   Nothing := TStringList.Create;
   try
     ReadFileList(App, Lines);
+    if Unfinished(App) then
+      DeleteHalfCopied(App, Lines);
     if FindFirst(App + '\previous-version*', Found) then
     begin
       repeat
@@ -396,7 +626,7 @@ begin
         begin
           Dir := App + '\' + Found.Name;
           SetArrayLength(Previous, 0);
-          AddLines(Previous, Dir + '\' + FileList);
+          AddOwnList(Previous, Dir + '\' + FileList);
           DeleteListed(Dir, Previous, Nothing);
           DeleteListed(Dir, Lines, Nothing);
           DeleteFile(Dir + '\manifest.json');
@@ -407,9 +637,10 @@ begin
       FindClose(Found);
     end;
     DeleteListed(App, Lines, Nothing);
-    DelTree(App + '\.update-staging', True, True, True);
+    ForgetUpdate(App);
     DelTree(App + '\.update-probe-*', False, True, False);
     DeleteFile(App + '\.update.lock');
+    DeleteFile(App + '\' + UnfinishedList);
   finally
     Nothing.Free;
   end;

@@ -566,18 +566,24 @@ notice per version. It never downloads.
 - `settings/update_check_on_start` (default on) switches it off.
 
 ### 9.3 Installer
-`scripts/chiaki-zero.iss` (Inno Setup 6.7) makes `Chiaki-Zero-Setup.exe` from the same folder as the zip.
+`scripts/chiaki-zero.iss` (Inno Setup 6.7.1) makes `Chiaki-Zero-Setup.exe` from the same folder as the zip.
 - It installs for one user in `%LOCALAPPDATA%\Programs\Chiaki-Zero` without an administrator, because the updater has to
   be able to change the folder. Its `AppId` is also in `updateinstall.cpp`; never change it, or old installations can't be
   updated or removed.
 - The player chooses the Start menu and the desktop shortcut separately. Inno Setup keeps the choice in the uninstall
   entry. Taking a tick away removes the shortcut, but only if an earlier installation made it.
-- Installing over any version works. Files that only the old list has are deleted afterwards. In a folder that is not
-  Chiaki-Zero's it refuses to replace files of the same name.
+- Installing over any version works. Files that only the old list has are deleted afterwards, and an update from inside
+  the app that was not finished or undone is over. In a folder that is not Chiaki-Zero's it refuses to replace files of the
+  same name. In its own folder it renames a file of the player's to `<name>.old1` when a new version brings that name.
+- It can't be cancelled while it replaces files, because Inno Setup does not put replaced files back. Before the first
+  file it writes the names of the old and the new files to `.chiaki-zero-setup.txt`, and deletes that at the end. If it is
+  stopped, the next installer or the uninstaller finds everything there. After an error it says that it has to be run again.
 - Uninstalling removes what is on the list, what the updater left (`previous-version*`, `.update-staging`,
-  `.update.lock`) and nothing else. The list lies in the player's folder and is not trusted: a line counts only if it is
-  a plain path inside the folder with no link on the way.
-- A running app is closed only after the player said yes in the wizard. A silent run refuses.
+  `.update.lock`, and the files that `manifest.json` says it added) and nothing else. The list lies in the player's folder
+  and is not trusted: it has to name `chiaki.exe`, `Qt6Core.dll`, `CHANGES-FORK.md` and itself, so **keep these four in
+  the package**, and a line counts only if it is a plain path inside the folder with no link on the way.
+- A running app is closed only after the player said yes in the wizard. A silent run refuses. The uninstaller never closes
+  the app; it looks after its question whether the app runs.
 - Versions 2.0.0 to 2.2.0 put the `.exe` of a release over their own `chiaki.exe` and start it. The installer notices the
   `chiaki.exe.bak-<date>-<time>` next to it, gives itself another name, puts the old version back and goes on from there
   (`UndoOldUpdater`). So the old copy works again before the first page is shown, also if the player cancels.
@@ -594,7 +600,7 @@ notice per version. It never downloads.
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
 | `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, the notice about a new version, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
-| `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, uninstall, a running app and the update from 2.2.0. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
+| `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
