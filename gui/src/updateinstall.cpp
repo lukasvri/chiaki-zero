@@ -22,6 +22,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -51,6 +52,11 @@ const QString staging_name = QStringLiteral(".update-staging");
 const QString previous_name = QStringLiteral("previous-version");
 const QString previous_new_name = QStringLiteral("previous-version.new");
 const QString manifest_name = QStringLiteral("manifest.json");
+const QString file_list_name = QStringLiteral("package-files.txt"); // made by scripts/package-windows-x64.sh
+#ifdef Q_OS_WIN
+// Made by the installer, with the AppId in scripts/chiaki-zero.iss
+const QString uninstall_entry = QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{2AD572BF-89A3-4327-A471-14C8AD8E9C7F}_is1");
+#endif
 
 int moves_until_cut = -1; // self-test only: files that still move before the "power cut"
 QString trial_report;     // file to write once this version is up, "" if nobody waits for it
@@ -395,6 +401,24 @@ bool UpdateFolder::Swap(const QString &package_dir, const QString &exe_name, con
 	while(it.hasNext())
 		files.append(package.relativeFilePath(it.next()));
 	files.removeOne(package_exe);
+	// Files that only the old version has go with it, or they would stay for good. Its list names them.
+	QSet<QString> in_package { package_exe }, dropped;
+	for(const QString &rel : files)
+		in_package.insert(rel.toLower());
+	QFile list(install.filePath(file_list_name));
+	if(list.open(QIODevice::ReadOnly))
+	{
+		for(const QString &line : QString::fromUtf8(list.readAll()).split(QLatin1Char('\n')))
+		{
+			const QString rel = line.trimmed();
+			if(!IsInside(rel) || in_package.contains(rel.toLower()) || !QFileInfo(install.filePath(rel)).isFile())
+				continue;
+			in_package.insert(rel.toLower());
+			dropped.insert(rel);
+			files.append(rel);
+		}
+		list.close(); // it is about to be moved
+	}
 	// The old version undoes an interrupted swap when it starts. For that it needs the DLLs beside it, but no plugins
 	// and no QML, so the files it can't start without come last and quickly after each other.
 	std::stable_partition(files.begin(), files.end(), [](const QString &rel) { return rel.contains(QLatin1Char('/')); });
@@ -418,7 +442,7 @@ bool UpdateFolder::Swap(const QString &package_dir, const QString &exe_name, con
 	{
 		const QString target = installed(rel);
 		ok = (!install.exists(target) || Move(install.filePath(target), previous.filePath(target), total, why))
-			&& Move(package.filePath(rel), install.filePath(target), total, why);
+			&& (dropped.contains(rel) || Move(package.filePath(rel), install.filePath(target), total, why));
 		if(!ok)
 			break;
 	}
@@ -432,7 +456,10 @@ bool UpdateFolder::Swap(const QString &package_dir, const QString &exe_name, con
 			*why = manifest_name;
 	}
 	if(ok)
+	{
+		RemoveEmptyFolders(install_dir, dropped.values());
 		return true;
+	}
 
 	const QString reason = *why;
 	QString undo_why;
@@ -688,6 +715,26 @@ void UpdateTrial::Poll()
 }
 
 #ifdef Q_OS_WIN
+void UpdateInstalledVersion(const QString &entry_key, const QString &install_dir, const QString &version)
+{
+	// Not QSettings: it creates the key if there is none, and then an unzipped copy would have an empty entry
+	auto read = [&entry_key](const wchar_t *name) {
+		wchar_t text[1024];
+		DWORD size = sizeof(text);
+		const bool ok = RegGetValueW(HKEY_CURRENT_USER, entry_key.toStdWString().c_str(), name, RRF_RT_REG_SZ, nullptr, text, &size) == ERROR_SUCCESS;
+		return ok ? QString::fromWCharArray(text) : QString();
+	};
+	const QString location = read(L"InstallLocation");
+	if(location.isEmpty() || QDir::cleanPath(QDir::fromNativeSeparators(location)).compare(QDir::cleanPath(install_dir), Qt::CaseInsensitive) != 0
+		|| read(L"DisplayVersion") == version)
+		return;
+	const std::wstring text = version.toStdWString();
+	const LSTATUS result = RegSetKeyValueW(HKEY_CURRENT_USER, entry_key.toStdWString().c_str(), L"DisplayVersion", REG_SZ, text.c_str(),
+		DWORD((text.size() + 1) * sizeof(wchar_t)));
+	if(result != ERROR_SUCCESS)
+		qCWarning(chiakiGui) << "[updater] could not show the version in Installed apps, error" << result;
+}
+
 QString AppExePath()
 {
 	std::wstring exe(32768, L'\0');
@@ -781,11 +828,16 @@ void WatchUpdateStart(QWindow *window, bool trial)
 		});
 	}
 	const QDir install(QCoreApplication::applicationDirPath());
+	// Not before the old version has given up its way back. Also at a normal start, for a player who copied the previous
+	// version back.
+	auto show_version = [install]() { UpdateInstalledVersion(uninstall_entry, install.path(), QStringLiteral(CHIAKI_VERSION)); };
+	if(!trial)
+		show_version();
 	if(!trial && !install.exists(previous_new_name) && !install.exists(staging_name))
 		return;
 	auto *timer = new QTimer(window);
 	timer->setInterval(1000);
-	QObject::connect(timer, &QTimer::timeout, window, [window, timer, folder, seen = 0, tries = 0]() mutable {
+	QObject::connect(timer, &QTimer::timeout, window, [window, timer, folder, show_version, seen = 0, tries = 0]() mutable {
 		// One interval on screen: by then the first pictures were drawn with the new libraries
 		if(!window->isExposed() && seen < 2)
 		{
@@ -801,6 +853,7 @@ void WatchUpdateStart(QWindow *window, bool trial)
 		{
 			const bool done = folder->Finish();
 			folder->Unlock();
+			show_version();
 			if(done)
 				timer->stop();
 		}
@@ -893,6 +946,7 @@ bool UpdateInstallSelfTest()
 	auto package = [&](const QByteArray &version, const Tree &extra = {}) {
 		Tree files { { "chiaki.exe", "exe " + version }, { "Qt6Core.dll", "core " + version }, { "Qt6Gui.dll", "gui " + version },
 			{ "platforms/qwindows.dll", "platform " + version }, { "qml/A/a.qml", "a " + version } };
+		files.insert("package-files.txt", "chiaki.exe\r\nQt6Core.dll\r\n");
 		files.insert(extra);
 		return files;
 	};
@@ -901,6 +955,9 @@ bool UpdateInstallSelfTest()
 		Tree files = package("1");
 		files.remove("chiaki.exe"); // the player renamed it
 		files.insert(own);
+		// Two files that no later version has
+		files.insert({ { "package-files.txt", "../victim.txt\nQt6Core.dll\nchiaki.exe\nold.dll\nold/o.qml\nPACKAGE-files.txt" },
+			{ "old.dll", "old 1" }, { "old/o.qml", "o 1" } });
 		return fill(files);
 	};
 	auto has = [&tree](const QString &dir, const Tree &files) {
@@ -980,6 +1037,8 @@ bool UpdateInstallSelfTest()
 		report("missing package changes nothing", !UpdateFolder(dir).Swap(QString(), exe, "2", &no_package) && !no_package.isEmpty()
 			&& has(dir, { { "Player.exe", "exe 2" } }));
 		report("update leaves other files alone", has(dir, { { "notes/mine.txt", "mine" }, { "qml/A/mine.qml", "mine too" } }));
+		report("files the new version does not have go with the old one", !tree(dir).contains("old.dll") && !tree(dir).contains("old")
+			&& QFileInfo::exists(dir + "/previous-version.new/old.dll") && QFileInfo::exists(dir + "/previous-version.new/old/o.qml"));
 		report("update can be undone", folder.Undo(&why) && tree(dir) == v1 && !QFileInfo::exists(dir + "/previous-version.new"), why);
 
 		const bool again = swap(dir, package("2"), "1") && folder.Finish();
@@ -1028,8 +1087,8 @@ bool UpdateInstallSelfTest()
 			}
 		}
 		report("interrupted update is undone at the next start", ok && came_through, why);
-		// Two moves for each of these files, and no cut after the last one
-		report("old version can start until the last few moves", no_start == 2 * old_start_files.size() - 1, QString::number(no_start));
+		// Two moves for each of these files, and no cut after the last one. One for old.dll, which the old version may need too.
+		report("old version can start until the last few moves", no_start == 2 * old_start_files.size() - 1 + 1, QString::number(no_start));
 	}
 	{
 		// The same while the update is undone because the new version did not start
@@ -1134,6 +1193,22 @@ bool UpdateInstallSelfTest()
 			&& QFileInfo::exists(dir + "/../victim.txt"));
 	}
 #ifdef Q_OS_WIN
+	{
+		const QString software = QStringLiteral("HKEY_CURRENT_USER\\Software"), group = QStringLiteral("ChiakiEntryTest%1").arg(QCoreApplication::applicationPid());
+		const QString entry = software + QLatin1Char('\\') + group, key = QStringLiteral("Software\\") + group;
+		const QString dir = QDir::toNativeSeparators(temp.path());
+		auto shown = [&](const QString &location) {
+			QSettings(entry, QSettings::NativeFormat).setValue(QStringLiteral("InstallLocation"), location);
+			QSettings(entry, QSettings::NativeFormat).setValue(QStringLiteral("DisplayVersion"), QStringLiteral("1"));
+			UpdateInstalledVersion(key, temp.path(), QStringLiteral("2"));
+			return QSettings(entry, QSettings::NativeFormat).value(QStringLiteral("DisplayVersion")).toString();
+		};
+		UpdateInstalledVersion(key, temp.path(), QStringLiteral("2"));
+		report("unzipped copy gets no entry in Installed apps", !QSettings(software, QSettings::NativeFormat).childGroups().contains(group));
+		report("Installed apps shows the new version", shown(dir + QLatin1Char('\\')) == QLatin1String("2") && shown(dir.toUpper()) == QLatin1String("2"));
+		report("entry of another folder is left alone", shown(dir + QStringLiteral(" 2\\")) == QLatin1String("1") && shown(QString()) == QLatin1String("1"));
+		QSettings(software, QSettings::NativeFormat).remove(group);
+	}
 	{
 		const QString dir = install();
 		const Tree before = tree(dir);

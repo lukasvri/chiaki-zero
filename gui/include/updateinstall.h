@@ -63,7 +63,8 @@ class UpdateFolder
 		static QString FindPackage(const QString &unpacked_dir);
 
 		/**
-		 * Moves every file of package_dir into the folder and the ones it replaces to previous-version.new.
+		 * Moves every file of package_dir into the folder. The ones it replaces, and those that only the old version has
+		 * (by its package-files.txt), go to previous-version.new.
 		 * All or nothing: after a failure the folder is as before, unless why says otherwise.
 		 * @param exe_name what the player calls the running chiaki.exe
 		 */
@@ -127,6 +128,8 @@ class UpdateTrial : public QObject
 #ifdef Q_OS_WIN
 /** Full path of this exe. Also works before there is an application object. */
 QString AppExePath();
+/** Shows version in Windows' "Installed apps", if the entry there (a key in HKEY_CURRENT_USER) is about install_dir. */
+void UpdateInstalledVersion(const QString &entry_key, const QString &install_dir, const QString &version);
 #endif
 
 /** Environment variables between the old and the new version. Each applies to one run and is removed when read. */
