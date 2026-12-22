@@ -844,5 +844,8 @@ Measured and rejected in this fork, so please discuss before re-proposing:
 - For the frame pacer (simulated 2026-12-23, section 1.2 has the network traces): a hold of up to 20 or 24 ms (24 ms: 57 to
   76 % fewer gaps over 40 ms, but 4 to 5 ms more delay), three frames waiting (2 to 3 ms more delay, no fewer gaps), one
   frame waiting (many more left out), and restarting the old clock at once after a gap (2 to 3 ms more delay, less even).
+- Limiting stick and motion packets to the console (sticks at most every 4 ms, motion every 8 ms; tried 2026-12-23): 40 %
+  fewer packets, but moving sticks waited 1.5 ms longer on average, and in four session logs the picture did not arrive
+  more evenly when less input was sent.
 - Requesting resolutions above 1080p from the console (refused in testing).
 - Requesting bitrates above 120 Mbit/s (the console's real output is variable and far below the target).
