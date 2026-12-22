@@ -161,9 +161,21 @@ jobs:
           INSTALL_PREFIX=/ucrt64 scripts/build-hidapi.sh .
           cp /ucrt64/lib/pkgconfig/sdl2-compat.pc /ucrt64/lib/pkgconfig/sdl2.pc
 
+      # Without it the app is 1.10.1 (chiaki-ng's number), and offers a tester the last release as an update.
+      # Empty if there is no release or GitHub does not answer: the number is not worth a failed build.
+      - name: Find the version of the last release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
+          echo "TEST_VERSION=${tag#v}" | tee -a "$GITHUB_ENV"
+
       - name: Configure
         run: |
-          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=ON
+          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=ON \
+            -DCHIAKI_VERSION_OVERRIDE="$TEST_VERSION"
 
       - name: Build chiaki and chiaki-unit
         run: |
