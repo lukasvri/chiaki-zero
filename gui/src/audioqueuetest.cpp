@@ -155,6 +155,25 @@ Trace RareStallTrace(uint64_t seed)
 	return out;
 }
 
+// Like the session over PSN of 2026-12-23: the console's frames come two at a time every 20 ms, calm except for one
+// stall of 45-65 ms every 15 s or so
+Trace PsnTrace(uint64_t seed)
+{
+	Random r{seed};
+	Trace out;
+	double next = 3000.0 + r.Exponential(12000.0), until = 0.0;
+	for (int i = 0; i < 24000; i++) {
+		const double sent = (i / 2) * 2 * kFrameMs;
+		if (sent >= next) {
+			until = next + 45.0 + 20.0 * r.Uniform();
+			next = until + 3000.0 + r.Exponential(12000.0);
+		}
+		const double at = std::max(sent, until) + r.Exponential(0.8);
+		out.push_back(out.empty() ? at : std::max(at, out.back() + 0.3 + r.Exponential(0.9)));
+	}
+	return out;
+}
+
 // The way there gets 150 ms longer for half a minute, and shorter again
 Trace DetourTrace()
 {
@@ -316,6 +335,7 @@ bool AudioQueueSelfTest()
 		{"fast console", {CalmTrace(4, -0.0002)}, false},
 		{"rare stalls", {RareStallTrace(1), RareStallTrace(2), RareStallTrace(3)}, false},
 		{"uneven device", {CalmTrace(5, 0.0)}, true},
+		{"over PSN", {PsnTrace(1), PsnTrace(2), PsnTrace(3)}, false},
 	};
 	for (const auto &o : others) {
 		Result r[2];
