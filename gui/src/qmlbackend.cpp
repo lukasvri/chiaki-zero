@@ -838,7 +838,8 @@ void QmlBackend::goToSleep()
         session->Stop();
         if(!session_info.duid.isEmpty())
             psnCancel(true);
-        resume_session = true;
+        // New settings over PSN: that connect waits for the internet by itself
+        resume_session = !(reconnect_pending && psn_reconnect.IsActive());
     }
 }
 void QmlBackend::resumeFromSleep()
@@ -938,7 +939,7 @@ void QmlBackend::applyDiscoveryState()
 {
     // Always on: finding consoles, telling Home from Away, waking and connecting all need it. Off while a stream is
     // connected and during a PSN connect.
-    bool want = !(session && (session->IsConnected() || session->IsReconnecting() || !session_info.duid.isEmpty()));
+    bool want = !psn_reconnect.IsActive() && !(session && (session->IsConnected() || session->IsReconnecting() || !session_info.duid.isEmpty()));
     if (InTestStore()) // a check sends nothing to the network
         want = false;
     if (discovery_manager.GetActive() == want)
@@ -1277,9 +1278,10 @@ void QmlBackend::psnCancel(bool stop_thread)
         session->CancelPsnConnection(stop_thread);
 }
 
-void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
+void QmlBackend::checkPsnConnection(const ChiakiErrorCode &result)
 {
-    if (err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED && psn_auto_retries_left > 0 && session) {
+    const ChiakiErrorCode err = connect_canceled ? CHIAKI_ERR_CANCELED : result; // cancelled just as it was done
+    if (err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED && psn_auto_retries_left > 0 && !psn_reconnect.IsActive() && session) {
         // The first PSN holepunch after a fresh start or registration often times out; a second try
         // normally connects. Retry once on our own instead of sending the user back to the menu.
         psn_auto_retries_left--;
@@ -1287,10 +1289,19 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
         const StreamSessionConnectInfo retry_info = session_info;
         teardownSession();
         setConnectState(PsnConnectState::InitiatingConnection);
-        QTimer::singleShot(1000, this, [this, retry_info]() {
-            if (!session)
-                createSession(retry_info);
+        const quint64 generation = connect_generation;
+        QTimer::singleShot(1000, this, [this, retry_info, generation]() {
+            if (!session && generation == connect_generation)
+                createPsnSession(retry_info);
         });
+        return;
+    }
+    if (err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED && psn_reconnect.IsActive()) {
+        qCInfo(chiakiGui) << "Connecting again over PSN failed:" << chiaki_error_string(err);
+        teardownSession();
+        continuePsnReconnect(psn_reconnect.AttemptFailed(), PlayerErrorForQuit(
+            psn_reconnect.GetCause() == PsnReconnect::Cause::Lost ? CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST
+                                                                  : CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false, false).text);
         return;
     }
     if (err != CHIAKI_ERR_SUCCESS)
@@ -1551,9 +1562,9 @@ void QmlBackend::startSession(bool emit_session_changed)
         teardownSession();
         qCWarning(chiakiGui).noquote() << "Failed to start Stream Session:" << e.what();
         const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
-        if (reconnecting_session)
-            setReconnecting(false);
         failConnect(why.text, true);
+        setReconnecting(false);
+        applyDiscoveryState();
         emit sessionChanged(nullptr);
         emit error(why.title, why.text);
         return;
@@ -1562,9 +1573,10 @@ void QmlBackend::startSession(bool emit_session_changed)
 
     if (emit_session_changed) {
         // A reconnect is complete once the new session is up. Emit while `reconnecting` is still true so
-        // Main.qml keeps the existing StreamView (A12/E7), then clear the flag.
+        // Main.qml keeps the existing StreamView (A12/E7), then clear the flag. Over PSN this attempt may still fail
+        // and another one follow, so there the flag stays until the session is connected.
         emit sessionChanged(session);
-        if (reconnecting_session)
+        if (!psn_reconnect.IsActive())
             setReconnecting(false);
     }
 
@@ -2288,14 +2300,35 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             return;
 
         evaluateAutoBitrate();
+        const bool was_connected = !session->IsConnecting();
+        const bool psn_again = psn_reconnect.IsActive(); // this was an attempt to connect again, or the stream before it
+        int psn_pause = PsnReconnect::GIVE_UP;
+        if (!session_info.duid.isEmpty() && !auto_regist_running && !auto_regist_pending && !reconnect_pending)
+            psn_pause = psn_again ? psn_reconnect.AttemptFailed(reason)
+                                  : psn_reconnect.StreamEnded(reason, was_connected, chiaki_time_now_monotonic_ms());
         if (reconnect_pending) {
             // reconnectSession(): this quit is ours, no error dialog
             qCInfo(chiakiGui) << "Session stopped for reconnect";
+        } else if (psn_pause != PsnReconnect::GIVE_UP) {
+            qCWarning(chiakiGui).noquote() << (psn_again ? "Connecting again over PSN failed:" : "Stream over PSN lost, connecting again:")
+                                           << chiaki_quit_reason_string(reason);
+            if (!psn_again) {
+                reconnect_info = connectInfoAgain();
+                // As the player left them, and only in memory
+                reconnect_info.start_mic_unmuted = !session->GetMuted();
+                if (!session->GetLoginPIN().isEmpty())
+                    reconnect_info.initial_login_pin = session->GetLoginPIN();
+                setProgress(QStringLiteral("psnRefreshingToken"));
+                setReconnecting(true);
+            }
         } else if (chiaki_quit_reason_is_error(reason)) {
             // The player gets plain text; the technical reason is only in the log
             qCWarning(chiakiGui).noquote() << "Session quit:" << chiaki_quit_reason_string(reason)
                                            << "reason from the console:" << (reason_str.isEmpty() ? QStringLiteral("none") : reason_str);
-            const PlayerError why = PlayerErrorForQuit(reason, !session->IsConnecting(), auto_regist_pending);
+            // What ended the stream for the player is the loss, not what the last attempt failed with
+            const PlayerError why = PlayerErrorForQuit(
+                psn_again && psn_reconnect.GetCause() == PsnReconnect::Cause::Lost ? CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST : reason,
+                was_connected, auto_regist_pending);
             emit sessionError(why.title, why.text);
             if (reconnecting_session)
                 reconnectFailed(why.text);
@@ -2304,6 +2337,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         } else if (auto_regist_pending) {
             // Linking ended without a result. A player who cancels has cleared this already.
             failConnect(PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false, true).text, true);
+        } else if (psn_again) {
+            reconnectFailed(QString()); // stopped, for example because the PC goes to sleep
         } else if (!auto_regist_running && !reconnecting_session) {
             resetProgress();
         }
@@ -2324,11 +2359,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
         sleep_inhibit->release();
         applyDiscoveryState();
+        if (psn_pause != PsnReconnect::GIVE_UP)
+            continuePsnReconnect(psn_pause, QString());
         if (reconnect_pending) {
             reconnect_pending = false;
             // Give the console a moment to release the old session, then connect again with the new settings.
             const quint64 generation = connect_generation;
-            QTimer::singleShot(1000, this, [this, generation]() {
+            QTimer::singleShot(reconnect_pause_ms, this, [this, generation]() {
                 if (generation != connect_generation || !reconnecting_session)
                     return;
                 if (session) {
@@ -2379,6 +2416,10 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             return;
 
         if (session_for_connections->IsConnected()) {
+            if (!session_info.duid.isEmpty() && !auto_regist_running) {
+                psn_reconnect.Connected(chiaki_time_now_monotonic_ms());
+                setReconnecting(false);
+            }
             applyDiscoveryState(); // off while streaming
             if (!auto_regist_running)
                 resetProgress();
@@ -2424,6 +2465,10 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
 bool QmlBackend::closeRequested()
 {
+    if (psn_reconnect.IsActive()) {
+        cancelConnect(); // back home, as when a stream is closed
+        return false;
+    }
     if (!session)
         return true;
 
@@ -3345,7 +3390,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
 {
     if (!server.valid)
         return;
-    if (session) {
+    if (session || psn_reconnect.IsActive()) {
         qCWarning(chiakiGui) << "Another session is already active";
         emit notice(QStringLiteral("warning"), tr("A stream is already running"),
                     tr("Disconnect the current stream first."), QString());
@@ -3457,6 +3502,40 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
     }
 }
 
+void QmlBackend::continuePsnReconnect(int pause_ms, const QString &error)
+{
+    if (pause_ms == PsnReconnect::GIVE_UP) {
+        reconnectFailed(error);
+        return;
+    }
+    qCInfo(chiakiGui).noquote() << QStringLiteral("[psn_reconnect] try %1 of %2 in %3 ms%4").arg(psn_reconnect.GetTry())
+                                       .arg(PsnReconnect::MAX_TRIES).arg(pause_ms)
+                                       .arg(psn_reconnect.IsOffline() ? QStringLiteral(", no internet") : QString());
+    setProgress(QStringLiteral("psnRefreshingToken"));
+    const quint64 generation = connect_generation;
+    QTimer::singleShot(pause_ms, this, [this, generation]() {
+        if (generation == connect_generation && psn_reconnect.IsActive() && !session)
+            startPsnConnect(reconnect_info, current_host_id, current_host_name, false);
+    });
+}
+
+void QmlBackend::createPsnSession(StreamSessionConnectInfo info)
+{
+    if (StreamSession::PsnCleanupRunning()) {
+        const quint64 generation = connect_generation;
+        QTimer::singleShot(250, this, [this, info, generation]() {
+            if (generation == connect_generation && !session)
+                createPsnSession(info);
+        });
+        return;
+    }
+    // The connect info may be older than the sign-in, or have the log file of the session before
+    info.psn_token = settings->GetPsnAuthToken();
+    info.psn_account_id = settings->GetPsnAccountId();
+    info.log_file = CreateLogFilename();
+    createSession(info);
+}
+
 void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const QString &host_id, const QString &host_name, bool registering)
 {
     current_host_id = host_id;
@@ -3477,12 +3556,9 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
         return;
     }
     const QDateTime expiry = QDateTime::fromString(expiry_s, settings->GetTimeFormat());
-    // give 1 minute buffer
-    if (QDateTime::currentDateTime().addSecs(60).secsTo(expiry) >= 1) {
-        StreamSessionConnectInfo info = info_in;
-        info.psn_token = settings->GetPsnAuthToken();
-        info.psn_account_id = settings->GetPsnAccountId();
-        createSession(info);
+    // give 1 minute buffer. After a loss the refresh also tells whether the internet is there.
+    if (!psn_reconnect.IsActive() && QDateTime::currentDateTime().addSecs(60).secsTo(expiry) >= 1) {
+        createPsnSession(info_in);
         return;
     }
 
@@ -3501,11 +3577,8 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
         emit psnTokenChanged();
         if (generation != connect_generation)
             return; // cancelled meanwhile
-        // The connect info was built before the refresh: give it the new token.
-        StreamSessionConnectInfo info = info_in;
-        info.psn_token = settings->GetPsnAuthToken();
-        info.psn_account_id = settings->GetPsnAccountId();
-        createSession(info);
+        psn_reconnect.InternetIsBack();
+        createPsnSession(info_in);
     });
     connect(psnToken, &PSNToken::Finished, this, [this, psnToken, error_text, unauthorized, generation]() {
         psnToken->deleteLater();
@@ -3516,6 +3589,11 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
             handlePsnCredsExpired();
         if (generation != connect_generation)
             return;
+        if (!*unauthorized && psn_reconnect.IsActive()) {
+            continuePsnReconnect(psn_reconnect.NoInternet(chiaki_time_now_monotonic_ms()),
+                                 tr("There is no internet connection. Check the network, then connect again."));
+            return;
+        }
         window->setWindowAdjustable(true);
         const QString why = *unauthorized
             ? tr("Your PlayStation sign-in has expired. Sign in again to play over the internet.")
@@ -3531,6 +3609,10 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
 
 void QmlBackend::stopSession(bool sleep)
 {
+    if (psn_reconnect.IsActive()) {
+        cancelConnect();
+        return;
+    }
     if (!session)
         return;
 
@@ -4959,11 +5041,7 @@ void QmlBackend::setupPsnTimers()
                 resume_session = false;
                 psn_reconnect_tries = 0;
                 psn_reconnect_timer->stop();
-                // The stored connect info predates the refresh: give it the new token.
-                StreamSessionConnectInfo info = session_info;
-                info.psn_token = settings->GetPsnAuthToken();
-                info.psn_account_id = settings->GetPsnAccountId();
-                createSession(info);
+                createPsnSession(session_info);
                 return;
             }
             if (*unauthorized) {
@@ -5014,6 +5092,14 @@ void QmlBackend::setProgress(const QString &phase, const QVariantMap &changes)
     m["playAfter"] = !play_after_id.isEmpty() || auto_regist_play_after || regist_play_after;
     for (auto it = changes.cbegin(); it != changes.cend(); ++it)
         m[it.key()] = it.value();
+    // What the stream view says while a stream over PSN is connected again
+    m["reconnect"] = !psn_reconnect.IsActive() ? QString()
+        : psn_reconnect.GetCause() == PsnReconnect::Cause::Lost ? QStringLiteral("lost") : QStringLiteral("apply");
+    m["offline"] = psn_reconnect.IsOffline();
+    if (psn_reconnect.IsActive()) {
+        m["attempt"] = psn_reconnect.GetTry();
+        m["maxAttempts"] = PsnReconnect::MAX_TRIES;
+    }
     if (m == connect_progress)
         return;
     const bool phase_changed = connect_progress.value("phase").toString() != phase;
@@ -5067,6 +5153,8 @@ void QmlBackend::failConnect(const QString &error, bool can_retry, const QString
 
 void QmlBackend::setReconnecting(bool on)
 {
+    if (!on)
+        psn_reconnect.Stop();
     if (reconnecting_session == on)
         return;
     reconnecting_session = on;
@@ -5077,14 +5165,36 @@ void QmlBackend::reconnectFailed(const QString &error)
 {
     const bool was_reconnecting = reconnecting_session;
     reconnect_pending = false;
-    setReconnecting(false);
+    psn_reconnect.Stop();
+    // First the reason: the stream view looks for it when reconnecting ends
     if (error.isEmpty())
         resetProgress();
     else
         failConnect(error, true);
+    setReconnecting(false);
+    if (!session)
+        applyDiscoveryState(); // off while PSN connects again
     // The stream view stayed open for the reconnect: now it may go home.
     if (was_reconnecting && !session)
         emit sessionChanged(nullptr);
+}
+
+StreamSessionConnectInfo QmlBackend::connectInfoAgain() const
+{
+    // Same console, CURRENT settings (the connect info constructor reads them), same window state.
+    return StreamSessionConnectInfo(
+            settings,
+            session_info.target,
+            session_info.host,
+            session_info.nickname,
+            session_info.regist_key,
+            session_info.morning,
+            session_info.initial_login_pin,
+            session_info.duid,
+            false,
+            window && window->visibility() == QWindow::FullScreen,
+            session_info.zoom,
+            session_info.stretch);
 }
 
 void QmlBackend::reconnectSession()
@@ -5095,23 +5205,14 @@ void QmlBackend::reconnectSession()
     }
     if (reconnecting_session || reconnect_pending)
         return;
-    // Same console, CURRENT settings (the connect info constructor reads them), same window state.
-    const bool fullscreen = window && window->visibility() == QWindow::FullScreen;
-    StreamSessionConnectInfo info(
-            settings,
-            session_info.target,
-            session_info.host,
-            session_info.nickname,
-            session_info.regist_key,
-            session_info.morning,
-            session_info.initial_login_pin,
-            session_info.duid,
-            false,
-            fullscreen,
-            session_info.zoom,
-            session_info.stretch);
-    reconnect_info = info;
+    reconnect_info = connectInfoAgain();
+    reconnect_pause_ms = 1000;
     psn_auto_retries_left = 1;
+    if (!session_info.duid.isEmpty()) {
+        reconnect_pause_ms = psn_reconnect.Apply();
+        if (!session->GetLoginPIN().isEmpty())
+            reconnect_info.initial_login_pin = session->GetLoginPIN();
+    }
     setReconnecting(true);
     reconnect_pending = true;
     setProgress(QStringLiteral("starting"), {{"attempt", 1}, {"maxAttempts", 1}});
@@ -5140,13 +5241,14 @@ void QmlBackend::cancelConnect()
         // PSN connect still running: checkPsnConnection(CANCELED) tears it down (and ends a reconnect)
         connect_canceled = true;
         psnCancel(false);
-    } else if (session && !session->IsConnected()) {
+    } else if (session && (!session->IsConnected() || reconnecting_session)) {
         setReconnecting(false); // its SessionQuit then goes home
         session->Stop();
     } else if (!session && reconnecting_session) {
         reconnectFailed(QString());
     }
-    resetProgress();
+    if (!psn_reconnect.IsActive()) // otherwise the stream view keeps its overlay until the cancel is through
+        resetProgress();
     applyDiscoveryState();
     if (window)
         window->setWindowAdjustable(true);

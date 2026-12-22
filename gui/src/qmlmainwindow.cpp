@@ -5710,9 +5710,11 @@ renderer_backend_ready:
             present_stats_timer->stop();
         }
         startup_video_visible_generation.fetchAndAddRelaxed(1);
-        grab_input = 0;
+        // While PSN connects again the overlay keeps the input from one session to the next
+        if (!backend || !backend->psnReconnecting())
+            grab_input = 0;
         if (session)
-            session->BlockInput(0);
+            session->BlockInput(grab_input);
         // Only drain at session end (teardown): prevents frame_mix use-after-free.
         // At session start draining would visibly freeze the connecting UI, so the
         // queue reset below waits only for a render that is drawing queued frames.

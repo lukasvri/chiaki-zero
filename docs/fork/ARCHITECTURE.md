@@ -25,6 +25,7 @@ On other systems the upstream code path is used unless stated otherwise.
 | Experiments | - | `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h` (`chiaki_exp_*`) |
 | UI | `gui/src/qml/settings/*`, `gui/src/qml/stream/*`, `gui/src/qml/ui/*`, `OnboardingView.qml`, `AddConsoleWizard.qml`, `StreamOverlayHost.qml`, icons in `gui/res/` | `SettingsDialog.qml`, `StreamView.qml`, `Main.qml`. Deleted: `ManualHostDialog.qml`, `PSNLoginDialog.qml`, `RegistDialog.qml` |
 | Text for the player | `gui/src/playererror.cpp`, `gui/src/playertext.cpp`, `gui/src/qml/ui/Privacy.js` | `gui/src/qmlbackend.cpp` |
+| Reconnecting over PSN | `gui/src/psnreconnect.cpp`, `gui/include/psnreconnect.h` | `gui/src/qmlbackend.cpp`, `gui/src/streamsession.cpp` |
 | Process | - | `gui/src/main.cpp` (timer resolution, priorities), `gui/CMakeLists.txt` |
 | Stub | `gui/src/psnwebview2_win.cpp` (`PsnWebView2Available()` returns false; the WebView2 build option was removed) | - |
 
@@ -405,12 +406,12 @@ Both are off and only start with their override; what an old store says about th
     with `CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST`; a console that says goodbye keeps `REMOTE_*`.
   - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The player sees it as
     described under "No data" in section 9.
-  - On the home network the session then connects again, see "Reconnecting" below.
+  - The stream then connects again, see "Reconnecting" below.
   - Not measured on a real console: how long it may pause its acknowledgements, and whether picture and input
     really recover after 10 to 25 s.
-- **Reconnecting** (`StreamSession::HandleQuit`): after `STREAM_CONNECTION_LOST` the same session tries again every
+- **Reconnecting on the home network** (`StreamSession::HandleQuit`): after `STREAM_CONNECTION_LOST` the same session tries again every
   3 s for 45 s (`chiaki_session_should_retry` in `session.h` decides, also for the first connection, which gets 20 s).
-  Never after the console ended the stream itself, and never over PSN, where hole punching would have to start anew.
+  Never after the console ended the stream itself. Over PSN hole punching has to start anew, see below.
   - A connection that breaks again within 60 s shares the window of the loss before it, so a stream that comes and
     goes ends after a while. Only the time without a connection uses up the window (`ChiakiReconnectWindow`), not the
     30 s of silence before a loss is reported. When the window is over, the session quits with
@@ -423,6 +424,22 @@ Both are off and only start with their override; what an old store says about th
     because the frame queue (direct frame mapping off) would take all later frames for late ones.
   - A login PIN that let the player in is kept in memory for as long as the session exists and sent once per attempt.
     If the console refuses it, the player is asked. Waiting for the player has no time limit.
+- **Reconnecting over PSN** (`PsnReconnect` decides, `QmlBackend` does the work): the same causes as at home, and
+  "Reconnect to apply". Every attempt is a new `StreamSession` with a new hole punch, so the last picture is gone and
+  every attempt has its own session log.
+  - At most 5 attempts, after pauses of 3, 5, 10, 15 and 20 s, because the console may say for some seconds that
+    Remote Play is in use. A stream that is lost within 90 s of connecting shares the attempts with the loss before it.
+  - Each attempt first refreshes the PSN sign-in, which also shows whether the internet is there. Without it the app
+    asks again every 5 s for 2 minutes, and that uses up no attempt. An expired sign-in or a console that needs an
+    update ends it at once.
+  - `QmlBackend::reconnecting` stays true until a session is connected, so the stream view stays open and the overlay
+    keeps the input (`grab_input`) from one session to the next. `connectProgress` has `reconnect` ("lost" or
+    "apply"), `attempt`, `maxAttempts` and `offline` for it. Cancel, Back and closing the window all go through
+    `cancelConnect()`, and `connect_generation` stops what was still waiting. Discovery stays off meanwhile.
+  - The login PIN that let the player in goes along in memory only.
+  - Taking down the old hole punch talks to PSN and the router. That runs on a thread of its own, because without
+    internet it may take 20 s, and the next connect over PSN waits for it (`StreamSession::PsnCleanupRunning`).
+  - Not tested with a real console: how long it says "in use" after a loss, and so whether the pauses are right.
   - Not measured on a real console: how long it reports "in use" after a loss, and whether games send their trigger
     effects again.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
@@ -658,8 +675,8 @@ as long as one ping, at most 1 s.
   stream view says "No data from the console" and keeps the top bar (Disconnect) down; the game keeps the input.
   From 8 s "Connection lost" covers the last picture and takes the input. Neither depends on the setting for the
   network warning, both go away when data comes again, and the connection stays up until the library gives up
-  after 30 s. While the session then connects again (section 6), the same overlay says "Reconnecting" and its button
-  "Cancel". A dialog for the login PIN takes its place. Over an open settings page it is only the notice, which then
+  after 30 s. While the stream then connects again (section 6), the same overlay says "Reconnecting" and its button
+  "Cancel". Over PSN it also says which attempt it is, or that it waits for the internet. A dialog for the login PIN takes its place. Over an open settings page it is only the notice, which then
   says the same. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
   `stream/ConnectionState.js`. OpenGL shows both as separate windows.
 - **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
@@ -764,7 +781,7 @@ is starting. The app restarts without the `stream` command it may have been star
 | `CHIAKI_RENDER_SELFTEST=1` with `CHIAKI_TEST_STORE=1` | Shows grey video frames with uneven gaps for 11 s, changes the overlay meanwhile, and counts the pictures drawn: one per video frame, and the overlay must still be seen. Ends with exit code 0 or 1. `scripts/dev.ps1 test` runs it as `render-count`, last and alone; it opens a window and needs a GPU, so CI does not run it | `startRenderSelfTest` in `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, the way Play takes, a console search that cannot start, what counts as at home, the router ping numbers, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, the way Play takes, a console search that cannot start, what counts as at home, when a stream over PSN connects again, the router ping numbers, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/routetext.test.mjs` | The rows for PSN and the address in the menu of a console, and that no page mentions Tailscale | `test/qml/` |

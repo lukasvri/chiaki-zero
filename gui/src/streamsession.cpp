@@ -25,6 +25,7 @@
 #include <QWindow>
 #include <QCursor>
 #include <QMutexLocker>
+#include <QThreadPool>
 #include <QtMath>
 #include <atomic>
 
@@ -442,7 +443,8 @@ static void FfmpegFrameCb(ChiakiFfmpegDecoder *decoder, void *user);
 
 StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObject *parent)
 	: QObject(parent),
-		log(this, connect_info.log_level_mask, connect_info.log_file),
+		log_owner(std::make_shared<SessionLog>(this, connect_info.log_level_mask, connect_info.log_file)),
+		log(*log_owner),
 	ffmpeg_decoder(nullptr),
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	pi_decoder(nullptr),
@@ -868,6 +870,13 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	});
 }
 
+static std::atomic<int> psn_cleanups { 0 };
+
+bool StreamSession::PsnCleanupRunning()
+{
+	return psn_cleanups > 0;
+}
+
 StreamSession::~StreamSession()
 {
 #ifdef Q_OS_WIN
@@ -904,7 +913,17 @@ StreamSession::~StreamSession()
 		chiaki_session_stop(&session);
 		chiaki_session_join(&session);
 	}
+	const ChiakiHolepunchSession holepunch = std::exchange(session.holepunch_session, nullptr);
 	chiaki_session_fini(&session);
+	if(holepunch)
+	{
+		// Talks to PSN and the router, which takes up to 20 s when the internet is gone, and this is the GUI thread
+		psn_cleanups++;
+		QThreadPool::globalInstance()->start([holepunch, log = log_owner]() {
+			chiaki_holepunch_session_fini(holepunch);
+			psn_cleanups--;
+		});
+	}
 	delete bt_haptics.exchange(nullptr);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
@@ -1034,7 +1053,7 @@ void StreamSession::HandleQuit(ChiakiQuitReason reason, const QString &reason_st
 	const uint64_t elapsed_ms = phase == CHIAKI_CONNECT_PHASE_FIRST ? (uint64_t)connect_timer.elapsed()
 		: chiaki_reconnect_window_used_ms(&reconnect_window, now_ms);
 	const bool retry = chiaki_session_should_retry(phase, reason, !holepunch_session, elapsed_ms);
-	if(stop_requested && (retry || reconnecting))
+	if(stop_requested && (retry || reconnecting || reason == CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST))
 	{
 		FinishQuit(CHIAKI_QUIT_REASON_STOPPED, QString());
 		return;

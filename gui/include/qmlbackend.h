@@ -1,5 +1,6 @@
 #pragma once
 
+#include "psnreconnect.h"
 #include "streamsession.h"
 #include "discoverymanager.h"
 #include "qmlmainwindow.h"
@@ -176,6 +177,8 @@ public:
     QDateTime psnDevicesUpdatedAt() const { return psn_devices_updated_at; }
     QVariantMap connectProgress() const { return connect_progress; }
     bool reconnecting() const { return reconnecting_session; }
+    // A stream over PSN is being connected again by itself, or to apply new settings
+    bool psnReconnecting() const { return psn_reconnect.IsActive(); }
     QString tailscaleHostId() const;
     bool psnSignedIn() const;
     QString psnOnlineId() const;
@@ -228,7 +231,7 @@ public:
     void psnSessionStart();
     void startSession(bool emit_session_changed = true);
 
-    void checkPsnConnection(const ChiakiErrorCode &err);
+    void checkPsnConnection(const ChiakiErrorCode &result);
 
     void checkNickname(QString nickname);
 
@@ -415,6 +418,12 @@ private:
     bool waitsForPsnList(const DisplayServer &card) const;
     QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
+    // The console of the running session again, with the current settings and the same window
+    StreamSessionConnectInfo connectInfoAgain() const;
+    // After the pause the connect in reconnect_info, or the end of reconnecting. The old session is gone.
+    void continuePsnReconnect(int pause_ms, const QString &error);
+    // With the stored sign-in, once the PSN connection before it is cleaned up
+    void createPsnSession(StreamSessionConnectInfo info);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
     void setupPsnTimers();
     void applyDiscoveryState();
@@ -565,6 +574,8 @@ private:
     bool session_started = false;               // session->Start() ran (sessionChanged(session) was emitted)
     quint64 connect_generation = 0;             // bumps on cancel; async steps of an older connect give up
     bool reconnect_pending = false;             // waiting for the old session to quit
+    int reconnect_pause_ms = 0;                 // from then until the new connect
+    PsnReconnect psn_reconnect;
     StreamSessionConnectInfo reconnect_info = {};
     QString psn_signin_stage, psn_signin_message;
     QString psn_signin_url;                     // the one login URL of the running sign-in

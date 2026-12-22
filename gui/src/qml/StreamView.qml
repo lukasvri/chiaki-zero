@@ -34,7 +34,10 @@ Item {
     readonly property bool streaming: Chiaki.session !== null && !sessionLoading && !sessionError
     // reconnectSession(): the stream view stays while the old session ends and the new one starts
     readonly property bool reconnecting: Chiaki.reconnecting
-    readonly property string connectionStage: Chiaki.session && !sessionError
+    // Over PSN a new session takes the place of the lost one, or of the one with the old settings, and there is
+    // none in between: "lost" or "apply" until the stream is back
+    readonly property string psnReconnect: reconnecting && Chiaki.connectProgress.reconnect || ""
+    readonly property string connectionStage: psnReconnect ? "reconnecting" : Chiaki.session && !sessionError
                                               ? ConnectionState.stage(Chiaki.session.secondsWithoutData,
                                                                       Chiaki.session.reconnecting) : ""
     // The dialogs and the settings pages over the stream need the input more than the overlay does
@@ -334,14 +337,14 @@ Item {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: 56 * Theme.s
                 Layout.preferredHeight: 56 * Theme.s
-                visible: sessionLoading && !sessionError
+                visible: sessionLoading && !sessionError && !view.psnReconnect
                 running: visible
             }
 
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                visible: sessionLoading && !sessionError
+                visible: sessionLoading && !sessionError && !view.psnReconnect
                 font.pixelSize: Theme.fontTitle
                 color: Theme.textSubtle
                 text: {
@@ -832,7 +835,7 @@ Item {
 
         Label {
             Layout.alignment: Qt.AlignHCenter
-            text: qsTr("Connection lost")
+            text: view.psnReconnect === "apply" ? qsTr("Applying your changes") : qsTr("Connection lost")
             font.bold: true
             font.pixelSize: Theme.fontHeadline
             color: Theme.text
@@ -842,9 +845,20 @@ Item {
             Layout.maximumWidth: 460 * Theme.s
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            text: connectionContent.reconnecting
+            text: view.psnReconnect
+                  ? (Chiaki.connectProgress.offline
+                     ? qsTr("Waiting for the internet. The stream goes on by itself when it is back.")
+                     : qsTr("Reconnecting over PlayStation Network. This can take half a minute."))
+                  : connectionContent.reconnecting
                   ? qsTr("Reconnecting… The stream goes on by itself when the console answers.")
                   : qsTr("Nothing is coming from the console. The stream goes on by itself if the connection comes back.")
+            font.pixelSize: Theme.fontLabel
+            color: Theme.textSubtle
+        }
+        Label {
+            Layout.alignment: Qt.AlignHCenter
+            visible: view.psnReconnect !== "" && !Chiaki.connectProgress.offline
+            text: qsTr("Attempt %1 of %2").arg(Chiaki.connectProgress.attempt).arg(Chiaki.connectProgress.maxAttempts)
             font.pixelSize: Theme.fontLabel
             color: Theme.textSubtle
         }

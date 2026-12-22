@@ -213,7 +213,9 @@ class StreamSession : public QObject
 	Q_PROPERTY(bool ps5KeyboardOpen READ Ps5KeyboardOpen NOTIFY ps5KeyboardOpenChanged)
 
 	private:
-		SessionLog log;
+		// Outlives the session while the hole punching of a PSN connection is being taken down
+		std::shared_ptr<SessionLog> log_owner;
+		SessionLog &log;
 		ChiakiSession session;
 		ChiakiOpusDecoder opus_decoder;
 		ChiakiOpusEncoder opus_encoder;
@@ -499,6 +501,10 @@ class StreamSession : public QObject
 		bool GetCantDisplay()	{ return cant_display; }
 		ChiakiErrorCode ConnectPsnConnection(QString duid, bool ps5);
 		void CancelPsnConnection(bool stop_thread);
+		/// The end of an earlier PSN connection is still being told to PSN and the router. Wait before a new one.
+		static bool PsnCleanupRunning();
+		/// The PIN that let the player in, empty if the console did not ask
+		const QString &GetLoginPIN() const { return login_pin; }
 
 		ChiakiLog *GetChiakiLog()				{ return log.GetChiakiLog(); }
 		QList<Controller *> GetControllers()	{ return controllers.values(); }

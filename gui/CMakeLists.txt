@@ -49,6 +49,8 @@ set(SOURCE_FILES
 	src/deviceplan.cpp
 	include/playererror.h
 	src/playererror.cpp
+	include/psnreconnect.h
+	src/psnreconnect.cpp
 	include/playertext.h
 	src/playertext.cpp
 	res/resources.qrc

@@ -12,7 +12,8 @@ Item {
     id: root // Main.qml has this id and overlayHost
     width: 1280
     height: 720
-    function showMainView() {}
+    property int homes: 0
+    function showMainView() { homes++; }
     Item {
         id: overlayHost
         anchors.fill: parent
@@ -59,6 +60,9 @@ Item {
             Chiaki.pins = [];
             Chiaki.grabs = 0;
             Chiaki.homes = 0;
+            Chiaki.reconnecting = false;
+            Chiaki.connectProgress = {};
+            root.homes = 0;
             Chiaki.window.runtimeRendererBackend = 0;
             session = sessionComponent.createObject(root);
             Chiaki.session = session;
@@ -214,6 +218,104 @@ Item {
             compare(Chiaki.pins, data.stops.length ? [] : ["1234"]);
             tryVerify(() => shows("Reconnecting")); // until the console answers
             compare(Chiaki.grabs, 1);
+        }
+
+        // Over PSN every attempt is a new session, and there is none in between
+        function progress(reconnect, changes) {
+            Chiaki.connectProgress = Object.assign({ phase: "psnRefreshingToken", reconnect: reconnect, attempt: 1, maxAttempts: 5,
+                                                     offline: false }, changes || {});
+        }
+        function loseOverPsn() { // as QmlBackend does it
+            progress("lost");
+            Chiaki.reconnecting = true;
+            Chiaki.session = null;
+        }
+        function test_psn_reconnect() {
+            session.secondsWithoutData = 8;
+            tryCompare(testCase, "focused", "Disconnect");
+            loseOverPsn();
+            compare(Chiaki.grabs, 1); // the input has not gone back to the game in between
+            tryVerify(() => shows("Connection lost"));
+            verify(shows("Attempt 1 of 5"));
+            verify(!shows("apply your changes"));
+            compare(focused, "Cancel");
+            progress("lost", { offline: true });
+            verify(shows("Waiting for the internet"));
+            progress("lost", { attempt: 2 });
+            verify(!shows("Waiting for the internet"));
+            verify(shows("Attempt 2 of 5"));
+
+            session.secondsWithoutData = 0; // the new session, not connected yet
+            session.connected = false;
+            Chiaki.session = session;
+            tryVerify(() => shows("Attempt 2 of 5"));
+            verify(!shows("Connecting to"));
+            compare(Chiaki.grabs, 1);
+            compare(focused, "Cancel");
+
+            session.connected = true;
+            Chiaki.connectProgress = {};
+            Chiaki.reconnecting = false;
+            compare(Chiaki.grabs, 0);
+            tryVerify(() => !shows("Connection lost"));
+            compare(Chiaki.stops, []);
+            compare(root.homes, 0);
+        }
+        function test_psn_reconnect_leave_data() {
+            return [{ tag: "cancel", leave: () => { wait(1100); keyClick(Qt.Key_Return); } },
+                    { tag: "back", leave: () => { wait(1100); keyClick(Qt.Key_Escape); } },
+                    { tag: "close the window", leave: () => Chiaki.sessionStopDialogRequested() }];
+        }
+        function test_psn_reconnect_leave(data) {
+            loseOverPsn();
+            tryCompare(testCase, "focused", "Cancel");
+            data.leave();
+            compare(Chiaki.stops, [false]);
+            Chiaki.connectProgress = { phase: "idle" };
+            Chiaki.reconnecting = false;
+            Chiaki.sessionChanged();
+            compare(root.homes, 1);
+            compare(Chiaki.grabs, 0);
+        }
+        function test_psn_reconnect_fails() {
+            loseOverPsn();
+            tryCompare(testCase, "focused", "Cancel");
+            Chiaki.connectProgress = { phase: "failed", error: "Check the network" };
+            Chiaki.reconnecting = false;
+            Chiaki.sessionChanged();
+            tryVerify(() => shows("Could not reconnect"));
+            verify(shows("Check the network"));
+            tryCompare(testCase, "focused", "Try again");
+            compare(root.homes, 0);
+        }
+        function test_psn_reconnect_asks_for_pin() {
+            loseOverPsn();
+            session.connected = false;
+            Chiaki.session = session;
+            Chiaki.sessionPinDialogRequested();
+            tryVerify(() => root.Window.activeFocusItem.echoMode !== undefined);
+            for (const digit of "1234")
+                keyClick(digit);
+            keyClick(Qt.Key_Return);
+            compare(Chiaki.pins, ["1234"]);
+            tryCompare(testCase, "focused", "Cancel");
+            compare(Chiaki.grabs, 1);
+        }
+        function test_apply_over_psn() {
+            progress("apply");
+            Chiaki.reconnecting = true;
+            tryVerify(() => shows("Applying your changes"));
+            verify(!shows("Connection lost"));
+            Chiaki.session = null;
+            tryCompare(testCase, "focused", "Cancel");
+            compare(Chiaki.grabs, 1);
+        }
+        function test_apply_at_home() { // takes a few seconds, without the overlay
+            Chiaki.reconnecting = true;
+            Chiaki.session = null;
+            tryVerify(() => shows("Reconnecting to apply your changes"));
+            verify(!shows("Cancel"));
+            compare(Chiaki.grabs, 0);
         }
 
         // Afterwards the keys belong to the game again, also when the menu was used before
