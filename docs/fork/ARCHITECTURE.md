@@ -99,8 +99,9 @@ console --UDP/Takion--> lib/src/takion.c
   the hold. `CHIAKI_EXP_PACER_LEGACY=1` brings that back. Simulated with arrivals like those in four session logs over
   the internet (5 x 60 s each, old -> new): average wait 7.6..8.6 -> 7.6..8.6 ms, longest wait 27 -> 20 ms, spread of the
   time between frames 9.6..14.9 -> 8.2..13.4 ms, gaps over 40 ms 12.7..27.0 -> 9.4..22.2 per 5 s. The cost: 4 to 5 more
-  frames of 300 are left out, because a newer one is due already. On other uneven networks frames wait up to 2 ms
-  longer, on a calm one 0.5 ms shorter, and at 30 fps 0.5 ms longer.
+  frames of 300 are left out, because a newer one is due already. Where most frames are a few ms late but few come in
+  clumps, frames wait up to 2.5 ms longer, with Smooth 30->60 up to 2 ms, at 30 fps 0.5 ms; on a calm network they wait
+  0.5 ms shorter.
 - **Grid.** `grid_interval_us = 1e6 / stream_fps` (33333 us at 30 fps), the time between two frames of the console.
 - **Built in** `QmlBackend::createSession`; `chiaki_exp_reload()` is called just before.
 - **Logs:**
