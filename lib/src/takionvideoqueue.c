@@ -6,7 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VIDEO_QUEUE_SIZE_EXP 6 // => 64 entries
+// 1024 entries. A frame alone can have several hundred packets, and what does not fit is lost although it arrived.
+#define VIDEO_QUEUE_SIZE_EXP 10
 #define VIDEO_QUEUE_REORDER_TIMEOUT_US 16000 // ~1 frame at 60fps
 #define VIDEO_QUEUE_LOG_INTERVAL_US 5000000
 // Rule B only skips a gap that has been waiting this long, so a packet that is merely reordered by a little
@@ -15,6 +16,7 @@
 // After this long without a packet in or ahead of the queue, one that looks far too old is the first after an
 // outage in which the 16 bit packet index moved on by more than half its range.
 #define VIDEO_QUEUE_REBASE_SILENCE_US 500000
+#define VIDEO_QUEUE_REBASE_BEHIND 64 // "far too old": packets behind the queue
 
 // skip_rebuildable_frame() results
 #define RULE_B_NONE 0
@@ -397,7 +399,7 @@ CHIAKI_EXPORT void chiaki_takion_video_queue_flush(ChiakiTakionVideoQueue *q, in
  */
 static bool outage_ended(ChiakiTakionVideoQueue *q, const ChiakiTakionAVPacket *packet, int64_t now_us)
 {
-	return (ChiakiSeqNum16)(q->queue.begin - packet->packet_index) > (1 << VIDEO_QUEUE_SIZE_EXP)
+	return (ChiakiSeqNum16)(q->queue.begin - packet->packet_index) > VIDEO_QUEUE_REBASE_BEHIND
 		&& now_us - q->last_accept_us >= VIDEO_QUEUE_REBASE_SILENCE_US;
 }
 

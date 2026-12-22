@@ -89,6 +89,7 @@ function Invoke-Tests {
 		(Invoke-Logged 'app-selftest' "$build\gui\chiaki.exe" @('--test-stream-profiles')),
 		(Invoke-Logged 'app-start' "$build\gui\chiaki.exe" @('--check-start')),
 		(Invoke-Logged 'system-advice' 'node' @('test/qml/systemadvice.test.mjs')),
+		(Invoke-Logged 'abr-text' 'node' @('test/qml/abrtext.test.mjs')),
 		(Invoke-Logged 'privacy' 'node' @('test/qml/privacy.test.mjs')),
 		(Invoke-Logged 'stream-view' "$ucrt\qmltestrunner.exe" @('-platform', 'offscreen', '-import', 'test/qml/mock', '-input', 'test/qml')),
 		(Invoke-Logged 'qmllint' "$ucrt\qmllint.exe" (@('--unqualified', 'disable') + $qml))

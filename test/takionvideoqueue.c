@@ -642,14 +642,14 @@ static MunitResult test_seq_wrap(const MunitParameter params[], void *user)
 
 static MunitResult test_queue_overflow(const MunitParameter params[], void *user)
 {
-	// gap early in a big frame: the full 64-slot queue already releases it, same as today
+	// gap early in a frame of more than 64 packets: everything behind it is handed over ahead of order
 	Sim *s = run(&cfg_30fps_s100, mod_s100_u10, false, 160000);
 	expect_frame(s, 501, 43333, RES_FEC);
-	munit_assert_uint64(s->q.dispatched_ahead, ==, 63);
+	munit_assert_uint64(s->q.dispatched_ahead, ==, 90);
 	munit_assert_uint64(s->q.dropped, ==, 0);
 	sim_free(s);
 	s = run(&cfg_30fps_s100, mod_s100_u10, true, 160000);
-	expect_frame(s, 501, 43333, RES_FEC);
+	expect_frame(s, 501, 51324, RES_FEC); // the plain queue waits for its timeout
 	sim_free(s);
 
 	// gap in the last 63 units
@@ -660,6 +660,32 @@ static MunitResult test_queue_overflow(const MunitParameter params[], void *user
 	s = run(&cfg_30fps_s100, mod_s100_u80, true, 160000);
 	expect_frame(s, 501, 57624, RES_FEC);
 	sim_free(s);
+	return MUNIT_OK;
+}
+
+static void mod_two_holes(Sim *s)
+{
+	for(int u = 110; u <= 119; u++)
+		lose(s, 1, u);
+	for(int u = 0; u <= 2; u++)
+		lose(s, 2, u);
+	for(int u = 60; u <= 74; u++)
+		lose(s, 2, u);
+}
+
+// Two bursts of loss shortly after each other, as on a mobile or VPN connection. What arrived between them must not
+// be thrown away to make room for what comes after: the frame has 18 units missing and 20 FEC units.
+static MunitResult test_two_holes(const MunitParameter params[], void *user)
+{
+	static const Cfg cfg = { .S = 100, .R = 20, .pi0 = 100, .fi0 = 1, .interval = 16667, .spacing = 20, .frames = 5 };
+	for(int legacy = 0; legacy < 2; legacy++)
+	{
+		Sim *s = run(&cfg, mod_two_holes, legacy, 200000);
+		munit_assert_uint64(s->q.dropped, ==, 0);
+		for(int frame = 1; frame <= 5; frame++)
+			munit_assert_int(find_ev(s, frame)->result, ==, frame == 3 ? RES_FEC : RES_OK);
+		sim_free(s);
+	}
 	return MUNIT_OK;
 }
 
@@ -1005,6 +1031,7 @@ MunitTest tests_takion_video_queue[] = {
 	TEST("/reorder_cross_frame", test_reorder_cross_frame),
 	TEST("/seq_wrap", test_seq_wrap),
 	TEST("/queue_overflow", test_queue_overflow),
+	TEST("/two_holes", test_two_holes),
 	TEST("/duplicate", test_duplicate),
 	TEST("/burst_across_frames", test_burst_across_frames),
 	TEST("/outage", test_outage),

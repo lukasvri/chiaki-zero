@@ -29,7 +29,10 @@ constexpr double kRateShareOfLoss = 0.6;  //     ... at least 60 % of them in ra
 constexpr int kSevereMinSeconds = 30;     // (c) n >= 30, ...
 constexpr int kSevereMinCount = 10;       //     severe seconds >= 10 and ...
 constexpr double kSevereShare = 0.20;     //     severe seconds > 20 % of the stream
+constexpr int kShortSevereMinCount = 4;   // (d) n < 120, severe seconds including the startup >= 4 and ...
+constexpr double kShortSevereShare = 0.10;//     ... > 10 % of the stream: the player gave up on it
 // ---- Step sizes ----
+constexpr unsigned kAwayStartKbps = 20000;// first stream away from home
 constexpr double kLowerFactor = 0.85;     // next = min(used x 0.85, p95 x 1.2), rounded down to 5000
 constexpr double kP95Headroom = 1.2;
 constexpr unsigned kFloorKbps = 30000;
@@ -66,13 +69,47 @@ QString AbrKindName(AbrDecision::Kind kind)
 	}
 }
 
+unsigned AbrStartKbps(bool remote, unsigned cap_kbps)
+{
+	return remote ? qMin(cap_kbps, kAwayStartKbps) : cap_kbps;
+}
+
+static double P95(QVector<float> v)
+{
+	std::sort(v.begin(), v.end());
+	const int n = v.size();
+	return v[qBound(0, int(std::ceil(0.95 * n)) - 1, n - 1)];
+}
+
+static float Mbps(const AbrSample &x)
+{
+	return std::isfinite(x.mbps) ? qMax(0.0f, x.mbps) : 0.0f;
+}
+
 AbrDecision AbrEvaluate(const AbrInputs &in)
 {
 	AbrDecision d;
 	const QVector<AbrSample> &s = in.s;
 	const int n = s.size();
 	d.n = n;
-	if(n == 0)
+
+	bool rule_d = false;
+	double short_p95 = 0.0;
+	if(n < kEpisodesMinSeconds)
+	{
+		QVector<float> rates;
+		int severe = 0;
+		for(const QVector<AbrSample> *part : { &in.early, &s })
+			for(const AbrSample &x : *part)
+			{
+				rates.append(Mbps(x));
+				severe += std::isfinite(x.loss) && x.loss > kSevereSecond;
+			}
+		rule_d = severe >= kShortSevereMinCount && severe > kShortSevereShare * rates.size();
+		if(rule_d)
+			short_p95 = P95(rates);
+	}
+	if(n == 0 && !rule_d)
 	{
 		d.reason = QStringLiteral("too short");
 		return d;
@@ -85,7 +122,7 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 	for(int i = 0; i < n; i++)
 	{
 		const AbrSample &x = s[i];
-		sorted.append(std::isfinite(x.mbps) ? qMax(0.0f, x.mbps) : 0.0f);
+		sorted.append(Mbps(x));
 		const double loss = std::isfinite(x.loss) ? qBound(0.0, double(x.loss), 1.0) : 0.0;
 		loss_sum += loss;
 		if(x.units)
@@ -99,10 +136,12 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 		if(loss > kSevereSecond)
 			d.severe_s++;
 	}
-	std::sort(sorted.begin(), sorted.end());
-	d.peak_mbps = sorted.last();
-	d.p95_mbps = sorted[qBound(0, int(std::ceil(0.95 * n)) - 1, n - 1)];
-	d.loss_pct = units_w > 0.0 ? lost_w / units_w : loss_sum / n;
+	if(n > 0)
+	{
+		d.peak_mbps = *std::max_element(sorted.cbegin(), sorted.cend());
+		d.p95_mbps = P95(sorted);
+		d.loss_pct = units_w > 0.0 ? lost_w / units_w : loss_sum / n;
+	}
 
 	// Episodes: runs of loss seconds, a single clean second in between still merges them.
 	struct Episode { int a, b; };
@@ -135,7 +174,7 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 				loss_s_in_rate++;
 	}
 
-	const double loss_share = double(d.loss_s) / n;
+	const double loss_share = n > 0 ? double(d.loss_s) / n : 0.0;
 	const int rate_needed = qMax(kRateEpisodesToLower, (n + kSecondsPerRateEpisode - 1) / kSecondsPerRateEpisode);
 	const bool rule_a = n >= kEpisodesMinSeconds && d.rate_episodes >= rate_needed;
 	const bool b_share = n >= kShareMinSeconds && loss_share > kLossShareToLower;
@@ -143,12 +182,14 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 	const bool rule_b = b_share && b_rate;
 	const bool rule_c = n >= kSevereMinSeconds && d.severe_s >= kSevereMinCount && double(d.severe_s) / n > kSevereShare;
 
-	if(rule_a || rule_b || rule_c)
+	if(rule_a || rule_b || rule_c || rule_d)
 	{
 		if(rule_c)
 			d.reason = QStringLiteral("heavy loss (%1 % of the stream)").arg(qRound(d.loss_pct * 100.0));
 		else if(rule_a)
 			d.reason = QStringLiteral("%1 loss bursts while the stream was busy").arg(d.rate_episodes);
+		else if(rule_d)
+			d.reason = QStringLiteral("heavy loss in a short stream");
 		else
 			d.reason = QStringLiteral("loss in %1 % of the stream while busy").arg(loss_share * 100.0, 0, 'f', 1);
 		const bool low = in.cap_kbps <= kLowCapKbps || in.used_kbps <= kFloorKbps;
@@ -156,7 +197,8 @@ AbrDecision AbrEvaluate(const AbrInputs &in)
 			? qMax(rule_c ? kLowSevereFloorKbps : kLowFloorKbps, unsigned(in.used_kbps * kLowMaxDropFactor))
 			: (rule_c ? kSevereFloorKbps : kFloorKbps);
 		const unsigned step = low ? kLowStepKbps : kStepKbps;
-		const double target = qMin(double(in.used_kbps) * kLowerFactor, d.p95_mbps * 1000.0 * kP95Headroom);
+		const double p95_mbps = rule_d ? short_p95 : d.p95_mbps;
+		const double target = qMin(double(in.used_kbps) * kLowerFactor, p95_mbps * 1000.0 * kP95Headroom);
 		const unsigned rounded = target > 0.0 ? unsigned(target / step) * step : 0u;
 		const unsigned next = qMax(floor, rounded);
 		if(in.used_kbps == 0 || next >= in.used_kbps)
@@ -237,7 +279,7 @@ QString AbrStoredRejectReason(unsigned stored_kbps, unsigned stored_cap, int sto
 		return QStringLiteral("fps changed");
 	if(!stored_time.isValid() || qAbs(stored_time.secsTo(now)) > kMaxAgeSeconds)
 		return QStringLiteral("expired");
-	if(stored_kbps == 0 || stored_kbps >= cap)
+	if(stored_kbps == 0 || stored_kbps > cap) // the cap itself: Away, the line has shown that it can take it
 		return QStringLiteral("not below the cap");
 	return QString();
 }
@@ -245,7 +287,7 @@ QString AbrStoredRejectReason(unsigned stored_kbps, unsigned stored_cap, int sto
 bool AbrConfirmsStored(const AbrDecision &d, unsigned stored_kbps, unsigned stored_cap, int stored_codec, int stored_fps,
 	unsigned used_kbps, unsigned cap, int codec, int fps)
 {
-	return d.kind == AbrDecision::NoChange && d.n >= kRaiseMinSeconds && stored_kbps != 0 && stored_kbps < cap
+	return d.kind == AbrDecision::NoChange && d.n >= kRaiseMinSeconds && stored_kbps != 0 && stored_kbps <= cap
 		&& stored_kbps == used_kbps && stored_cap == cap && stored_codec == codec && stored_fps == fps;
 }
 
@@ -297,6 +339,8 @@ bool Report(const char *name, bool ok, const QString &details)
 void AbrSampler::reset()
 {
 	counted.clear();
+	early.clear();
+	early_done = false;
 	tail.clear();
 	last_rx = last_lost = 0;
 	have_base = false;
@@ -318,15 +362,19 @@ void AbrSampler::tick(quint64 rx, quint64 lost, int fec, double mbps)
 	last_lost = lost;
 	if(!AbrIntervalPlausible(d_rx, d_lost))
 		return; // impossible loss count (16-bit sequence wrap in the packet stats): new baseline, no sample
-	if(++seen <= kSkipFirst)
-		return; // startup: IDR, display mode switch
-	if(d_rx + d_lost == 0)
+	const bool startup = ++seen <= kSkipFirst; // IDR, display mode switch
+	if((startup && (early_done || seen <= kSkipEarly)) || d_rx + d_lost == 0)
 		return;
 	AbrSample x;
 	x.units = static_cast<unsigned>(qMin<quint64>(d_rx + d_lost, 0xffffffffu));
 	x.loss = static_cast<float>(static_cast<double>(d_lost) / static_cast<double>(d_rx + d_lost));
 	x.fec = fec;
 	x.mbps = std::isfinite(mbps) ? static_cast<float>(mbps) : 0.0f;
+	if(startup)
+	{
+		early.append(x);
+		return;
+	}
 	// The last kDropLast samples before quit are never counted (quit, network teardown).
 	tail.append(x);
 	if(tail.size() > kDropLast)
@@ -338,6 +386,7 @@ void AbrSampler::interrupted()
 	tail.clear();
 	have_base = false;
 	seen = 0;
+	early_done = true;
 }
 
 bool AbrSelfTest()
@@ -584,6 +633,73 @@ bool AbrSelfTest()
 		for(const AbrSample &x : std::as_const(sampler.counted))
 			bad += x.loss > 0.0f;
 		all &= Report("r", bad == 0 && sampler.counted.size() == 200, QStringLiteral("%1 counted, %2 of them bad").arg(sampler.counted.size()).arg(bad));
+	}
+	// Runs a stream through the sampler, one loss share per second
+	const auto play = [](const QVector<float> &loss, double mbps, unsigned used, unsigned cap) {
+		AbrSampler sampler;
+		quint64 rx = 0, lost = 0;
+		sampler.tick(rx, lost, 0, mbps);
+		for(float share : loss)
+		{
+			const quint64 l = quint64(2000 * share);
+			rx += 2000 - l;
+			lost += l;
+			sampler.tick(rx, lost, 0, mbps);
+		}
+		AbrInputs in;
+		in.s = sampler.counted;
+		in.early = sampler.early;
+		in.used_kbps = used;
+		in.cap_kbps = cap;
+		return AbrEvaluate(in);
+	};
+	{
+		// s: the picture breaks up from the start and the player quits, as in a real stream over a VPN on 2026-12-22:
+		//    the next one asks for less, also when nothing was counted
+		QVector<float> loss(34, 0.0f);
+		for(int at : { 5, 6, 7, 8, 13, 17, 18, 19, 26 })
+			loss[at] = 0.12f;
+		const AbrDecision d = play(loss, 21.0, 50000, 50000);
+		const AbrDecision at_once = play(loss.mid(0, 14), 21.0, 50000, 50000);
+		// the same for 65 s, with all the heavy loss before the first counted second
+		QVector<float> begin(65, 0.0f);
+		for(int at : { 5, 6, 7, 8, 9, 10, 11 })
+			begin[at] = 0.12f;
+		const AbrDecision later = play(begin, 21.0, 50000, 50000);
+		all &= Report("s", d.kind == AbrDecision::Lower && d.next_kbps == 25000 && at_once.kind == AbrDecision::Lower
+			&& at_once.n == 0 && later.kind == AbrDecision::Lower,
+			Describe(d) + QStringLiteral("; at once: ") + Describe(at_once) + QStringLiteral("; later: ") + Describe(later));
+	}
+	{
+		// t: what is not enough: one bad moment, loss in the first 3 s only, and a bad start of a long clean stream
+		QVector<float> blip(50, 0.0f), first(50, 0.0f), clean(300, 0.0f);
+		blip[20] = blip[21] = blip[22] = 0.30f;
+		first[0] = first[1] = first[2] = 0.50f;
+		for(int at = 4; at < 12; at++)
+			clean[at] = 0.12f;
+		const AbrDecision a = play(blip, 21.0, 20000, 50000), b = play(first, 21.0, 20000, 50000), c = play(clean, 15.0, 20000, 50000);
+		all &= Report("t", a.kind == AbrDecision::NoChange && b.kind == AbrDecision::NoChange && c.kind == AbrDecision::Raise,
+			QStringLiteral("%1, %2, %3").arg(AbrKindName(a.kind), AbrKindName(b.kind), AbrKindName(c.kind)));
+	}
+	{
+		// u: Away starts at 20 Mbps and reaches the maximum with clean streams; that is then kept, not started over
+		const QDateTime now = QDateTime::currentDateTimeUtc();
+		QStringList steps;
+		unsigned used = AbrStartKbps(true, 50000);
+		steps.append(QString::number(used));
+		while(steps.size() < 10)
+		{
+			const AbrDecision d = play(QVector<float>(200, 0.0f), 15.0, used, 50000);
+			used = d.kind == AbrDecision::Clear ? 50000 : d.next_kbps;
+			steps.append(QString::number(used));
+			if(d.kind != AbrDecision::Raise)
+				break;
+		}
+		const QString path = steps.join(QStringLiteral(" "));
+		all &= Report("u", path == QLatin1String("20000 26000 33800 43940 50000")
+			&& AbrStartKbps(true, 8000) == 8000 && AbrStartKbps(false, 120000) == 120000
+			&& AbrStoredRejectReason(50000, 50000, 1, 60, now, 50000, 1, 60, now).isEmpty()
+			&& !AbrStoredRejectReason(60000, 50000, 1, 60, now, 50000, 1, 60, now).isEmpty(), path);
 	}
 	qCInfo(chiakiGui).noquote() << QStringLiteral("ABR selftest: %1").arg(all ? QStringLiteral("all PASS") : QStringLiteral("FAILURES"));
 	return all;

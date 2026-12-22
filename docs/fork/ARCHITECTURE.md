@@ -389,7 +389,12 @@ These library changes are also active in the Android and Switch front-ends, whic
   bitrate, and steps back up x1.3 after clean sessions. It decides when a session ends; the running stream
   is never changed. Floor 30000 kbps (20000 after heavy loss), but 6000 (4000) when the maximum is 50000 or
   less, or when the session already ran at 30000 or less (then at most down to 40 % per session).
-- **Samples:** `AbrSampler`, one per second. The first 15 s and the last 5 s of a connection are not counted. When the
+- **Away starts low:** with nothing stored, Away asks for `AbrStartKbps` (20000, or the maximum if that is less) and
+  goes up x1.3 per clean session of 2 minutes. Once the maximum is reached it is stored as well, or the next
+  session would start low again. Home starts at the maximum.
+- **Samples:** `AbrSampler`, one per second. The first 15 s and the last 5 s of a connection are not counted. Seconds
+  4 to 15 are kept apart (`early`) and only used for heavy loss in a session of under 2 minutes: a player whose
+  picture breaks up quits before the normal rules have enough to go by. When the
   connection is lost, `interrupted()` treats the next one the same way, so the outage does not lower the bitrate.
 - **Settings keys:** `settings/auto_bitrate_local` (false), `settings/auto_bitrate_remote` (true),
   `settings/abr_<local|remote>_*` (stored state), `settings/location_mode` (0 auto, 1 Home, 2 Away),

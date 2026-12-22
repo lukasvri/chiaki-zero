@@ -1436,6 +1436,7 @@ void QmlBackend::evaluateAutoBitrate()
     const bool on = remote ? settings->GetAutoBitrateRemote() : settings->GetAutoBitrateLocal();
     AbrInputs in;
     in.s = abr.counted; // the tail (last samples before quit) is dropped
+    in.early = abr.early;
     in.cap_kbps = abr_cap_kbps;
     in.used_kbps = abr_used_kbps;
     abr.reset();
@@ -1476,7 +1477,14 @@ void QmlBackend::evaluateAutoBitrate()
             break;
         }
         case AbrDecision::Clear:
-            settings->ClearAbrState(remote);
+            if (AbrStartKbps(remote, abr_cap_kbps) < abr_cap_kbps) {
+                // Without a stored value the next stream would start low again
+                st.kbps = abr_cap_kbps;
+                st.reason = d.reason;
+                settings->SetAbrState(remote, st);
+            } else {
+                settings->ClearAbrState(remote);
+            }
             break;
         default:
             // NoChange from a session that streamed at the stored value: it still needs it, so restart its age
@@ -1494,8 +1502,7 @@ void QmlBackend::evaluateAutoBitrate()
     unsigned next = abr_cap_kbps;
     if (on && abr_cap_kbps) {
         const AbrState st = settings->GetAbrState(remote);
-        if (st.kbps)
-            next = st.kbps;
+        next = st.kbps ? st.kbps : AbrStartKbps(remote, abr_cap_kbps);
     }
 
     QVariantMap last;
@@ -1693,6 +1700,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             detail = QStringLiteral("automatic bitrate, nothing to adapt");
         } else {
             const AbrState st = settings->GetAbrState(abr_location_remote);
+            session_info.video_profile.bitrate = AbrStartKbps(abr_location_remote, abr_cap_kbps);
             if (!st.kbps) {
                 detail = QStringLiteral("cap %1, nothing stored").arg(abr_cap_kbps);
             } else {
