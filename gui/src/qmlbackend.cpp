@@ -283,9 +283,8 @@ static void sanitizedLogCb(ChiakiLogLevel level, const char *msg, void *user)
     chiaki_log_cb_print(level, SanitizeLogMessage(QString::fromUtf8(msg)).toUtf8().constData(), user);
 }
 
-QmlRegist::QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, bool log_sanitize, QObject *parent)
+QmlRegist::QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, QObject *parent)
     : QObject(parent)
-    , log_sanitize(log_sanitize)
 {
     chiaki_log_init(&chiaki_log, log_mask, &QmlRegist::log_cb, this);
     started = chiaki_regist_start(&chiaki_regist, &chiaki_log, &regist_info, &QmlRegist::regist_cb, this) == CHIAKI_ERR_SUCCESS;
@@ -312,7 +311,7 @@ void QmlRegist::Stop()
 void QmlRegist::log_cb(ChiakiLogLevel level, const char *msg, void *user)
 {
     auto r = static_cast<QmlRegist*>(user);
-    const QString line = r->log_sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
+    const QString line = SanitizeLogMessage(QString::fromUtf8(msg));
     chiaki_log_cb_print(level, line.toUtf8().constData(), nullptr);
     QMetaObject::invokeMethod(r, std::bind(&QmlRegist::log, r, level, line), Qt::QueuedConnection);
 }
@@ -390,26 +389,15 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     });
     // Host names that are addresses follow streamer mode at once
     connect(settings_qml, &QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged);
-    connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
-    // The render thread reads the Balanced scaler from a cache (C6); refresh it when these change live.
-    connect(settings_qml, &QmlSettings::balancedUpscalerChanged, window, &QmlMainWindow::updatePlacebo);
-    connect(settings_qml, &QmlSettings::balancedChromaLanczosChanged, window, &QmlMainWindow::updatePlacebo);
-    connect(settings_qml, &QmlSettings::balancedDebandChanged, window, &QmlMainWindow::updatePlacebo);
-    // Balanced sharpening: debounced in the window, the RCAS hook is rebuilt on the render thread.
+    connect(settings_qml, &QmlSettings::pictureFiltersChanged, window, &QmlMainWindow::updatePictureFilters);
+    // Debounced in the window, the hook is rebuilt on the render thread
     connect(settings_qml, &QmlSettings::upscaleSharpnessChanged, window, &QmlMainWindow::updateUpscaleSharpness);
-    // Settings import re-emits videoPresetChanged: the renderer follows the imported preset.
-    connect(settings_qml, &QmlSettings::videoPresetChanged, window, &QmlMainWindow::syncVideoPresetFromSettings);
+    connect(settings_qml, &QmlSettings::mouseTouchEnabledChanged, window, &QmlMainWindow::updateStreamCursor);
         connect(settings_qml,
             &QmlSettings::vSyncEnabledChanged,
             window,
             &QmlMainWindow::updateVSync,
             Qt::QueuedConnection);
-    connect(settings_qml,
-            &QmlSettings::vulkanDeferredSwapChanged,
-            window,
-            &QmlMainWindow::updateVulkanDeferredSwap,
-            Qt::QueuedConnection);
-    connect(settings_qml, &QmlSettings::streamMenuEnabledChanged, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut1Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut2Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut3Changed, this, &QmlBackend::updateStreamShortcut);
@@ -432,7 +420,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::psnDevicesChanged);
     connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::tryPlayAfter, Qt::QueuedConnection);
     discovery_manager.SetSettings(settings);
-    // The user's "search automatically" choice (settings/auto_discovery); wake and auto-connect force it on.
     applyDiscoveryState();
     resetProgress();
     abr_timer = new QTimer(this);
@@ -442,6 +429,12 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         AbrSelfTest();
         Settings::HomeAwaySelfTest();
     }
+    // A page that does not load never reports back
+    if (InTestStore() && chiaki_exp_get("CHIAKI_SETTINGS_SELFTEST"))
+        QTimer::singleShot(60 * 1000, this, [this]() {
+            qCWarning(chiakiGui) << "Settings selftest: FAIL (no result after 60 s)";
+            finishSelfTest(false);
+        });
     countdown_timer = new QTimer(this);
     countdown_timer->setInterval(1000);
     connect(countdown_timer, &QTimer::timeout, this, [this]() {
@@ -459,7 +452,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
             return;
         qCWarning(chiakiGui) << "Linked console" << play_after_id << "did not show up within 30 s, not starting the stream";
         play_after_id.clear();
-        applyDiscoveryState();
         failConnect(tr("The console was linked, but it could not be found to start playing. Try Play on its card."), true);
     });
     psn_signin_timer = new QTimer(this);
@@ -475,12 +467,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
             checkClipboardForPsnRedirect();
     });
     connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &QmlBackend::updateControllers);
-    connect(settings_qml, &QmlSettings::allowJoystickBackgroundEventsChanged, this, &QmlBackend::setAllowJoystickBackgroundEvents);
-    connect(window, &QmlMainWindow::activeChanged, this, &QmlBackend::setIsAppActive);
-    connect(this, &QmlBackend::sessionChanged, this, &QmlBackend::setIsAppActive);
-    setAllowJoystickBackgroundEvents();
-    setIsAppActive();
-    ControllerManager::GetInstance()->SetIsAppActive(window->isActive());
     updateControllers();
     updateControllerMappings();
     connect(settings, &Settings::ControllerMappingsUpdated, this, &QmlBackend::updateControllerMappings);
@@ -558,16 +544,16 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     }
 
 #ifdef Q_OS_WIN
-    // Original view (Ctrl+R): the PS5 frame untouched, so no Smooth in-between frames and no Intel VSR /
+    // Picture filters off (Ctrl+R): the PS5 frame untouched, so no Smooth in-between frames and no Intel VSR /
     // denoise / sharpen either. Smooth restarts from scratch afterwards (no stale previous frame).
-    const bool original_view = window && window->originalView();
-    if (original_view != original_view_last) {
-        original_view_last = original_view;
+    const bool filters_off = window && !window->pictureFilters();
+    if (filters_off != filters_off_last) {
+        filters_off_last = filters_off;
         frame_interp->Reset();
     }
     // Smooth 30 -> 60: our own motion-compensated in-between frames (D3D11 compute), replaces the
     // plain GPU->CPU transfer. Falls through to the normal path when it is off or fails.
-    if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
+    if (!filters_off && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
         AVFrame *processed = nullptr;
         if (frame_interp->Process(frame.frame, &processed)) {
             frame_filter = FrameFilter::Smooth;
@@ -583,7 +569,7 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
         }
     }
     // Intel driver VSR / noise reduction: replaces the plain GPU->CPU transfer with a processed frame.
-    if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11) {
+    if (!filters_off && frame.frame->format == AV_PIX_FMT_D3D11) {
         AVFrame *processed = nullptr;
         if (intel_vpp->Process(frame.frame, &processed)) {
             frame_filter = FrameFilter::IntelVpp;
@@ -908,8 +894,7 @@ void QmlBackend::profileChanged()
     update_notice->setSettings(settings);
     discovery_manager.SetSettings(settings);
     window->setSettings(settings);
-    setupPsnTimers(); // also restores this profile's discovery choice
-    emit discoveryEnabledChanged();
+    setupPsnTimers();
     emit psnTokenChanged();
     sleep_inhibit->deleteLater();
     sleep_inhibit = new SystemdInhibit(QGuiApplication::applicationName(), tr("Remote Play session"), "sleep", "delay", this);
@@ -932,19 +917,6 @@ void QmlBackend::profileChanged()
     emit hiddenHostsChanged();
 }
 
-bool QmlBackend::discoveryEnabled() const
-{
-    return settings->GetDiscoveryEnabled();
-}
-
-void QmlBackend::setDiscoveryEnabled(bool enabled)
-{
-    if (settings->GetDiscoveryEnabled() != enabled)
-        settings->SetDiscoveryEnabled(enabled);
-    applyDiscoveryState();
-    emit discoveryEnabledChanged();
-}
-
 bool QmlBackend::discoveryActive() const
 {
     return discovery_manager.GetActive();
@@ -952,32 +924,22 @@ bool QmlBackend::discoveryActive() const
 
 void QmlBackend::applyDiscoveryState()
 {
-    // The user's choice, forced on while something needs the LAN view: waking a console (the wake waits for
-    // the "ready" answer), auto-connect at startup, starting play after linking, and screens that hold it
-    // (the add-console wizard). Off while a stream is connected and during a PSN connect, as before.
-    // A LAN connect in progress also needs it (E5): the wake / rest-mode paths wait for the console's
-    // discovery answer, also for a saved address, so "search off" must not break "Wake and play".
-    const QString phase = connect_progress.value(QStringLiteral("phase")).toString();
-    const bool lan_connecting = phase == QLatin1String("starting") || phase == QLatin1String("waking")
-                                || phase == QLatin1String("waitingForConsole");
-    bool want = settings->GetDiscoveryEnabled() || wakeup_start || !wakeup_nickname.isEmpty() || autoConnect()
-                || !play_after_id.isEmpty() || !discovery_holds.isEmpty() || lan_connecting;
-    if (session && (session->IsConnected() || session->IsReconnecting() || !session_info.duid.isEmpty()))
+    // Always on: finding consoles, telling Home from Away, waking and connecting all need it. Off while a stream is
+    // connected and during a PSN connect.
+    bool want = !(session && (session->IsConnected() || session->IsReconnecting() || !session_info.duid.isEmpty()));
+    if (InTestStore()) // a check sends nothing to the network
         want = false;
     if (discovery_manager.GetActive() == want)
         return;
     qCInfo(chiakiGui) << "Console discovery" << (want ? "on" : "off");
     discovery_manager.SetActive(want);
-    emit discoveryEnabledChanged();
+    emit discoveryActiveChanged();
 }
 
-void QmlBackend::holdDiscovery(const QString &reason, bool on)
+void QmlBackend::finishSelfTest(bool ok)
 {
-    if (on)
-        discovery_holds.insert(reason);
-    else
-        discovery_holds.remove(reason);
-    applyDiscoveryState();
+    if (InTestStore())
+        QTimer::singleShot(0, qApp, [ok]() { QCoreApplication::exit(ok ? 0 : 1); });
 }
 
 QmlBackend::PsnConnectState QmlBackend::connectState() const
@@ -1597,7 +1559,7 @@ void QmlBackend::setupFramePacer(unsigned int stream_fps)
     frame_pacer.reset();
     // The pacer also helps without Smooth: over the internet frames arrive in clumps, and the
     // window keeps only the newest one, so a real game frame is thrown away (visible hitch).
-    // On by default (settings/frame_pacing); CHIAKI_EXP_PACING=0 in chiaki_exp.txt still turns it off.
+    // Always on; only CHIAKI_EXP_PACING=0 in chiaki_exp.txt turns it off.
     // Smooth 30->60 always needs it.
     chiaki_exp_reload();
     const bool pacing_wanted = smooth_frames_wanted || settings->GetEffectiveFramePacing();
@@ -1726,7 +1688,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         abr_first_frame_pending.storeRelaxed(1);
     }
     window->setStreamMaxFPS(connect_info.video_profile.max_fps);
-    disable_zero_copy = !settings->GetUseZeroCopy();
+    disable_zero_copy = !settings->GetEffectiveUseZeroCopy();
     {
         QMutexLocker locker(&hw_transfer_state_mutex);
         logged_hw_transfer_formats.clear();
@@ -1793,12 +1755,12 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #ifdef Q_OS_WIN
     bool intel_auto_vulkan_decode = false;
     {
-        // Intel driver post-processing needs d3d11va frames. On an Intel GPU with it enabled,
+        // Intel driver post-processing (experiment, CHIAKI_EXP_INTEL_*) needs d3d11va frames. With it enabled,
         // "auto" picks d3d11va instead of vulkan.
         IntelVppConfig vpp_cfg;
-        vpp_cfg.vsr_mode = static_cast<IntelVsrMode>(settings->GetIntelVsrMode());
-        vpp_cfg.denoise_percent = settings->GetIntelDenoise();
-        vpp_cfg.sharpen_percent = settings->GetIntelSharpen();
+        vpp_cfg.vsr_mode = static_cast<IntelVsrMode>(settings->GetEffectiveIntelVsrMode());
+        vpp_cfg.denoise_percent = settings->GetEffectiveIntelDenoise();
+        vpp_cfg.sharpen_percent = settings->GetEffectiveIntelSharpen();
         if (window && window->screen()) {
             const QSize px = window->screen()->size() * window->screen()->devicePixelRatio();
             vpp_cfg.display_width = px.width();
@@ -1812,7 +1774,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         }
         intel_vpp->SetConfig(vpp_cfg);
         // Smooth 30 -> 60 works on d3d11va frames.
-        smooth_frames_wanted = settings->GetSmoothFrames();
+        smooth_frames_wanted = settings->GetEffectiveSmoothFrames();
         frame_interp->Reset();
         frame_interp->SetEnabled(smooth_frames_wanted);
         setupFramePacer(connect_info.video_profile.max_fps);
@@ -1823,14 +1785,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         // Intel Windows, decoder "auto": Direct3D 11 decode with the D3D11 -> Vulkan bridge (frames stay on the
         // GPU). Vulkan video decode lost the device on the first frame on 2026-12-04 (fixed then with
         // VK_EXT_host_image_copy) and again on an Intel laptop with v2.1.1 on 2026-12-21, so it is opt-in:
-        // settings/vulkan_decode_mode 1 (always) or CHIAKI_VK_DECODE=1 in chiaki_exp.txt (or the environment).
+        // CHIAKI_VK_DECODE=1 in chiaki_exp.txt (or the environment), until it loses the device.
         // See Settings::IntelVulkanDecodeChoice. Only inside this guard: Smooth / VPP keep d3d11va anyway.
         if (intelRenderGpu() && !intel_vpp->Enabled() && session_info.hw_decoder == "auto"
             && availableDecoders.contains("d3d11va")) {
-            const char *vk_decode_exp = chiaki_exp_get("CHIAKI_VK_DECODE");
             QString reason;
-            const bool use_vulkan_decode = Settings::IntelVulkanDecodeChoice(settings->GetEffectiveVulkanDecodeMode(),
-                vk_decode_exp && *vk_decode_exp, settings->GetIntelVkDecodeFailed(), &reason);
+            const bool use_vulkan_decode = Settings::IntelVulkanDecodeChoice(chiaki_exp_get("CHIAKI_VK_DECODE"),
+                settings->GetIntelVkDecodeFailed(), &reason);
             if (use_vulkan_decode && !use_opengl_renderer && availableDecoders.contains("vulkan")) {
                 qCInfo(chiakiGui) << "Intel GPU: Vulkan video decode (zero copy)," << reason;
                 session_info.hw_decoder = "vulkan";
@@ -1861,8 +1822,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         const bool explicit_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
         const char *file_or_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
         const bool explicit_min_bw = explicit_setting || (file_or_env && *file_or_env);
-        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
-            && !(session_info.audio_video_disabled & CHIAKI_VIDEO_DISABLED)) {
+        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0) {
             chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(session_info.video_profile.bitrate).constData());
             qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << session_info.video_profile.bitrate << "kbps (PS5 default)";
         }
@@ -1968,12 +1928,12 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
 #ifdef Q_OS_WIN
     {
-        // D3D11 -> Vulkan zero-copy bridge (default on, settings/d3d11_vk_bridge). CHIAKI_D3D11_VK_BRIDGE=0
-        // (chiaki_exp.txt or the environment, also off/false/no) or the zero copy setting turn it off.
-        const bool env_on = settings->GetEffectiveD3D11VkBridge();
-        const bool wanted = env_on && !disable_zero_copy && !use_opengl_renderer;
-        zc_off_reason = !env_on ? QStringLiteral("D3D11->Vulkan bridge is off (setting, chiaki_exp.txt or environment)")
-                      : disable_zero_copy ? QStringLiteral("zero copy is turned off in the settings")
+        // D3D11 -> Vulkan zero-copy bridge (on with zero copy). CHIAKI_D3D11_VK_BRIDGE=0
+        // (chiaki_exp.txt or the environment, also off/false/no) turns off only the bridge.
+        const bool bridge_on = settings->GetEffectiveD3D11VkBridge();
+        const bool wanted = bridge_on && !disable_zero_copy && !use_opengl_renderer;
+        zc_off_reason = disable_zero_copy ? QStringLiteral("zero copy is turned off in the settings")
+                      : !bridge_on ? QStringLiteral("D3D11->Vulkan bridge is off (CHIAKI_D3D11_VK_BRIDGE)")
                       : use_opengl_renderer ? QStringLiteral("OpenGL renderer") : QString();
         zc_bridge_wanted.storeRelaxed(wanted ? 1 : 0);
         // The decoder's D3D11 device on the Vulkan adapter so its frames can be shared. Smooth 30->60 and
@@ -2180,8 +2140,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 {
                     static thread_local uint64_t last_interp = 0, last_frames = 0;
                     const FrameInterpStats fs = frame_interp->Stats();
-                    // Picture mode 1/2 (Ctrl+R) bypasses Smooth: not "on" then, so no overlay claims it.
-                    const bool on = frame_interp->Enabled() && !(window && window->originalView());
+                    // Picture filters off bypasses Smooth: not "on" then, so no overlay claims it.
+                    const bool on = frame_interp->Enabled() && (!window || window->pictureFilters());
                     stats["smoothOn"] = on;
                     stats["smoothActive"] = on && fs.active;
                     const uint64_t df = fs.frames - last_frames, di = fs.interpolated - last_interp;
@@ -2707,7 +2667,7 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
         emit registrationFinished(false, QStringLiteral("other"), tr("Linking is already in progress."), QString());
         return false;
     }
-    auto regist = new QmlRegist(info, settings->GetLogLevelMask(), settings->GetLogSanitize(), this);
+    auto regist = new QmlRegist(info, settings->GetLogLevelMask(), this);
     active_regist = regist;
     regist_active = true;
     regist_reason.clear();
@@ -3024,7 +2984,6 @@ void QmlBackend::startPlayAfter(const QString &host_id)
     play_after_psn_requested = false;
     play_after_timer->start(30000);
     setProgress(QStringLiteral("starting"), {{"hostId", host_id}, {"playAfter", true}});
-    applyDiscoveryState();
     QTimer::singleShot(0, this, &QmlBackend::tryPlayAfter);
 }
 
@@ -3297,39 +3256,6 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
                     .arg(current_host_name), true);
         return;
     }
-    if (server.psn_only && server.route.isEmpty() && server.registered && server.registered_host.GetServerMAC().GetValue() != 0
-        && !discovery_manager.GetActive() && lan_check_id != server.id) {
-        // Search is off, so a linked console on this network shows as "Over internet". Look for it on the
-        // LAN for up to 2.5 s first and play locally when it answers (E5), else continue over PSN.
-        qCInfo(chiakiGui).noquote() << "Search is off: looking for" << current_host_name << "on the local network first";
-        holdDiscovery(QStringLiteral("lanCheck"), true);
-        setProgress(QStringLiteral("starting"), {{"attempt", 1}, {"maxAttempts", 1}});
-        const quint64 generation = connect_generation;
-        auto tries = std::make_shared<int>(0);
-        QTimer *t = new QTimer(this);
-        t->setInterval(250);
-        connect(t, &QTimer::timeout, this, [this, t, tries, generation, server, nickname]() {
-            const bool cancelled = generation != connect_generation || session;
-            DisplayServer lan;
-            if (!cancelled)
-                lan = displayServerById(server.id);
-            const bool found = lan.valid && lan.discovered;
-            if (!cancelled && !found && ++*tries < 10)
-                return;
-            t->stop();
-            t->deleteLater();
-            if (!cancelled) {
-                if (found)
-                    qCInfo(chiakiGui).noquote() << current_host_name << "answered on the local network, playing locally";
-                lan_check_id = server.id;
-                connectToServer(found ? lan : server, nickname);
-                lan_check_id.clear();
-            }
-            holdDiscovery(QStringLiteral("lanCheck"), false);
-        });
-        t->start();
-        return;
-    }
     window->setWindowAdjustable(false);
 
     if (!server.registered) {
@@ -3365,11 +3291,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
 
     bool fullscreen = false, zoom = false, stretch = false;
     switch (settings->GetWindowType()) {
-    case WindowType::SelectedResolution:
-        break;
-    case WindowType::CustomResolution:
-        break;
-    case WindowType::AdjustableResolution:
+    case WindowType::Window:
         break;
     case WindowType::Fullscreen:
         fullscreen = true;
@@ -3632,20 +3554,8 @@ bool QmlBackend::sendWakeup(const QString &host, const QByteArray &regist_key, b
     }
 }
 
-void QmlBackend::setAllowJoystickBackgroundEvents()
-{
-    ControllerManager::GetInstance()->SetAllowJoystickBackgroundEvents(settings->GetAllowJoystickBackgroundEvents());
-}
-
-void QmlBackend::setIsAppActive()
-{
-    ControllerManager::GetInstance()->SetIsAppActive(window->isActive());
-}
-
 uint32_t QmlBackend::getStreamShortcut() const
 {
-    if(!settings->GetStreamMenuEnabled())
-        return 0;
 	uint32_t stream_menu_shortcut1 = settings->GetStreamMenuShortcut1();
 	if(stream_menu_shortcut1 > 0)
 		stream_menu_shortcut1 = 1 << (stream_menu_shortcut1 - 1);
@@ -4133,7 +4043,6 @@ void QmlBackend::updateDiscoveryHosts()
                 wakeup_start_timer->stop();
                 countdown_timer->stop();
                 qCInfo(chiakiGui) << host.host_name << "is awake, starting the stream";
-                applyDiscoveryState();
                 startSession(true);
             }
             else if(host.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY && session && session->IsConnecting())
@@ -4177,28 +4086,22 @@ void QmlBackend::prepareStartupPresentation(bool present_warmup)
 
 void QmlBackend::applyStartupWindowSizing()
 {
-    if (!window)
+    if (!window || reconnecting_session) // "Reconnect to apply" keeps the window as the player left it (A12)
         return;
 
     const auto &connect_info = session_info;
     if (window->windowState() == Qt::WindowFullScreen)
         return;
 
-    if(settings->GetWindowType() == WindowType::CustomResolution)
+    const QSize stream_size(connect_info.video_profile.width, connect_info.video_profile.height);
+    if(settings->GetWindowType() == WindowType::Window)
     {
-        window->resize(settings->GetCustomResolutionWidth(), settings->GetCustomResolutionHeight());
-        window->setMaximumSize(QSize(settings->GetCustomResolutionWidth(), settings->GetCustomResolutionHeight()));
+        const QRect saved = settings->GetStreamGeometry();
+        if(!saved.isEmpty() || !stream_size.isEmpty())
+            window->showStreamWindow(saved.isEmpty() ? QRect(window->position(), stream_size) : saved);
     }
-    else if(settings->GetWindowType() == WindowType::AdjustableResolution)
-    {
-        window->normalTime();
-        if(!settings->GetStreamGeometry().isEmpty())
-            window->setGeometry(QmlMainWindow::FitToScreens(settings->GetStreamGeometry()));
-    }
-    else if (connect_info.video_profile.width > 0 && connect_info.video_profile.height > 0)
-    {
-        window->resize(connect_info.video_profile.width, connect_info.video_profile.height);
-    }
+    else if(!stream_size.isEmpty())
+        window->resize(stream_size);
 }
 
 #if CHIAKI_GUI_ENABLE_STEAM_SHORTCUT
@@ -4306,13 +4209,6 @@ QString QmlBackend::openPsnLink()
 {
     // One URL: the one that is opened is the one that is returned (and shown / copied by the caller).
     const QUrl url = psnLoginUrl();
-    QDesktopServices::openUrl(url);
-    return QString::fromUtf8(url.toEncoded());
-}
-
-QString QmlBackend::openPlaceboOptionsLink()
-{
-    const QUrl url = QUrl("https://libplacebo.org/options/");
     QDesktopServices::openUrl(url);
     return QString::fromUtf8(url.toEncoded());
 }
@@ -4425,19 +4321,18 @@ void QmlBackend::updatePsnHosts()
     psn_devices_loading = true;
     emit psnDevicesChanged();
     psn_hosts_watcher.setFuture(QtConcurrent::run(&QmlBackend::fetchPsnHosts, this, psn_token,
-                                                  registered_nicknames, ps4_registered, log_mask,
-                                                  settings->GetLogSanitize()));
+                                                  registered_nicknames, ps4_registered, log_mask));
 }
 
 // Worker thread: must not touch members or settings.
 QmlBackend::PsnHostsResult QmlBackend::fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames,
-                                                     size_t ps4_registered, uint32_t log_mask, bool log_sanitize)
+                                                     size_t ps4_registered, uint32_t log_mask)
 {
     PsnHostsResult result;
     ChiakiHolepunchDeviceInfo *device_info_ps5 = nullptr;
     size_t num_devices_ps5 = 0;
     ChiakiLog backend_log;
-    chiaki_log_init(&backend_log, log_mask, log_sanitize ? sanitizedLogCb : chiaki_log_cb_print, nullptr);
+    chiaki_log_init(&backend_log, log_mask, sanitizedLogCb, nullptr);
     const QByteArray token = psn_token.toUtf8();
     bool ok = false;
     for (int i = 0; i < PSN_DEVICES_TRIES; i++)
@@ -4618,18 +4513,10 @@ QVariantMap QmlBackend::caps() const
     m[QStringLiteral("gamescope")] = gamescope;
     // Implemented on Windows only; elsewhere the code is a stub (displayrefresh.cpp).
     m[QStringLiteral("displayRefreshMatch")] = windows;
-    m[QStringLiteral("framePacer")] = true;
     // The Bluetooth transport is only detected from Windows HID paths so far (Controller::IsBluetoothDualSense).
     m[QStringLiteral("btHaptics")] = windows;
     m[QStringLiteral("mouseAim")] = KbmBindings::MouseAimSupported();
     m[QStringLiteral("kbmPlay")] = KbmBindings::PhysicalKeysSupported();
-#ifdef Q_OS_WIN
-    m[QStringLiteral("intelVpp")] = IntelVpp::IntelAdapterPresent();
-#else
-    m[QStringLiteral("intelVpp")] = false;
-#endif
-    m[QStringLiteral("frameInterpolation")] = windows;
-    m[QStringLiteral("d3d11Bridge")] = windows;
     m[QStringLiteral("embeddedPsnLogin")] = embeddedPsnLoginAvailable();
 #ifdef Q_OS_MACOS
     m[QStringLiteral("modifierLabel")] = QStringLiteral("Cmd");
@@ -5016,7 +4903,7 @@ void QmlBackend::setProgress(const QString &phase, const QVariantMap &changes)
                                     << (current_host_name.isEmpty() ? QString() : "(" + current_host_name + ")");
     emit connectProgressChanged();
     if (phase_changed && settings)
-        applyDiscoveryState(); // a LAN connect keeps discovery on (E5)
+        applyDiscoveryState();
 }
 
 void QmlBackend::resetProgress()
@@ -5183,31 +5070,26 @@ void QmlBackend::snapshotSessionStartSettings()
     m["location"] = remote ? QStringLiteral("away") : QStringLiteral("home");
     m["locationReason"] = session_info.location_reason;
     const QString resolution_key = QStringLiteral("resolution") + suffix;
-    const QString fps_key = QStringLiteral("fps") + suffix;
-    const QString bitrate_key = QStringLiteral("bitrate") + suffix;
+    // PS4 has no choice of its own for these
+    const QString fps_key = ps5 ? QStringLiteral("fps") + suffix : QString();
+    const QString bitrate_key = ps5 ? QStringLiteral("bitrate") + suffix : QString();
     const QString codec_key = ps5 ? QStringLiteral("codec") + suffix : QString();
     m["resolutionKey"] = resolution_key;
     m["fpsKey"] = fps_key;
     m["bitrateKey"] = bitrate_key;
     m["codecKey"] = codec_key;
     m["resolution"] = settings_qml->property(resolution_key.toLatin1().constData());
-    m["fps"] = settings_qml->property(fps_key.toLatin1().constData());
-    m["bitrate"] = settings_qml->property(bitrate_key.toLatin1().constData());
+    m["fps"] = ps5 ? settings_qml->property(fps_key.toLatin1().constData()) : session_info.video_profile.max_fps;
+    m["bitrate"] = ps5 ? settings_qml->property(bitrate_key.toLatin1().constData()) : session_info.video_profile.bitrate;
     m["codec"] = codec_key.isEmpty() ? QVariant() : settings_qml->property(codec_key.toLatin1().constData());
     for (const char *where : {"Local", "Remote"}) {
-        for (const char *console : {"PS4", "PS5"}) {
-            for (const char *what : {"resolution", "fps", "bitrate"}) {
-                const QByteArray name = QByteArray(what) + where + console;
-                m[QString::fromLatin1(name)] = settings_qml->property(name.constData());
-            }
+        for (const char *what : {"resolution%1PS4", "resolution%1PS5", "fps%1PS5", "bitrate%1PS5", "codec%1PS5"}) {
+            const QString name = QString::fromLatin1(what).arg(QLatin1String(where));
+            m[name] = settings_qml->property(name.toLatin1().constData());
         }
-        const QByteArray codec_name = QByteArray("codec") + where + "PS5";
-        m[QString::fromLatin1(codec_name)] = settings_qml->property(codec_name.constData());
     }
-    for (const char *name : {"audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
-                             "intelSharpen", "smoothFrames", "framePacing", "pacerHoldUs", "videoPreset",
-                             "vulkanDecodeMode", "d3d11VkBridge", "autoBitrateLocal", "autoBitrateRemote",
-                             "iDROnFECFailureEnabled", "packetLossReportedMax", "btHaptics", "ps5KeyboardTyping",
+    for (const char *name : {"audioLowLatency",
+                             "useZeroCopy", "autoBitrateLocal", "autoBitrateRemote", "btHaptics", "ps5KeyboardTyping",
                              "startMicUnmuted"})
         m[QString::fromLatin1(name)] = settings_qml->property(name);
     m["hwDecoder"] = settings_qml->property("decoder");
@@ -5226,20 +5108,18 @@ void QmlBackend::setLastVideoPipeline(const QString &text)
 bool QmlBackend::isLiveSetting(const QString &name) const
 {
     static const QSet<QString> live = {
-        QStringLiteral("audioVolume"), QStringLiteral("audioOutDevice"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
-        QStringLiteral("vSync"), QStringLiteral("balancedUpscaler"), QStringLiteral("balancedChromaLanczos"),
-        QStringLiteral("balancedDeband"), QStringLiteral("upscaleSharpness"),
-        QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"), QStringLiteral("showStreamStats"),
-        QStringLiteral("showStreamHints"), QStringLiteral("keyboardEnabled"), QStringLiteral("mouseTouchEnabled"),
-        QStringLiteral("rumbleHapticsIntensity"), QStringLiteral("hapticOverride"),
-        QStringLiteral("btHapticsGain"), QStringLiteral("hapticGate"), QStringLiteral("rumbleEvents"),
+        QStringLiteral("audioVolume"), QStringLiteral("audioOutDevice"), QStringLiteral("pictureFilters"), QStringLiteral("vSyncEnabled"),
+        QStringLiteral("vSync"), QStringLiteral("upscaleSharpness"),
+        QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"),
+        QStringLiteral("keyboardEnabled"), QStringLiteral("mouseTouchEnabled"),
+        QStringLiteral("touchpadClicksOnly"), QStringLiteral("vibrationStrength"),
     };
     if (live.contains(name))
         return true;
-    for (const char *prefix : {"placebo", "kbm", "mouse", "streamMenu"})
+    for (const char *prefix : {"kbm", "mouse", "streamMenu"})
         if (name.startsWith(QLatin1String(prefix)))
             return true;
-    // Intel VPP, Smooth frames, pacing, other audio, resolution / fps / bitrate / codec, decoder: next session (A4)
+    // Other audio, resolution / fps / bitrate / codec, decoder: next session (A4)
     return false;
 }
 

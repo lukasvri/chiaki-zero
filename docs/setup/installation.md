@@ -76,4 +76,4 @@ This usually means Vulkan isn't working on your system, for example because of a
     /Applications/chiaki-ng.app/Contents/MacOS/chiaki --opengl
     ```
 
-You can switch back to Vulkan later under Settings > Video > Renderer Backend. The OpenGL renderer doesn't support HDR.
+You can switch back to Vulkan later under Settings > Advanced > Renderer. The OpenGL renderer doesn't support HDR.

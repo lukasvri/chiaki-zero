@@ -13,8 +13,8 @@
 
 static void LogCb(ChiakiLogLevel level, const char *msg, void *user);
 
-SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize)
-	: session(session), log_filename(filename), shutdown(false), sanitize(sanitize)
+SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename)
+	: session(session), log_filename(filename), shutdown(false)
 {
 	chiaki_log_init(&log, level_mask, LogCb, this);
 	writer_thread = std::thread([this]() { WriterLoop(); });
@@ -47,8 +47,7 @@ void SessionLog::PrepareShutdown()
 
 void SessionLog::WriteEntry(QFile *file, const LogEntry &entry)
 {
-	const QString raw = QString::fromUtf8(entry.message);
-	const QString sanitized_msg = sanitize ? SanitizeLogMessage(raw) : raw;
+	const QString sanitized_msg = SanitizeLogMessage(QString::fromUtf8(entry.message));
 	const QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
 	chiaki_log_cb_print(entry.level, sanitized_utf8.constData(), nullptr);
 
@@ -119,7 +118,7 @@ void SessionLog::Log(ChiakiLogLevel level, const char *msg)
 		queue_cv.notify_one();
 		return;
 	}
-	const QString sanitized_msg = sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
+	const QString sanitized_msg = SanitizeLogMessage(QString::fromUtf8(msg));
 	const QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
 	chiaki_log_cb_print(level, sanitized_utf8.constData(), nullptr);
 }

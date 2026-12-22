@@ -5,7 +5,7 @@
 // Import with: import "ui/StreamProfiles.js" as StreamProfiles  (or "../ui/StreamProfiles.js").
 //
 // A profile covers network and stream only: resolution, frame rate, maximum bitrate, codec and
-// adaptive bitrate (ABR) of ONE place. It never touches the upscaler (videoPreset) or the audio buffer.
+// adaptive bitrate (ABR) of ONE place. It never touches the picture filters or the audio buffer.
 // "custom" is derived (the place's values differ from its base profile) and is never stored.
 // The same numbers live in gui/src/settings.cpp (stream_profile_table, used by the migration): keep
 // both in sync.
@@ -82,25 +82,6 @@ function apply(settings, name, loc) {
     return true;
 }
 
-// Copies the setup of one place to the other. A place on a profile gives the other place the same
-// profile (with that place's own values, e.g. Away has adaptive bitrate on, Home off), so both read the same;
-// a custom place copies its 5 values and its base profile name.
-function copy(settings, from, to) {
-    if (!settings || normLoc(from) === normLoc(to))
-        return false;
-    if (!isCustom(settings, from))
-        return apply(settings, base(settings, from), to);
-    var v = values(settings, from);
-    var k = keys(to);
-    settings[k.resolution] = v.resolution;
-    settings[k.fps] = v.fps;
-    settings[k.kbps] = v.kbps;
-    settings[k.codec] = v.codec;
-    settings[k.abr] = v.abr;
-    settings[k.profile] = base(settings, from);
-    return true;
-}
-
 function mbps(kbps) {
     return Math.round((kbps || 0) / 1000);
 }
@@ -130,10 +111,6 @@ function codecName(codec) {
     case 2: return qsTranslate("StreamProfiles", "H.265 HDR");
     default: return "?";
     }
-}
-
-function placeName(loc) {
-    return normLoc(loc) === "home" ? qsTranslate("StreamProfiles", "Home") : qsTranslate("StreamProfiles", "Away");
 }
 
 // Label of a profile name. Also accepts the old names (lowLatency / balanced / best) for old callers.

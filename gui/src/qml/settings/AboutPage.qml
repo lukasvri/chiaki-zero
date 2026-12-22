@@ -8,8 +8,8 @@ import "../ui"
 import "../ui/StreamProfiles.js" as StreamProfiles
 import "../controls" as C
 
-// Settings > About: version and licence, log folder and restore defaults; logging options, user
-// settings sets, export / import and the welcome screen are in the "advanced" fold.
+// Settings > About: version and licence, log folder and restore defaults; verbose logging, user
+// settings sets and export / import are in the "advanced" fold.
 SettingsPage {
     id: page
     property Item shell: null
@@ -18,46 +18,34 @@ SettingsPage {
 
     // Defaults written by "Restore all defaults" (through the Q_PROPERTY setters). Not touched:
     // PSN sign-in, registered / hidden consoles, auto-connect console, user profiles, keyboard and
-    // controller mappings, custom renderer (libplacebo) settings and the welcome-screen state.
+    // controller mappings and the welcome-screen state.
     readonly property var defaults: ({
         // Stream (Home = Local, Away = Remote; both on the Recommended profile)
         locationMode: 0,
-        resolutionLocalPS4: 3, resolutionRemotePS4: 3, fpsLocalPS4: 60, fpsRemotePS4: 60,
-        bitrateLocalPS4: 0, bitrateRemotePS4: 0,
+        resolutionLocalPS4: 3, resolutionRemotePS4: 3,
         disconnectAction: 2, suspendAction: 0,
         // Picture
-        videoPreset: 3, balancedUpscaler: "spline16", balancedChromaLanczos: false, balancedDeband: true,
-        upscaleSharpness: Chiaki.settings.upscaleSharpnessDefault, sharpenMode: "zerowave", // constant in gui/src/settings.cpp
-        intelVsrMode: 0, intelDenoise: 0, intelSharpen: 0, smoothFrames: false,
-        windowType: 3, customResolutionWidth: 1920, customResolutionHeight: 1080, sZoomFactor: -1,
-        fullscreenDoubleClick: false, hideCursor: true, vSyncEnabled: false, matchRefresh: true,
-        statsLevel: 0, showStreamHints: true, framePacing: true, pacerHoldUs: 0,
-        displayTargetPrim: 0, displayTargetTrc: 0, displayTargetPeak: 0, displayTargetContrast: 0,
+        pictureFilters: true, upscaleSharpness: Chiaki.settings.upscaleSharpnessDefault, // constant in gui/src/settings.cpp
+        windowType: 1, sZoomFactor: -1, vSyncEnabled: false, matchRefresh: true, statsLevel: 0, displayTargetPeak: 0,
         // Sound
-        audioOutDevice: "", audioInDevice: "", audioVolume: 128, audioLowLatency: true, audioBufferSize: 0,
-        startMicUnmuted: false, speechProcessing: false, noiseSuppressLevel: 6, echoSuppressLevel: 30,
+        audioOutDevice: "", audioInDevice: "", audioVolume: 128, audioLowLatency: true,
+        startMicUnmuted: false, speechProcessing: false,
         // Controller
-        rumbleHapticsIntensity: 3, hapticOverride: 1.0, touchpadClicksOnly: true, btHaptics: true, btHapticsGain: 1.0, hapticGate: 3000,
-        rumbleEvents: true, streamMenuEnabled: true, streamMenuShortcut1: 9, streamMenuShortcut2: 10,
-        streamMenuShortcut3: 11, streamMenuShortcut4: 12, dpadTouchEnabled: true, dpadTouchIncrement: 30,
+        vibrationStrength: 100, touchpadClicksOnly: true, btHaptics: true,
+        streamMenuShortcut1: 9, streamMenuShortcut2: 10, streamMenuShortcut3: 11, streamMenuShortcut4: 12,
         dpadTouchShortcut1: 9, dpadTouchShortcut2: 10, dpadTouchShortcut3: 7, dpadTouchShortcut4: 0,
-        buttonsByPosition: false, allowJoystickBackgroundEvents: true, steamDeckHaptics: false, verticalDeck: false,
+        buttonsByPosition: false, steamDeckHaptics: false, verticalDeck: false,
         // Keyboard & mouse (the key bindings themselves are kept)
-        // Keyboard play and mouse-as-touchpad are off by default (controller players); aim and capture
-        // only matter once keyboard play is turned on.
+        // Keyboard play and mouse-as-touchpad are off by default (controller players); aim
+        // only matters once keyboard play is turned on.
         keyboardEnabled: false, mouseTouchEnabled: false, mouseAimEnabled: true, mouseSensitivity: 1.0,
-        mouseYRatio: 1.0, mouseInvertY: false, mouseCurve: 1.0, mouseAntiDeadzone: 0.15, mouseAutoCapture: true,
-        mouseBoost: 0.0, mouseSmoothing: 8.0, kbmVehicleAutoSwitch: false,
-        kbmWalkScale: 0.5, ps5KeyboardTyping: false,
+        mouseInvertY: false, mouseAntiDeadzone: 0.15, mouseBoost: 0.0, ps5KeyboardTyping: false,
         // Network
-        wifiDroppedNotif: 3, packetLossReportedMax: 5, iDROnFECFailureEnabled: false,
-        portGuessingEnabled: false, portGuessCount: 75, portGuessSocketCount: 250, streamerMode: false,
+        wifiDroppedNotif: 3, portGuessingEnabled: false, streamerMode: false,
         // Advanced
-        rendererBackend: 0, directFrameMapping: true, placeboFrameMixer: 0, vulkanDeferredSwap: false,
-        decoder: "auto", useZeroCopy: true, d3d11VkBridge: true, vulkanDecodeMode: 0, intelVkDecodeFailed: false,
-        uiMode: 0, showPs4Settings: false, audioVideoDisabled: 0,
+        rendererBackend: 0, decoder: "auto", useZeroCopy: true, uiMode: 0,
         // About
-        logVerbose: false, logSanitize: true, updateCheckOnStart: true
+        logVerbose: false, updateCheckOnStart: true
     })
 
     function exportSettings(includePrivate) {
@@ -96,7 +84,7 @@ SettingsPage {
 
     function restoreDefaults() {
         const s = Chiaki.settings;
-        const restartBefore = [s.rendererBackend, s.directFrameMapping, s.allowJoystickBackgroundEvents].join();
+        const rendererBefore = s.rendererBackend;
         const vsyncBefore = s.vSyncEnabled;
         let count = 0;
         for (const key in defaults) {
@@ -109,17 +97,15 @@ SettingsPage {
         }
         StreamProfiles.apply(s, "recommended", "home");
         StreamProfiles.apply(s, "recommended", "away");
-        Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.HighQualitySpatial;
         // Stored adaptive-bitrate values belong to the old maximum: start both places fresh.
         s.forgetAdaptiveBitrate("home");
         s.forgetAdaptiveBitrate("away");
         if (Chiaki.session && typeof Chiaki.session.reloadInputSettings === "function")
             Chiaki.session.reloadInputSettings();
         console.log("Settings: restored defaults,", count, "values changed");
-        const restartAfter = [s.rendererBackend, s.directFrameMapping, s.allowJoystickBackgroundEvents].join();
         const openGlVsync = Chiaki.window.runtimeRendererBackend === 1 && vsyncBefore !== s.vSyncEnabled;
-        if ((restartBefore !== restartAfter || openGlVsync) && page.shell)
-            page.shell.confirmRestart(qsTr("Some of the restored settings (renderer, frame delivery or background controller) take effect after a restart."));
+        if ((rendererBefore !== s.rendererBackend || openGlVsync) && page.shell)
+            page.shell.confirmRestart(qsTr("Some of the restored settings (renderer or VSync) take effect after a restart."));
         restoredLabel.visible = true;
     }
     function openLogFolder() {
@@ -243,7 +229,7 @@ SettingsPage {
                 ? Chiaki.updater.statusText
                 : (Chiaki.updater.repo.length > 0
                     ? qsTr("Current version: %1. Checks GitHub Releases (%2).").arg(Chiaki.caps.version).arg(Chiaki.updater.repo)
-                    : qsTr("Current version: %1. Set a GitHub repository under Advanced to enable automatic updates.").arg(Chiaki.caps.version))
+                    : qsTr("Current version: %1. This is a local build without update checks.").arg(Chiaki.caps.version))
 
             Row {
                 anchors.right: parent.right
@@ -338,7 +324,7 @@ SettingsPage {
                 text: qsTr("Restore defaults…")
                 // destructive: danger styling, Cancel focused (same as deleting a console on the home screen)
                 onClicked: root.showConfirmDialog(qsTr("Restore all defaults?"),
-                    qsTr("All settings go back to their defaults.\nKept: PlayStation sign-in, your consoles, profiles,\nkeyboard and controller mappings, and custom picture settings."),
+                    qsTr("All settings go back to their defaults.\nKept: PlayStation sign-in, your consoles, profiles,\nand keyboard and controller mappings."),
                     () => page.restoreDefaults(), null,
                     { acceptText: qsTr("Restore defaults"), rejectText: qsTr("Cancel"), danger: true })
             }
@@ -354,7 +340,7 @@ SettingsPage {
         }
     }
 
-    // ---------------- Advanced: logging, user settings sets, backup, welcome screen ----------------
+    // ---------------- Advanced: logging, user settings sets, backup ----------------
     ExpertSection {
         SettingCard {
             title: qsTr("Logging")
@@ -371,21 +357,6 @@ SettingsPage {
                 Toggle {
                     checked: Chiaki.settings.logVerbose
                     onToggled: Chiaki.settings.logVerbose = checked
-                }
-            }
-
-            SettingRow {
-                rowId: "logSanitize"
-                title: qsTr("Sanitize logs")
-                help: qsTr("Removes account IDs, keys, and network addresses from log files so they are safe to share.")
-                applies: "next"
-                value: Chiaki.settings.logSanitize
-                defaultValue: true
-                defaultText: qsTr("On")
-                onResetRequested: Chiaki.settings.logSanitize = true
-                Toggle {
-                    checked: Chiaki.settings.logSanitize
-                    onToggled: Chiaki.settings.logSanitize = checked
                 }
             }
         }
@@ -408,27 +379,24 @@ SettingsPage {
             SettingRow {
                 rowId: "exportSettings"
                 title: qsTr("Export settings")
-                help: qsTr("Saves the settings of this set to a file you can share. Your consoles, sign-in and audio devices are left out.")
-                AppButton {
+                help: qsTr("Saves the settings of this set to a file you can share. Your consoles, sign-in and audio devices are left out. Export with sign-in includes them, for moving to another PC of your own. Don't share that file.")
+                controlWidth: 400 * Theme.s
+                Row {
                     anchors.right: parent.right
-                    kind: "secondary"
-                    text: qsTr("Export…")
-                    onClicked: page.exportSettings(false)
-                }
-            }
-
-            SettingRow {
-                rowId: "exportSettingsPrivate"
-                title: qsTr("Export with sign-in and consoles")
-                help: qsTr("For moving to another PC of your own. Don't share this file.")
-                AppButton {
-                    anchors.right: parent.right
-                    kind: "secondary"
-                    text: qsTr("Export everything…")
-                    onClicked: root.showConfirmDialog(qsTr("Export with sign-in and consoles?"),
-                        qsTr("Anyone with this file can connect to your consoles and use your PlayStation sign-in.\nOnly use it to move to another PC of your own, and delete it afterwards."),
-                        () => page.exportSettings(true), null,
-                        { acceptText: qsTr("Export everything"), rejectText: qsTr("Cancel"), danger: true })
+                    spacing: Theme.space2
+                    AppButton {
+                        kind: "secondary"
+                        text: qsTr("Export…")
+                        onClicked: page.exportSettings(false)
+                    }
+                    AppButton {
+                        kind: "secondary"
+                        text: qsTr("Export with sign-in…")
+                        onClicked: root.showConfirmDialog(qsTr("Export with sign-in and consoles?"),
+                            qsTr("Anyone with this file can connect to your consoles and use your PlayStation sign-in.\nOnly use it to move to another PC of your own, and delete it afterwards."),
+                            () => page.exportSettings(true), null,
+                            { acceptText: qsTr("Export everything"), rejectText: qsTr("Cancel"), danger: true })
+                    }
                 }
             }
 
@@ -441,42 +409,6 @@ SettingsPage {
                     kind: "secondary"
                     text: qsTr("Import…")
                     onClicked: page.importSettings()
-                }
-            }
-        }
-
-        SettingCard {
-            title: qsTr("Updates")
-
-            SettingRow {
-                rowId: "updateRepo"
-                title: qsTr("GitHub repository")
-                help: qsTr("Format: owner/repo (or full GitHub URL). Used by Check for updates.")
-                C.TextField {
-                    anchors.right: parent.right
-                    width: 240 * Theme.s
-                    placeholderText: "owner/remoteplay-intel"
-                    text: Chiaki.updater.repo
-                    onEditingFinished: Chiaki.updater.repo = text
-                }
-            }
-        }
-
-        SettingCard {
-            title: qsTr("Welcome screen")
-
-            SettingRow {
-                rowId: "showWelcome"
-                title: qsTr("Show the welcome screen again")
-                help: root.rootView === "main"
-                    ? qsTr("Opens the first-start guide (sign in, add a console) now.")
-                    : qsTr("Available from the home screen, not during a stream.")
-                AppButton {
-                    anchors.right: parent.right
-                    kind: "secondary"
-                    enabled: root.rootView === "main"
-                    text: qsTr("Show welcome screen")
-                    onClicked: root.showOnboarding()
                 }
             }
         }

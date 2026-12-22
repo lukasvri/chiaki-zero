@@ -29,29 +29,33 @@ Third-party parts are listed in `THIRD-PARTY.md`.
 - Feedback: gyro and accelerometer values are clamped before conversion.
 
 **Picture (`gui/`)**
-- Render presets Fast / Balanced / Best / Custom, sharpness slider, picture modes.
+- One switch for all picture filters (Ctrl+R) and a sharpness slider replace the render presets and the libplacebo
+  dialogs of upstream.
 - New shaders: RCAS with edge gate and overshoot clamp (from AMD FSR 1, MIT) and chroma-from-luma
   chroma upscaling (based on Artoriuz's CfL_Prediction, MIT).
 - New shader ZeroWave-43 (MIT, own work), the default detail filter: a direction-aware upscaling kernel fitted on
   game video, with its own path for HDR10. `scripts/zerowave/` fits and measures it.
-- Deband in Balanced; BT.1886 target for SDR streams (switchable).
+- Deband; BT.1886 target for SDR streams (experiment, off).
 - Windows: display refresh-rate matching during a stream; sleep block during a session.
 
 **Decode and pacing (`gui/`)**
-- Windows / Intel: Vulkan video decode with zero-copy rendering by default; D3D11VA to Vulkan
-  shared-texture bridge; H.264 kept on D3D11VA because of a driver defect.
+- Windows / Intel: D3D11VA decode by default with a D3D11 to Vulkan shared-texture bridge (zero copy); Vulkan video
+  decode as an experiment, because it made the driver lose the GPU.
 - Frame pacer with adaptive jitter hold; per-stage pipeline statistics.
-- Optional Intel video-processor and frame-interpolation paths (off by default).
+- Intel video-processor and frame-interpolation paths as experiments (no setting, off).
 
 **Input and audio (`gui/`)**
 - Low-latency audio queue with adaptive target, backlog trim, gap-aware floor and slow catch-up.
 - 2 ms controller polling, touchpad clicks-only option.
 - DualSense haptics over Bluetooth (HID report 0x32).
+- One vibration strength (0-400 %) for haptics and rumble, in place of upstream's haptics and rumble settings.
 - Keyboard and mouse mapping with presets and raw mouse input on Windows (off by default).
 - Adaptive bitrate rewrite and Home / Away stream profiles.
 
 **UI (`gui/src/qml/`)**
-- New settings window with sidebar, search and folded expert sections.
+- New settings window with sidebar, search and folded expert sections. Fewer choices than upstream: among others the
+  audio buffer, microphone processing levels, PS4 frame rate and bitrate, log sanitizing, the search for consoles,
+  the frame mixer and the number of port guesses have fixed values.
 - Onboarding and add-console wizard replacing the registration and manual-host dialogs.
 - In-stream panel (F1), statistics overlay (F2), toasts and hover bar.
 - New icons (Material Icons, Apache-2.0) and generated background images.

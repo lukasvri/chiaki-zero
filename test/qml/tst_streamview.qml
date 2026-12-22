@@ -18,7 +18,7 @@ Item {
         anchors.fill: parent
         z: 1
         property bool anyOpen: false
-        function closeAll() { anyOpen = false; }
+        function closeTop() { anyOpen = false; }
     }
 
     Component {
@@ -60,7 +60,6 @@ Item {
             Chiaki.grabs = 0;
             Chiaki.homes = 0;
             Chiaki.window.runtimeRendererBackend = 0;
-            Chiaki.settings.audioVideoDisabled = 0;
             session = sessionComponent.createObject(root);
             Chiaki.session = session;
             stack.push(viewComponent, {}, StackView.Immediate);
@@ -322,10 +321,26 @@ Item {
             tryCompare(Chiaki, "stops", [false]);
         }
 
-        function test_video_off_names_the_page() {
-            Chiaki.settings.audioVideoDisabled = 2;
-            tryVerify(() => shows("Settings > Advanced"));
-            verify(!shows("General tab"));
+        // A shortcut without buttons is off, so the tips must not name it
+        function test_tips_name_only_shortcuts_in_use() {
+            const tips = (menu, dpad) => {
+                Chiaki.settings.streamHint = true;
+                Chiaki.settings.menuCombo = menu;
+                Chiaki.settings.dpadCombo = dpad;
+                Chiaki.controllers = [{}];
+                view.hintsShown = false;
+                view.showStartHints();
+                Chiaki.settings.streamHint = false;
+                Chiaki.controllers = [];
+            };
+            tips("L1+R1+L3+R3", "L1+R1+Up");
+            tryVerify(() => shows("Ctrl+O / L1+R1+L3+R3"));
+            verify(shows("D-pad touch: L1+R1+Up"));
+            tips("", "");
+            tryVerify(() => shows("Menu: F1 / Ctrl+O"));
+            verify(!shows("Ctrl+O /"));
+            verify(!shows("D-pad touch"));
+            Chiaki.settings.menuCombo = "L1+R1+L3+R3";
         }
 
         // OpenGL draws no QML over the video, so there the same texts are in windows of their own

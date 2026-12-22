@@ -56,9 +56,9 @@ PS5 Remote Play streams at 1080p, which often looks soft on 1440p and 4K monitor
 **Uninstall:** Windows **Settings -> Apps -> Installed apps -> Chiaki-Zero**. Your settings, consoles and sign-in are kept, and so are files you put in its folder yourself. To change the shortcuts later, run the installer again.
 
 ### Handy In-Game Shortcuts
-- **`F1`**: Open quick settings while playing (switch **ZeroWave / Classic**, adjust sharpness, sound, or controls live)
+- **`F1`**: Open quick settings while playing (picture filters, sharpness, sound and controls, all live)
 - **`F2`**: Show live connection speed, delay, and smoothness
-- **`Ctrl + R`**: Instantly compare **Enhanced** vs **Original** picture while playing
+- **`Ctrl + R`**: Turn the **picture filters** on or off while playing, to compare
 - **`F11`**: Toggle fullscreen
 
 ### Easy Updates

@@ -8,9 +8,8 @@ import org.streetpea.chiaking
 import "../ui"
 import "../controls" as C
 
-// Settings > Controller: haptics intensity and the stream menu combo; rumble strength, Bluetooth
-// haptics, rumble details, D-pad touchpad emulation, button layout and gamepad (SDL) mapping under
-// "advanced". Steam Deck rows exist only on Linux.
+// Settings > Controller: vibration strength, touchpad clicks and the stream menu combo; Bluetooth
+// haptics, the D-pad as touchpad, button layout and gamepad (SDL) mapping under "advanced". Steam Deck rows exist only on Linux.
 SettingsPage {
     id: page
     property Item shell: null
@@ -29,7 +28,7 @@ SettingsPage {
             if (v > 0 && v < buttonNames.length)
                 parts.push(buttonNames[v]);
         }
-        return parts.length ? parts.join(" + ") : qsTr("none");
+        return parts.join(" + ");
     }
 
     component ValueSlider: RowLayout {
@@ -88,26 +87,26 @@ SettingsPage {
 
     // ---------------- Rumble & haptics ----------------
     SettingCard {
-        title: qsTr("Haptics")
+        title: qsTr("Vibration and touchpad")
 
         SettingRow {
-            rowId: "hapticOverride"
-            title: qsTr("Haptics intensity")
-            help: qsTr("Scales the game's DualSense haptics.")
+            rowId: "vibrationStrength"
+            title: qsTr("Vibration strength")
+            help: qsTr("How strongly the controller vibrates. 100 % is how the game sends it, 0 % is no vibration.")
             applies: "live"
-            value: Chiaki.settings.hapticOverride
-            defaultValue: 1.0
-            defaultText: qsTr("PS5 setting (100 %)")
-            recommendedValue: 1.0
+            value: Chiaki.settings.vibrationStrength
+            defaultValue: 100
+            defaultText: "100 %"
+            recommendedValue: 100
             recommendedText: "100 %"
-            onResetRequested: { Chiaki.settings.hapticOverride = 1.0; page.reloadInput(); }
+            onResetRequested: { Chiaki.settings.vibrationStrength = 100; page.reloadInput(); }
             ValueSlider {
                 from: 0
-                to: 2
-                stepSize: 0.1
-                value: Chiaki.settings.hapticOverride
-                valueText: Math.abs(value - 1.0) < 0.01 ? qsTr("PS5 setting") : qsTr("%1 %").arg(Math.round(value * 100))
-                onMoved: (v) => { Chiaki.settings.hapticOverride = Math.round(v * 10) / 10; page.reloadInput(); }
+                to: 400
+                stepSize: 10
+                value: Chiaki.settings.vibrationStrength
+                valueText: value < 1 ? qsTr("Off") : qsTr("%1 %").arg(Math.round(value))
+                onMoved: (v) => { Chiaki.settings.vibrationStrength = Math.round(v); page.reloadInput(); }
             }
         }
 
@@ -132,29 +131,16 @@ SettingsPage {
         title: qsTr("Stream menu")
 
         SettingRow {
-            rowId: "streamMenuEnabled"
-            title: qsTr("Stream menu button combo")
-            help: qsTr("Press these buttons together to open the stream menu (keyboard: F1 or %1+O).").arg(Chiaki.caps.modifierLabel)
-            applies: "live"
-            value: Chiaki.settings.streamMenuEnabled
-            defaultValue: true
-            defaultText: qsTr("On")
-            recommendedValue: true
-            recommendedText: qsTr("On")
-            onResetRequested: Chiaki.settings.streamMenuEnabled = true
-            Toggle {
-                checked: Chiaki.settings.streamMenuEnabled
-                onToggled: Chiaki.settings.streamMenuEnabled = checked
-            }
-        }
-
-        SettingRow {
             rowId: "streamMenuShortcut"
-            visible: Chiaki.settings.streamMenuEnabled
             title: qsTr("Stream menu combo")
-            help: qsTr("Hold these buttons together: %1.").arg(page.comboText(
-                [Chiaki.settings.streamMenuShortcut1, Chiaki.settings.streamMenuShortcut2,
-                 Chiaki.settings.streamMenuShortcut3, Chiaki.settings.streamMenuShortcut4]))
+            help: {
+                const combo = page.comboText([Chiaki.settings.streamMenuShortcut1, Chiaki.settings.streamMenuShortcut2,
+                                              Chiaki.settings.streamMenuShortcut3, Chiaki.settings.streamMenuShortcut4]);
+                return (combo.length > 0
+                        ? qsTr("Press these buttons together to open the stream menu: %1. \"Not used\" in all four turns it off.").arg(combo)
+                        : qsTr("Off. Choose buttons to open the stream menu with the controller."))
+                    + " " + qsTr("Keyboard: F1 or %1+O.").arg(Chiaki.caps.modifierLabel);
+            }
             applies: "live"
             controlWidth: 560 * Theme.s
             value: [Chiaki.settings.streamMenuShortcut1, Chiaki.settings.streamMenuShortcut2,
@@ -188,26 +174,8 @@ SettingsPage {
     // ---------------- Advanced ----------------
     ExpertSection {
         SettingCard {
-            title: qsTr("Rumble and Bluetooth haptics")
-
-            SettingRow {
-                rowId: "rumbleHapticsIntensity"
-                title: qsTr("Rumble strength")
-                help: qsTr("Strength of rumble on controllers without real haptics.")
-                applies: "live"
-                value: Chiaki.settings.rumbleHapticsIntensity
-                defaultValue: 3
-                defaultText: qsTr("Normal")
-                recommendedValue: 3
-                recommendedText: qsTr("Normal")
-                onResetRequested: { Chiaki.settings.rumbleHapticsIntensity = 3; page.reloadInput(); }
-                C.ComboBox {
-                    width: parent.width
-                    model: [qsTr("Off"), qsTr("Very weak"), qsTr("Weak"), qsTr("Normal"), qsTr("Strong"), qsTr("Very strong")]
-                    currentIndex: Chiaki.settings.rumbleHapticsIntensity
-                    onActivated: (index) => { Chiaki.settings.rumbleHapticsIntensity = index; page.reloadInput(); }
-                }
-            }
+            title: qsTr("Bluetooth")
+            visible: Chiaki.caps.btHaptics
 
             SettingRow {
                 rowId: "btHaptics"
@@ -228,112 +196,21 @@ SettingsPage {
                     onToggled: Chiaki.settings.btHaptics = checked
                 }
             }
-
-            SettingRow {
-                rowId: "btHapticsGain"
-                visible: Chiaki.caps.btHaptics && Chiaki.settings.btHaptics
-                title: qsTr("Bluetooth haptics strength")
-                help: qsTr("Raise this if haptics feel weak over Bluetooth.")
-                applies: "live"
-                overrideKey: "CHIAKI_EXP_BT_HAPTICS_GAIN"
-                value: Chiaki.settings.btHapticsGain
-                defaultValue: 1.0
-                defaultText: "1.0×"
-                recommendedValue: 1.0
-                recommendedText: "1.0"
-                onResetRequested: { Chiaki.settings.btHapticsGain = 1.0; page.reloadInput(); }
-                ValueSlider {
-                    from: 0.1
-                    to: 4.0
-                    stepSize: 0.1
-                    value: Chiaki.settings.btHapticsGain
-                    valueText: qsTr("%1×").arg(value.toFixed(1))
-                    onMoved: (v) => { Chiaki.settings.btHapticsGain = Math.round(v * 10) / 10; page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
-                rowId: "rumbleEvents"
-                title: qsTr("Game rumble events")
-                help: qsTr("Also plays standard controller rumble from the game, not only converted DualSense haptics.")
-                applies: "live"
-                overrideKey: "CHIAKI_EXP_RUMBLE_EVENTS"
-                value: Chiaki.settings.rumbleEvents
-                defaultValue: true
-                defaultText: qsTr("On")
-                onResetRequested: { Chiaki.settings.rumbleEvents = true; page.reloadInput(); }
-                Toggle {
-                    checked: Chiaki.settings.rumbleEvents
-                    onToggled: { Chiaki.settings.rumbleEvents = checked; page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
-                rowId: "hapticGate"
-                title: qsTr("Rumble from haptics: threshold")
-                help: qsTr("For controllers without haptics: only haptics louder than this become rumble (0 = everything).")
-                applies: "live"
-                overrideKey: "CHIAKI_EXP_HAPTIC_GATE"
-                value: Chiaki.settings.hapticGate
-                defaultValue: 3000
-                defaultText: "3000"
-                onResetRequested: { Chiaki.settings.hapticGate = 3000; page.reloadInput(); }
-                ValueSlider {
-                    from: 0
-                    to: 60000
-                    stepSize: 500
-                    value: Chiaki.settings.hapticGate
-                    valueText: Math.round(value).toString()
-                    onMoved: (v) => { Chiaki.settings.hapticGate = Math.round(v); page.reloadInput(); }
-                }
-            }
         }
 
         SettingCard {
             title: qsTr("Buttons")
 
             SettingRow {
-                rowId: "dpadTouchEnabled"
-                title: qsTr("D-pad touchpad emulation")
-                help: qsTr("Only needed for controllers without a built-in touchpad.")
-                applies: "next"
-                value: Chiaki.settings.dpadTouchEnabled
-                defaultValue: true
-                defaultText: qsTr("On")
-                onResetRequested: Chiaki.settings.dpadTouchEnabled = true
-                Toggle {
-                    checked: Chiaki.settings.dpadTouchEnabled
-                    onToggled: Chiaki.settings.dpadTouchEnabled = checked
-                }
-            }
-
-            SettingRow {
-                rowId: "dpadTouchIncrement"
-                visible: Chiaki.settings.dpadTouchEnabled
-                title: qsTr("Touch swipe step")
-                help: qsTr("How far one D-pad step moves on the touchpad.")
-                applies: "next"
-                value: Chiaki.settings.dpadTouchIncrement
-                defaultValue: 30
-                defaultText: "0.3 mm"
-                onResetRequested: Chiaki.settings.dpadTouchIncrement = 30
-                ValueSlider {
-                    from: 1
-                    to: 1079
-                    stepSize: 1
-                    value: Chiaki.settings.dpadTouchIncrement
-                    valueText: qsTr("%1 mm").arg((value / 100).toFixed(2))
-                    onMoved: (v) => Chiaki.settings.dpadTouchIncrement = Math.round(v)
-                }
-            }
-
-            SettingRow {
                 rowId: "dpadTouchShortcut"
-                visible: Chiaki.settings.dpadTouchEnabled
-                title: qsTr("D-pad normal / touch combo")
-                help: qsTr("Hold these buttons together to switch: %1.").arg(page.comboText(
-                    [Chiaki.settings.dpadTouchShortcut1, Chiaki.settings.dpadTouchShortcut2,
-                     Chiaki.settings.dpadTouchShortcut3, Chiaki.settings.dpadTouchShortcut4]))
+                title: qsTr("D-pad as touchpad: button combo")
+                help: {
+                    const combo = page.comboText([Chiaki.settings.dpadTouchShortcut1, Chiaki.settings.dpadTouchShortcut2,
+                                                  Chiaki.settings.dpadTouchShortcut3, Chiaki.settings.dpadTouchShortcut4]);
+                    return combo.length > 0
+                        ? qsTr("For controllers without a touchpad: press these buttons together and the D-pad moves a finger on the touchpad, press them again to go back: %1. \"Not used\" in all four turns it off.").arg(combo)
+                        : qsTr("Off. Choose buttons to use the D-pad as a touchpad, for controllers without one.");
+                }
                 applies: "next"
                 controlWidth: 560 * Theme.s
                 value: [Chiaki.settings.dpadTouchShortcut1, Chiaki.settings.dpadTouchShortcut2,
@@ -373,21 +250,6 @@ SettingsPage {
                 Toggle {
                     checked: Chiaki.settings.buttonsByPosition
                     onToggled: Chiaki.settings.buttonsByPosition = checked
-                }
-            }
-
-            SettingRow {
-                rowId: "allowJoystickBackgroundEvents"
-                title: qsTr("Controller works in the background")
-                help: qsTr("Keeps reading the controller when another window is in front.")
-                applies: "restart"
-                value: Chiaki.settings.allowJoystickBackgroundEvents
-                defaultValue: true
-                defaultText: qsTr("On")
-                onResetRequested: Chiaki.settings.allowJoystickBackgroundEvents = true
-                Toggle {
-                    checked: Chiaki.settings.allowJoystickBackgroundEvents
-                    onToggled: Chiaki.settings.allowJoystickBackgroundEvents = checked
                 }
             }
         }

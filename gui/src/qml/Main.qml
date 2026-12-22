@@ -55,14 +55,6 @@ Item {
             item.forceActiveFocus(Qt.TabFocusReason);
     }
 
-    // ---- in-stream overlays live in StreamOverlayHost.qml (overlayHost); these forward to it ----
-    function openDisplaySettings() {
-        overlayHost.openDisplaySettings();
-    }
-    function openPlaceboSettings() {
-        overlayHost.openPlaceboSettings();
-    }
-
     function closeDialog() {
         if (!overlayHost.closeTop())
             stack.pop();
@@ -70,7 +62,7 @@ Item {
 
     // ---- root screens ----
     function showMainView() {
-        overlayHost.closeAll();
+        overlayHost.closeTop();
         if (rootView === "main") {
             // the home screen is the root already: just close what is on top of it
             if (stack.depth > 1)
@@ -226,15 +218,6 @@ Item {
             showSettings("stream");
     }
 
-    // Settings > About > "Show the welcome screen": open the first-start guide now (home screen only).
-    function showOnboarding() {
-        if (rootView !== "main")
-            return false;
-        showMainView();
-        Qt.callLater(() => stack.push(Qt.resolvedUrl("OnboardingView.qml")));
-        return true;
-    }
-
     // First start: one onboarding screen instead of the old question chain.
     function maybeShowOnboarding() {
         if (root.initialAsk)
@@ -274,19 +257,6 @@ Item {
     function showSettingsDialog() {
         return showSettings("stream");
     }
-    function showAdvancedSettingsDialog() {
-        return showSettings("advanced");
-    }
-    function showDisplaySettingsDialog() {
-        stack.push(displaySettingsDialogComponent);
-    }
-    function showPlaceboSettingsDialog() {
-        stack.push(placeboSettingsDialogComponent);
-    }
-    function showPlaceboColorMappingDialog() {
-        if (!overlayHost.openColorMapping())
-            stack.push(placeboColorMappingDialogComponent);
-    }
     function showProfileDialog() {
         stack.push(profileDialogComponent);
     }
@@ -319,10 +289,14 @@ Item {
             if (rootView === "main")
                 settingsSelfTestTimer.start();
             else
-                console.warn("Settings selftest: FAIL (skipped: a stream or connect screen is shown)");
+                settingsSelfTestFailed("a stream or connect screen is shown");
         }
     }
 
+    function settingsSelfTestFailed(why) {
+        console.warn("Settings selftest: FAIL (skipped: " + why + ")");
+        Chiaki.finishSelfTest(false);
+    }
     // Read once at start; the selftest only runs at start.
     readonly property bool settingsSelfTest: Chiaki.settings.experimentOverride("CHIAKI_SETTINGS_SELFTEST") === "1"
 
@@ -341,8 +315,7 @@ Item {
                 restart();
                 return;
             }
-            console.warn("Settings selftest: FAIL (skipped: home screen not shown, rootView %1, depth %2)"
-                         .arg(root.rootView).arg(stack.depth));
+            root.settingsSelfTestFailed("home screen not shown, rootView %1, depth %2".arg(root.rootView).arg(stack.depth));
         }
     }
 
@@ -383,9 +356,6 @@ Item {
     StreamOverlayHost {
         id: overlayHost
         anchors.fill: parent
-        displayComponent: displaySettingsDialogComponent
-        placeboComponent: placeboSettingsDialogComponent
-        colorMappingComponent: placeboColorMappingDialogComponent
         onGrabInputRequested: (item) => root.grabInput(item)
         onReleaseInputRequested: root.releaseInput()
     }
@@ -478,21 +448,6 @@ Item {
     Component {
         id: settingsDialogComponent
         SettingsDialog { }
-    }
-
-    Component {
-        id: displaySettingsDialogComponent
-        DisplaySettingsDialog { }
-    }
-
-    Component {
-        id: placeboSettingsDialogComponent
-        PlaceboSettingsDialog { }
-    }
-
-    Component {
-        id: placeboColorMappingDialogComponent
-        PlaceboColorMappingDialog { }
     }
 
     Component {

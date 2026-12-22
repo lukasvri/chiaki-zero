@@ -87,7 +87,6 @@ AppUpdater::~AppUpdater()
 void AppUpdater::setSettings(Settings *settings)
 {
 	m_settings = settings;
-	emit repoChanged();
 }
 
 QString AppUpdater::normalizeRepo(const QString &raw)
@@ -157,28 +156,7 @@ QString AppUpdater::repo() const
 		if(!r.isEmpty())
 			return r;
 	}
-	if(m_settings)
-	{
-		const QString stored = normalizeRepo(m_settings->GetUpdateRepo());
-		if(!stored.isEmpty())
-			return stored;
-	}
 	return defaultCompiledRepo();
-}
-
-void AppUpdater::setRepo(const QString &raw)
-{
-	if(!m_settings)
-		return;
-	const QString cleaned = raw.trimmed().isEmpty() ? QString() : normalizeRepo(raw);
-	if(raw.trimmed().isEmpty() || !cleaned.isEmpty())
-	{
-		if(m_settings->GetUpdateRepo() != cleaned)
-		{
-			m_settings->SetUpdateRepo(cleaned);
-			emit repoChanged();
-		}
-	}
 }
 
 bool AppUpdater::canInstallInPlace() const
@@ -257,7 +235,7 @@ void AppUpdater::checkForUpdates()
 	if(r.isEmpty())
 	{
 		setState(QStringLiteral("error"),
-			tr("No GitHub repository configured yet. Enter owner/repo under About > Advanced > Updates."));
+			tr("This is a local build without update checks."));
 		return;
 	}
 

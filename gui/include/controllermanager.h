@@ -33,8 +33,6 @@ class ControllerManager : public QObject
 #endif
 		QMap<int, Controller *> open_controllers;
 		bool creating_controller_mapping;
-		bool joystick_allow_background_events;
-		bool is_app_active;
 		bool moved;
 		uint8_t dualsense_intensity;
 		QTimer *poll_timer = nullptr;
@@ -57,8 +55,6 @@ class ControllerManager : public QObject
 		ControllerManager(QObject *parent = nullptr);
 		~ControllerManager();
 		void SetButtonsByPos();
-		void SetAllowJoystickBackgroundEvents(bool enabled);
-		void SetIsAppActive(bool active);
 		// While a stream session runs: 2 ms precise controller poll and the [input] poll statistics.
 		// Otherwise upstream's 4 ms poll (fewer wake-ups in the menus).
 		void SetStreamActive(bool active);

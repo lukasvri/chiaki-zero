@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <vector>
 
+struct pl_color_space;
+
 // Whether every stream frame can be shown for the same number of refreshes. Windows cuts 59.94, 119.88 and
 // 239.76 Hz down to 59, 119 and 239, so a rate one below a multiple fits too.
 bool RefreshFits(unsigned int hz, unsigned int fps);
@@ -51,8 +53,8 @@ struct VideoPathState
 };
 QString VideoPathText(const VideoPathState &s);
 
-// The output filter that restores detail (Fast, Balanced and Best). The first two are the values of the Detail
-// filter setting (QmlMainWindow::sharpen_mode_idx).
+// The output filter that restores detail. The first two are the values of CHIAKI_EXP_SHARPEN_MODE
+// (QmlMainWindow::sharpen_mode_idx).
 enum class DetailFilter
 {
 	None = -1,
@@ -61,12 +63,11 @@ enum class DetailFilter
 	ZeroWaveNative = 2,  // only its last pass, the one that runs when the picture is not enlarged
 	ZeroWaveWhole = 3,   // the whole file, although only that pass runs: the pass alone would look different
 };
-// fast: the Fast preset, which always gets the single RCAS pass. sdr_converted: an SDR stream whose colours
-// libplacebo converts for the screen. Sizes: the picture in the stream and on screen.
-DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h);
-// The same choice before the picture sizes are known, for a picture that is enlarged. slider_preset: Fast, Balanced
-// or Best, the only presets with a detail filter.
-DetailFilter PlannedDetailFilter(bool slider_preset, bool fast, bool zerowave_wanted, int sharpness_pct);
+// zerowave_wanted: false for RCAS (experiment, or ZeroWave-43 does not run on this PC). sdr_converted: an SDR stream
+// whose colours libplacebo converts for the screen. Sizes: the picture in the stream and on screen.
+DetailFilter DetailFilterFor(bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h);
+// The same choice before the picture sizes are known, for a picture that is enlarged
+DetailFilter PlannedDetailFilter(bool zerowave_wanted, int sharpness_pct);
 QString DetailFilterLabel(DetailFilter filter);
 // The last pass of ZeroWave43.glsl as a shader of its own, or an empty string if the file is not as expected.
 // libplacebo prepares the whole linear-light scaling chain as soon as a shader has a LINEAR pass, even if none of
@@ -76,5 +77,9 @@ QString ZeroWaveNativeShader(const QString &zerowave);
 // Whether libplacebo's main scaler enlarges, shrinks (in at least one direction) or does nothing
 enum class ScaleDirection { None, Up, Down };
 ScaleDirection ScaleDirectionFor(float src_w, float src_h, float dst_w, float dst_h);
+
+// "HDR brightness" in nits for the target of this frame, 0 = Auto. Only for HDR pictures: on an SDR one it would
+// darken everything, and the row that could undo it is hidden then.
+int TargetPeakFor(int stored_nits, const struct pl_color_space *frame);
 
 bool PictureSelfTest();

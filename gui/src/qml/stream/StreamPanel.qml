@@ -25,7 +25,7 @@ FocusScope {
     id: panel
 
     property bool open: false
-    // StreamView: closeMenu(), openPlaceboSettings(), openDisplaySettings(), openKeyBindings(),
+    // StreamView: closeMenu(), openKeyBindings(),
     // captureMouseAfterClose(), reconnectToApply(), disconnect(sleep), goHome(), cycleStats()
     property Item streamView: null
     // { mbps: [], rtt: [], loss: [] } kept by StreamView (1 sample per second)
@@ -75,30 +75,13 @@ FocusScope {
         // Adaptive bitrate: only the place this stream uses counts.
         if (ss.ps5)
             add(abrKey, qsTr("adaptive bitrate"));
-        add("iDROnFECFailureEnabled", qsTr("keyframe on repair failure"));
-        add("packetLossReportedMax", qsTr("packet loss reporting"));
         // features this system does not have never count as pending (Chiaki.caps)
         if (Chiaki.caps.btHaptics)
             add("btHaptics", qsTr("Bluetooth haptics"));
         add("ps5KeyboardTyping", qsTr("PS5 text typing"));
         add("startMicUnmuted", qsTr("mic at start"));
         add("audioLowLatency", qsTr("low-latency audio"));
-        if (!Chiaki.settings.audioLowLatency)
-            add("audioBufferSize", qsTr("audio buffer"));
-        if (Chiaki.caps.intelVpp) {
-            add("intelVsrMode", qsTr("Intel Super Resolution"));
-            add("intelDenoise", qsTr("noise reduction"));
-            add("intelSharpen", qsTr("sharpening"));
-        }
-        if (Chiaki.caps.frameInterpolation)
-            add("smoothFrames", qsTr("smooth 30→60"));
-        if (Chiaki.caps.framePacer) {
-            add("framePacing", qsTr("frame pacing"));
-            add("pacerHoldUs", qsTr("pacer hold"));
-        }
-        add("vulkanDecodeMode", qsTr("decoder"));
-        if (Chiaki.caps.d3d11Bridge)
-            add("d3d11VkBridge", qsTr("decoder bridge"));
+        add("useZeroCopy", qsTr("zero copy"));
         add("decoder", qsTr("decoder"), "hwDecoder");
         return out.filter((n, i) => out.indexOf(n) === i);
     }
@@ -109,17 +92,6 @@ FocusScope {
     function call(name, arg) {
         if (streamView && typeof streamView[name] === "function")
             streamView[name](arg);
-    }
-    function setVideoPreset(index) {
-        Chiaki.settings.videoPreset = index;
-        switch (index) {
-        case 0: Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.Fast; break;
-        case 1: Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.Default; break;
-        case 2: Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.HighQuality; break;
-        case 3: Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.HighQualitySpatial; break;
-        case 4: Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.HighQualityAdvancedSpatial; break;
-        case 5: Chiaki.window.videoPreset = ChiakiWindow.VideoPreset.Custom; break;
-        }
     }
     function videoModeIndex() {
         switch (Chiaki.window.videoMode) {
@@ -749,8 +721,6 @@ FocusScope {
                     readonly property string fpsKey: panel.ss.fpsKey || ""
                     readonly property string codecKey: panel.ss.codecKey || ""
                     readonly property int bitrate: bitrateKey.length > 0 && Chiaki.settings[bitrateKey] !== undefined ? Chiaki.settings[bitrateKey] : -1
-                    readonly property int fps: fpsKey.length > 0 && Chiaki.settings[fpsKey] !== undefined ? Chiaki.settings[fpsKey] : -1
-                    readonly property int codec: codecKey.length > 0 && Chiaki.settings[codecKey] !== undefined ? Chiaki.settings[codecKey] : -1
                     readonly property bool abrOn: Chiaki.settings[panel.abrKey] === true
                     readonly property string profileBase: StreamProfiles.base(Chiaki.settings, loc)
                     readonly property bool custom: ps5 && StreamProfiles.isCustom(Chiaki.settings, loc)
@@ -845,9 +815,19 @@ FocusScope {
                             }
                         }
 
+                        // What the next stream really asks for can be less than the maximum above
+                        InfoLabel {
+                            visible: streamTab.ps5 && streamTab.abrOn
+                            text: AbrText.shortStatus(Chiaki.settings, streamTab.loc)
+                        }
+
                         InfoLabel {
                             visible: !streamTab.ps5
                             text: qsTr("PS4 stream quality is set in Settings > Stream.")
+                        }
+                        InfoLabel {
+                            text: qsTr("Wrong place? Settings > Stream > Choose Home or Away.")
+                            color: Theme.textDisabled
                         }
 
                         ActionButton {
@@ -870,80 +850,6 @@ FocusScope {
                         id: streamMoreFold
                         // live numbers and sparklines below: only while the panel is open and unfolded
                         readonly property bool live: panel.live && streamMoreFold.expanded
-                        SettingCard {
-                            title: qsTr("More for this stream")
-                            location: streamTab.loc
-
-                            InfoLabel {
-                                text: qsTr("Wrong place? Settings > Stream > Choose Home or Away.")
-                                color: Theme.textDisabled
-                            }
-
-                            PanelRow {
-                                visible: streamTab.ps5 && streamTab.fpsKey.length > 0
-                                title: SettingText.title("fps")
-                                applies: "next"
-                                pending: panel.isPending(streamTab.fpsKey)
-                                value: streamTab.fps
-                                defaultValue: streamTab.recommended.fps
-                                onResetRequested: streamTab.setKey(streamTab.fpsKey, streamTab.recommended.fps)
-                                stepEnabled: true
-                                onStepRequested: (dir) => streamTab.setKey(streamTab.fpsKey, dir > 0 ? 60 : 30)
-                                controlWidth: 150 * Theme.s
-                                SegmentedControl {
-                                    width: parent.width
-                                    model: ["30", "60"]
-                                    currentIndex: streamTab.fps >= 60 ? 1 : (streamTab.fps > 0 ? 0 : -1)
-                                    startIndex: 1
-                                    onActivated: (i) => streamTab.setKey(streamTab.fpsKey, i === 1 ? 60 : 30)
-                                }
-                            }
-
-                            PanelRow {
-                                visible: streamTab.ps5 && streamTab.codecKey.length > 0
-                                title: SettingText.title("codec")
-                                help: streamTab.codec === 2 ? qsTr("Currently H.265 HDR (set in Settings > Stream)")
-                                    : (streamTab.codec === 0 ? qsTr("H.264 needs far more bits; use only for troubleshooting") : "")
-                                applies: "next"
-                                pending: panel.isPending(streamTab.codecKey)
-                                value: streamTab.codec
-                                defaultValue: streamTab.recommended.codec
-                                onResetRequested: streamTab.setKey(streamTab.codecKey, streamTab.recommended.codec)
-                                stepEnabled: true
-                                onStepRequested: (dir) => streamTab.setKey(streamTab.codecKey, dir > 0 ? 1 : 0)
-                                controlWidth: 170 * Theme.s
-                                SegmentedControl {
-                                    width: parent.width
-                                    model: ["H.264", "H.265"]
-                                    currentIndex: streamTab.codec === 0 ? 0 : (streamTab.codec === 1 ? 1 : -1)
-                                    startIndex: 1 // H.265 HDR (set in Settings) -> H.265
-                                    onActivated: (i) => streamTab.setKey(streamTab.codecKey, i)
-                                }
-                            }
-
-                            PanelRow {
-                                visible: streamTab.ps5
-                                title: SettingText.title("autoBitrate")
-                                help: AbrText.shortStatus(Chiaki.settings, streamTab.loc)
-                                applies: "next"
-                                pending: panel.isPending(panel.abrKey)
-                                value: streamTab.abrOn
-                                defaultValue: streamTab.recommended.abr
-                                onResetRequested: streamTab.setKey(panel.abrKey, streamTab.recommended.abr)
-                                stepEnabled: true
-                                onStepRequested: (dir) => streamTab.setKey(panel.abrKey, dir > 0)
-                                Toggle {
-                                    checked: streamTab.abrOn
-                                    onToggled: streamTab.setKey(panel.abrKey, checked)
-                                }
-                            }
-                            ActionButton {
-                                visible: streamTab.ps5 && AbrText.hasStored(Chiaki.settings, streamTab.loc)
-                                text: AbrText.forgetText(Chiaki.settings, streamTab.loc)
-                                onClicked: Chiaki.settings.forgetAdaptiveBitrate(streamTab.loc)
-                            }
-                        }
-
                         SettingCard {
                             title: qsTr("Connection")
 
@@ -1046,65 +952,27 @@ FocusScope {
                         title: qsTr("Picture")
 
                         PanelRow {
-                            title: qsTr("Filters")
-                            wide: true
-                            help: Chiaki.window.pictureMode === 1 ? qsTr("No filter: full screen with plain scaling only. %1+R").arg(panel.mod)
-                                : Chiaki.window.pictureMode === 2 ? qsTr("Original: the console picture pixel for pixel (1:1), nothing added. %1+R").arg(panel.mod)
-                                : qsTr("Normal: upscaling and sharpening below. %1+R switches").arg(panel.mod)
-                            value: Chiaki.window.pictureMode
-                            defaultValue: 0
-                            onResetRequested: Chiaki.window.pictureMode = 0
+                            title: SettingText.title("pictureFilters")
+                            help: Chiaki.settings.pictureFilters ? qsTr("Detail, clean edges and smooth dark skies. %1+R switches").arg(panel.mod)
+                                                                 : qsTr("The picture is only enlarged to fit. %1+R switches").arg(panel.mod)
+                            value: Chiaki.settings.pictureFilters
+                            defaultValue: true
+                            onResetRequested: Chiaki.settings.pictureFilters = true
                             stepEnabled: true
-                            onStepRequested: (dir) => Chiaki.window.pictureMode = Math.max(0, Math.min(2, Chiaki.window.pictureMode + dir))
-                            SegmentedControl {
-                                width: parent.width
-                                model: [qsTr("Normal"), qsTr("No filter"), qsTr("Original 1:1")]
-                                currentIndex: Chiaki.window.pictureMode
-                                onActivated: (i) => Chiaki.window.pictureMode = i
+                            onStepRequested: (dir) => Chiaki.settings.pictureFilters = dir > 0
+                            Toggle {
+                                checked: Chiaki.settings.pictureFilters
+                                onToggled: Chiaki.settings.pictureFilters = checked
                             }
                         }
 
                         PanelRow {
-                            id: upscalingRow
-                            readonly property var presets: [0, 3, 4, 5]
-                            readonly property int index: presets.indexOf(Chiaki.settings.videoPreset)
-                            title: SettingText.title("upscaling")
-                            wide: true
-                            opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                            help: {
-                                if (Chiaki.window.pictureMode !== 0)
-                                    return qsTr("Paused in No filter / Original (%1+R)").arg(panel.mod);
-                                switch (Chiaki.settings.videoPreset) {
-                                case 0: return qsTr("Fast: lightest on your GPU and battery, slightly softer picture");
-                                case 3: return qsTr("Balanced: sharp ZeroWave-43 picture, clean colours, cool and quiet (recommended)");
-                                case 4: return qsTr("Best: sharper base filter, slightly more GPU load. Almost the same as Balanced with ZeroWave at 50 % sharpness");
-                                case 5: return qsTr("Custom: your manual renderer settings");
-                                case 1: return qsTr("Currently: Standard (older choice)");
-                                case 2: return qsTr("Currently: High quality (older choice)");
-                                default: return "";
-                                }
-                            }
-                            value: Chiaki.settings.videoPreset
-                            defaultValue: 3
-                            onResetRequested: panel.setVideoPreset(3)
-                            SegmentedControl {
-                                width: parent.width
-                                model: [qsTr("Fast"), qsTr("Balanced"), qsTr("Best"), qsTr("Custom")]
-                                currentIndex: upscalingRow.index
-                                startIndex: Chiaki.settings.videoPreset === 2 ? 2 : 1 // older Standard -> Balanced, High quality -> Best
-                                onActivated: (i) => panel.setVideoPreset(upscalingRow.presets[i])
-                            }
-                        }
-
-                        PanelRow {
-                            visible: [0, 3, 4].indexOf(Chiaki.settings.videoPreset) >= 0
                             title: SettingText.title("upscaleSharpness")
-                            opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                            help: Chiaki.window.pictureMode !== 0 ? qsTr("Paused in No filter / Original (%1+R)").arg(panel.mod)
-                                                                   : qsTr("50 % is a good starting point · 0 % = off")
+                            enabled: Chiaki.settings.pictureFilters
+                            help: Chiaki.settings.pictureFilters ? "" : qsTr("Only used while Picture filters is on")
                             wide: true
                             overrideKey: "CHIAKI_EXP_UPSCALE_SHARPNESS"
-                            valueText: Chiaki.settings.upscaleSharpness === 0 ? qsTr("Off") : qsTr("%1 %").arg(Chiaki.settings.upscaleSharpness)
+                            valueText: qsTr("%1 %").arg(Chiaki.settings.upscaleSharpness)
                             value: Chiaki.settings.upscaleSharpness
                             defaultValue: Chiaki.settings.upscaleSharpnessDefault
                             onResetRequested: Chiaki.settings.upscaleSharpness = Chiaki.settings.upscaleSharpnessDefault
@@ -1148,200 +1016,13 @@ FocusScope {
                             }
                         }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Layout.topMargin: Theme.space1
-                            spacing: Theme.space2
-                            visible: Chiaki.settings.videoPreset === 5 || (Chiaki.streamStats && Chiaki.streamStats.hdr === true)
-                            ActionButton {
-                                visible: Chiaki.settings.videoPreset === 5
-                                text: qsTr("Open custom settings…")
-                                onClicked: panel.call("openPlaceboSettings")
-                            }
-                            ActionButton {
-                                visible: Chiaki.streamStats && Chiaki.streamStats.hdr === true
-                                text: qsTr("HDR display…")
-                                onClicked: panel.call("openDisplaySettings")
-                            }
-                        }
-                    }
-
-                    // Rarely changed: comparison view, Balanced tuning, display sync and the Intel GPU processing
-                    // (that one costs GPU, adds delay and forces D3D11 decoding).
-                    PanelFold {
-                        SettingCard {
-                            title: qsTr("More picture settings")
-
-                            PanelRow {
-                                visible: [3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0 // Fast always uses Classic
-                                title: qsTr("Detail filter")
-                                wide: true
-                                opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                                help: Chiaki.settings.sharpenMode === "zerowave"
-                                    ? qsTr("ZeroWave: closer to a real 1440p picture in our tests")
-                                    : qsTr("Classic: lighter edge sharpening")
-                                overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
-                                value: Chiaki.settings.sharpenMode
-                                defaultValue: "zerowave"
-                                onResetRequested: Chiaki.settings.sharpenMode = "zerowave"
-                                SegmentedControl {
-                                    readonly property var modes: ["zerowave", "rcas"]
-                                    width: parent.width
-                                    model: [qsTr("ZeroWave"), qsTr("Classic")]
-                                    currentIndex: Math.max(0, modes.indexOf(Chiaki.settings.sharpenMode))
-                                    onActivated: (i) => Chiaki.settings.sharpenMode = modes[i]
-                                }
-                            }
-
-                            PanelRow {
-                                visible: Chiaki.settings.videoPreset === 3
-                                title: qsTr("Scaling style")
-                                wide: true
-                                opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                                help: qsTr("Smooth (light), Crisp or Soft (diagonals). Hardly matters with ZeroWave at 50 % sharpness")
-                                overrideKey: "CHIAKI_EXP_UPSCALER"
-                                value: Chiaki.settings.balancedUpscaler
-                                defaultValue: "spline16"
-                                onResetRequested: Chiaki.settings.balancedUpscaler = "spline16"
-                                SegmentedControl {
-                                    readonly property var scalers: ["spline16", "lanczos", "ewa_lanczossharp"]
-                                    width: parent.width
-                                    model: [qsTr("Smooth"), qsTr("Crisp"), qsTr("Soft")]
-                                    currentIndex: Math.max(0, scalers.indexOf(Chiaki.settings.balancedUpscaler))
-                                    onActivated: (i) => Chiaki.settings.balancedUpscaler = scalers[i]
-                                }
-                            }
-
-                            PanelRow {
-                                visible: Chiaki.settings.videoPreset === 3 || Chiaki.settings.videoPreset === 4
-                                title: SettingText.title("deband")
-                                opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                                help: Chiaki.window.pictureMode !== 0 ? qsTr("Paused in No filter / Original (%1+R)").arg(panel.mod)
-                                                                       : qsTr("Smooths stripes in dark skies")
-                                overrideKey: "CHIAKI_EXP_DEBAND"
-                                value: Chiaki.settings.balancedDeband
-                                defaultValue: true
-                                onResetRequested: Chiaki.settings.balancedDeband = true
-                                stepEnabled: true
-                                onStepRequested: (dir) => Chiaki.settings.balancedDeband = dir > 0
-                                Toggle {
-                                    checked: Chiaki.settings.balancedDeband
-                                    onToggled: Chiaki.settings.balancedDeband = checked
-                                }
-                            }
-
-                            PanelRow {
-                                title: SettingText.title("vsync")
-                                help: Chiaki.window.runtimeRendererBackend === 1 ? qsTr("OpenGL: applies after a restart")
-                                      : (Chiaki.caps.framePacer ? qsTr("Off is recommended: smooth frame timing already prevents stutter")
-                                                                : qsTr("On avoids tearing; Off gives the lowest delay"))
-                                applies: Chiaki.window.runtimeRendererBackend === 1 ? "restart" : ""
-                                value: Chiaki.settings.vSyncEnabled
-                                defaultValue: false
-                                onResetRequested: Chiaki.settings.vSyncEnabled = false
-                                stepEnabled: true
-                                onStepRequested: (dir) => Chiaki.settings.vSyncEnabled = dir > 0
-                                Toggle {
-                                    checked: Chiaki.settings.vSyncEnabled
-                                    onToggled: Chiaki.settings.vSyncEnabled = checked
-                                }
-                            }
-
-                            PanelRow {
-                                // the display refresh switch exists on Windows only (Chiaki.caps)
-                                visible: Chiaki.caps.displayRefreshMatch
-                                title: SettingText.title("matchRefresh")
-                                help: {
-                                    const hz = Chiaki.window.displayRefreshHz;
-                                    if (hz <= 0)
-                                        return "";
-                                    return Chiaki.window.displayRefreshMatched ? qsTr("Display switched to %1 Hz").arg(hz)
-                                                                               : qsTr("Display at %1 Hz").arg(hz);
-                                }
-                                value: Chiaki.settings.matchRefresh
-                                defaultValue: true
-                                onResetRequested: Chiaki.settings.matchRefresh = true
-                                stepEnabled: true
-                                onStepRequested: (dir) => Chiaki.settings.matchRefresh = dir > 0
-                                Toggle {
-                                    checked: Chiaki.settings.matchRefresh
-                                    onToggled: Chiaki.settings.matchRefresh = checked
-                                }
-                            }
-
-                            // Any GPU vendor (Windows); not an Intel-only feature, so not in the Intel card.
-                            PanelRow {
-                                visible: Chiaki.caps.frameInterpolation
-                                title: qsTr("Smooth 30 → 60 fps")
-                                help: qsTr("For 30 fps games; adds one frame of delay")
-                                applies: "next"
-                                pending: panel.isPending("smoothFrames")
-                                value: Chiaki.settings.smoothFrames
-                                defaultValue: false
-                                onResetRequested: Chiaki.settings.smoothFrames = false
-                                stepEnabled: true
-                                onStepRequested: (dir) => Chiaki.settings.smoothFrames = dir > 0
-                                Toggle {
-                                    checked: Chiaki.settings.smoothFrames
-                                    onToggled: Chiaki.settings.smoothFrames = checked
-                                }
-                            }
-                        }
-
-                        SettingCard {
-                            title: qsTr("Intel GPU")
-                            visible: Chiaki.caps.intelVpp
-
-                            PanelRow {
-                                title: qsTr("Super Resolution")
-                                applies: "next"
-                                pending: panel.isPending("intelVsrMode")
-                                value: Chiaki.settings.intelVsrMode
-                                defaultValue: 0
-                                onResetRequested: Chiaki.settings.intelVsrMode = 0
-                                stepEnabled: true
-                                onStepRequested: (dir) => Chiaki.settings.intelVsrMode = Math.max(0, Math.min(2, Chiaki.settings.intelVsrMode + dir))
-                                controlWidth: 160 * Theme.s
-                                PanelCombo {
-                                    model: [qsTr("Off"), qsTr("Auto"), qsTr("Always 2×")]
-                                    boundIndex: Chiaki.settings.intelVsrMode
-                                    onPicked: (index) => Chiaki.settings.intelVsrMode = index
-                                }
-                            }
-                            PanelRow {
-                                title: qsTr("Noise reduction")
-                                applies: "next"
-                                wide: true
-                                pending: panel.isPending("intelDenoise")
-                                valueText: Chiaki.settings.intelDenoise > 0 ? qsTr("%1 %").arg(Chiaki.settings.intelDenoise) : qsTr("Off")
-                                value: Chiaki.settings.intelDenoise
-                                defaultValue: 0
-                                onResetRequested: Chiaki.settings.intelDenoise = 0
-                                ValueSlider {
-                                    from: 0
-                                    to: 100
-                                    stepSize: 5
-                                    value: Chiaki.settings.intelDenoise
-                                    onMoved: Chiaki.settings.intelDenoise = Math.round(value)
-                                }
-                            }
-                            PanelRow {
-                                title: qsTr("Sharpening")
-                                applies: "next"
-                                wide: true
-                                pending: panel.isPending("intelSharpen")
-                                valueText: Chiaki.settings.intelSharpen > 0 ? qsTr("%1 %").arg(Chiaki.settings.intelSharpen) : qsTr("Off")
-                                value: Chiaki.settings.intelSharpen
-                                defaultValue: 0
-                                onResetRequested: Chiaki.settings.intelSharpen = 0
-                                ValueSlider {
-                                    from: 0
-                                    to: 100
-                                    stepSize: 5
-                                    value: Chiaki.settings.intelSharpen
-                                    onMoved: Chiaki.settings.intelSharpen = Math.round(value)
-                                }
-                            }
+                        PanelRow {
+                            visible: Chiaki.streamStats && Chiaki.streamStats.hdr === true
+                            title: SettingText.title("hdrBrightness")
+                            value: Chiaki.settings.displayTargetPeak
+                            defaultValue: 0
+                            onResetRequested: Chiaki.settings.displayTargetPeak = 0
+                            HdrBrightnessCombo { }
                         }
                     }
                 }
@@ -1409,28 +1090,6 @@ FocusScope {
                             }
                         }
                     }
-
-                    PanelFold {
-                        SettingCard {
-                            title: qsTr("More sound settings")
-
-                            PanelRow {
-                                title: SettingText.title("lowLatencyAudio")
-                                applies: "next"
-                                pending: panel.isPending("audioLowLatency")
-                                overrideKey: "CHIAKI_EXP_AUDIO_LOWLAT"
-                                value: Chiaki.settings.audioLowLatency
-                                defaultValue: true
-                                onResetRequested: Chiaki.settings.audioLowLatency = true
-                                stepEnabled: true
-                                onStepRequested: (dir) => Chiaki.settings.audioLowLatency = dir > 0
-                                Toggle {
-                                    checked: Chiaki.settings.audioLowLatency
-                                    onToggled: Chiaki.settings.audioLowLatency = checked
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // ======== Controls ========
@@ -1439,8 +1098,8 @@ FocusScope {
                     sideMargin: Theme.space3
                     spacing: Theme.space3
 
-                    readonly property var presetIds: ["gaming", "classic", "menu", "custom"]
-                    readonly property var presetNames: [qsTr("Gaming"), qsTr("Classic"), qsTr("Menu"), qsTr("Custom")]
+                    readonly property var presetIds: ["gaming", "classic", "custom"]
+                    readonly property var presetNames: [qsTr("Gaming"), qsTr("Classic"), qsTr("Custom")]
                     readonly property bool aimOn: Chiaki.settings.keyboardEnabled && Chiaki.settings.mouseAimEnabled
                                                   && (Chiaki.settings.kbmPreset === "gaming" || Chiaki.settings.kbmPreset === "custom")
                     property string confirmPreset: ""
@@ -1478,22 +1137,22 @@ FocusScope {
                     }
 
                     SettingCard {
-                        title: qsTr("Rumble & haptics")
+                        title: qsTr("Vibration & touchpad")
 
                         PanelRow {
-                            title: qsTr("Haptics intensity")
+                            title: qsTr("Vibration strength")
                             wide: true
-                            valueText: Math.abs(hapticSlider.value - 1.0) < 0.01 ? qsTr("PS5 setting") : qsTr("%1 %").arg(Math.round(hapticSlider.value * 100))
-                            value: Chiaki.settings.hapticOverride
-                            defaultValue: 1.0
-                            onResetRequested: { Chiaki.settings.hapticOverride = 1.0; panel.reloadInput(); }
+                            valueText: vibrationSlider.value < 1 ? qsTr("Off") : qsTr("%1 %").arg(Math.round(vibrationSlider.value))
+                            value: Chiaki.settings.vibrationStrength
+                            defaultValue: 100
+                            onResetRequested: { Chiaki.settings.vibrationStrength = 100; panel.reloadInput(); }
                             ValueSlider {
-                                id: hapticSlider
+                                id: vibrationSlider
                                 from: 0
-                                to: 2
-                                stepSize: 0.1
-                                value: Chiaki.settings.hapticOverride
-                                onMoved: { Chiaki.settings.hapticOverride = Math.round(value * 10) / 10; panel.reloadInput(); }
+                                to: 400
+                                stepSize: 10
+                                value: Chiaki.settings.vibrationStrength
+                                onMoved: { Chiaki.settings.vibrationStrength = Math.round(value); panel.reloadInput(); }
                             }
                         }
                         PanelRow {
@@ -1507,23 +1166,6 @@ FocusScope {
                             Toggle {
                                 checked: Chiaki.settings.touchpadClicksOnly
                                 onToggled: { Chiaki.settings.touchpadClicksOnly = checked; panel.reloadInput(); }
-                            }
-                        }
-                        PanelRow {
-                            title: qsTr("Rumble strength")
-                            value: Chiaki.settings.rumbleHapticsIntensity
-                            defaultValue: 3
-                            onResetRequested: { Chiaki.settings.rumbleHapticsIntensity = 3; panel.reloadInput(); }
-                            stepEnabled: true
-                            onStepRequested: (dir) => {
-                                Chiaki.settings.rumbleHapticsIntensity = Math.max(0, Math.min(5, Chiaki.settings.rumbleHapticsIntensity + dir));
-                                panel.reloadInput();
-                            }
-                            controlWidth: 150 * Theme.s
-                            PanelCombo {
-                                model: [qsTr("Off"), qsTr("Very weak"), qsTr("Weak"), qsTr("Normal"), qsTr("Strong"), qsTr("Very strong")]
-                                boundIndex: Chiaki.settings.rumbleHapticsIntensity
-                                onPicked: (index) => { Chiaki.settings.rumbleHapticsIntensity = index; panel.reloadInput(); }
                             }
                         }
                     }
@@ -1633,33 +1275,6 @@ FocusScope {
                             text: qsTr("Left Ctrl + left Alt releases a captured mouse.")
                         }
                     }
-
-                    PanelFold {
-                        // DualSense haptics over Bluetooth exist on Windows only (Chiaki.caps)
-                        visible: Chiaki.caps.btHaptics && Chiaki.settings.btHaptics
-                        SettingCard {
-                            title: qsTr("More controller settings")
-
-                            PanelRow {
-                                visible: Chiaki.settings.btHaptics
-                                title: qsTr("Bluetooth haptics strength")
-                                wide: true
-                                overrideKey: "CHIAKI_EXP_BT_HAPTICS_GAIN"
-                                valueText: qsTr("%1×").arg(btGainSlider.value.toFixed(1))
-                                value: Chiaki.settings.btHapticsGain
-                                defaultValue: 1.0
-                                onResetRequested: { Chiaki.settings.btHapticsGain = 1.0; panel.reloadInput(); }
-                                ValueSlider {
-                                    id: btGainSlider
-                                    from: 0.1
-                                    to: 4.0
-                                    stepSize: 0.1
-                                    value: Chiaki.settings.btHapticsGain
-                                    onMoved: { Chiaki.settings.btHapticsGain = Math.round(value * 10) / 10; panel.reloadInput(); }
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // ======== Session ========
@@ -1700,7 +1315,6 @@ FocusScope {
                                 onActivated: (i) => Chiaki.settings.statsLevel = i
                             }
                         }
-                        // "Show hints at stream start" lives in Settings > Picture only.
                     }
 
                     SettingCard {
@@ -1740,7 +1354,7 @@ FocusScope {
                                             "F11", qsTr("Fullscreen"),
                                             m + "+S", qsTr("Stretch"),
                                             m + "+Z", qsTr("Zoom"),
-                                            m + "+R", qsTr("Filters: normal / none / 1:1"),
+                                            m + "+R", qsTr("Picture filters on / off"),
                                             m + "+M", qsTr("Microphone")
                                         ];
                                         // the quit shortcut is not handled on macOS (Cmd+Q is the system's)

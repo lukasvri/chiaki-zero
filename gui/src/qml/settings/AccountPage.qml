@@ -10,7 +10,7 @@ import "../ui/Privacy.js" as Privacy
 import "../controls" as C
 
 // Settings > PlayStation Network: sign-in status, the consoles on the account, what signing in is good
-// for, and streamer mode. The account ID is under "advanced".
+// for, and streamer mode.
 SettingsPage {
     id: page
     property Item shell: null
@@ -408,50 +408,6 @@ SettingsPage {
                 text: checked ? qsTr("On") : qsTr("Off")
                 checked: Chiaki.settings.streamerMode
                 onToggled: Chiaki.settings.streamerMode = checked
-            }
-        }
-    }
-
-    // ---------------- advanced ----------------
-    ExpertSection {
-        SettingCard {
-            title: qsTr("Account")
-
-            SettingRow {
-                rowId: "psnAccountId"
-                title: qsTr("Account ID")
-                help: qsTr("Identifies your PlayStation account when a console is linked; set by signing in.")
-                Label {
-                    anchors.right: parent.right
-                    width: parent.width
-                    horizontalAlignment: Text.AlignRight
-                    text: {
-                        if (!page.accountId.length)
-                            return qsTr("Not set");
-                        return page.streamer ? "••••••••••••" : page.accountId;
-                    }
-                    font.family: page.accountId.length && !page.streamer ? Theme.fontMono : Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    color: page.accountId.length ? Theme.text : Theme.textDisabled
-                    elide: Text.ElideRight
-                }
-            }
-
-            SettingRow {
-                rowId: "internetSettings"
-                title: qsTr("Playing over the internet")
-                help: qsTr("Port guessing and other connection options are under Advanced > Network tuning.")
-                AppButton {
-                    anchors.right: parent.right
-                    kind: "tertiary"
-                    text: qsTr("Open network tuning")
-                    onClicked: {
-                        if (page.shell && typeof page.shell.openRow === "function")
-                            page.shell.openRow("advanced", "portGuessingEnabled");
-                        else
-                            root.showSettings("advanced");
-                    }
-                }
             }
         }
     }

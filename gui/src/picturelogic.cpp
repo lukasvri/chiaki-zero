@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QFile>
 
+#include <libplacebo/colorspace.h>
 #include <libplacebo/dummy.h>
 #include <libplacebo/shaders/custom.h>
 
@@ -80,16 +81,16 @@ QString VideoPathText(const VideoPathState &s)
 static bool Enlarged(float src, float dst) { return dst / src > 1.0f + 1e-6f; }
 static bool Shrunk(float src, float dst) { return dst / src < 1.0f - 1e-6f; }
 
-DetailFilter PlannedDetailFilter(bool slider_preset, bool fast, bool zerowave_wanted, int sharpness_pct)
+DetailFilter PlannedDetailFilter(bool zerowave_wanted, int sharpness_pct)
 {
-	return slider_preset ? DetailFilterFor(fast, zerowave_wanted, sharpness_pct, true, 1.0f, 1.0f, 2.0f, 2.0f) : DetailFilter::None;
+	return DetailFilterFor(zerowave_wanted, sharpness_pct, true, 1.0f, 1.0f, 2.0f, 2.0f);
 }
 
-DetailFilter DetailFilterFor(bool fast, bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h)
+DetailFilter DetailFilterFor(bool zerowave_wanted, int sharpness_pct, bool sdr_converted, float src_w, float src_h, float dst_w, float dst_h)
 {
 	if (sharpness_pct <= 0)
 		return DetailFilter::None;
-	if (fast || !zerowave_wanted)
+	if (!zerowave_wanted)
 		return DetailFilter::Rcas;
 	// The same rule as the //!WHEN lines of ZeroWave43.glsl
 	const bool wider = Enlarged(src_w, dst_w), higher = Enlarged(src_h, dst_h);
@@ -133,6 +134,11 @@ ScaleDirection ScaleDirectionFor(float src_w, float src_h, float dst_w, float ds
 	if (Shrunk(src_w, dst_w) || Shrunk(src_h, dst_h))
 		return ScaleDirection::Down;
 	return Enlarged(src_w, dst_w) || Enlarged(src_h, dst_h) ? ScaleDirection::Up : ScaleDirection::None;
+}
+
+int TargetPeakFor(int stored_nits, const struct pl_color_space *frame)
+{
+	return frame && pl_color_space_is_hdr(frame) ? stored_nits : 0;
 }
 
 static bool RefreshSelfTest()
@@ -296,44 +302,40 @@ static bool DetailFilterSelfTest()
 {
 	using D = DetailFilter;
 	using S = ScaleDirection;
-	struct Case { const char *name; bool fast, zerowave; int pct; bool sdr; float sw, sh, dw, dh; D want; S want_dir; };
+	struct Case { const char *name; bool zerowave; int pct; bool sdr; float sw, sh, dw, dh; D want; S want_dir; };
 	const Case cases[] = {
-		{ "Fast, 1440p", true, true, 50, true, 1920, 1080, 2560, 1440, D::Rcas, S::Up },
-		{ "Fast, 1080p", true, true, 50, true, 1920, 1080, 1920, 1080, D::Rcas, S::None },
-		{ "Fast, sharpness 0", true, true, 0, true, 1920, 1080, 2560, 1440, D::None, S::Up },
-		{ "1440p", false, true, 50, true, 1920, 1080, 2560, 1440, D::ZeroWave, S::Up },
-		{ "4K", false, true, 50, true, 1920, 1080, 3840, 2160, D::ZeroWave, S::Up },
-		{ "Classic, 1440p", false, false, 50, true, 1920, 1080, 2560, 1440, D::Rcas, S::Up },
-		{ "Classic, 1080p", false, false, 50, true, 1920, 1080, 1920, 1080, D::Rcas, S::None },
-		{ "sharpness 0", false, true, 0, true, 1920, 1080, 1920, 1080, D::None, S::None },
-		{ "1080p", false, true, 50, true, 1920, 1080, 1920, 1080, D::ZeroWaveNative, S::None },
-		{ "1080p with float noise", false, true, 50, true, 1920, 1080, 1920, 1080.0001f, D::ZeroWaveNative, S::None },
-		{ "smaller window", false, true, 50, true, 1920, 1080, 1280, 720, D::ZeroWaveNative, S::Down },
-		{ "one line larger", false, true, 50, true, 1920, 1080, 1921.8f, 1081, D::ZeroWave, S::Up },
-		{ "HDR, 1440p", false, true, 50, false, 1920, 1080, 2560, 1440, D::ZeroWave, S::Up },
-		{ "HDR or unconverted SDR, 1080p", false, true, 50, false, 1920, 1080, 1920, 1080, D::ZeroWaveWhole, S::None },
-		{ "HDR or unconverted SDR, smaller window", false, true, 50, false, 1920, 1080, 1280, 720, D::ZeroWaveWhole, S::Down },
-		{ "stretched to 16:10", false, true, 50, true, 1920, 1080, 1920, 1200, D::ZeroWaveWhole, S::Up },
-		{ "wider and lower", false, true, 50, true, 1920, 1080, 2560, 720, D::ZeroWaveWhole, S::Down },
+		{ "1440p", true, 50, true, 1920, 1080, 2560, 1440, D::ZeroWave, S::Up },
+		{ "4K", true, 50, true, 1920, 1080, 3840, 2160, D::ZeroWave, S::Up },
+		{ "RCAS, 1440p", false, 50, true, 1920, 1080, 2560, 1440, D::Rcas, S::Up },
+		{ "RCAS, 1080p", false, 50, true, 1920, 1080, 1920, 1080, D::Rcas, S::None },
+		{ "sharpness 0", true, 0, true, 1920, 1080, 1920, 1080, D::None, S::None },
+		{ "1080p", true, 50, true, 1920, 1080, 1920, 1080, D::ZeroWaveNative, S::None },
+		{ "1080p with float noise", true, 50, true, 1920, 1080, 1920, 1080.0001f, D::ZeroWaveNative, S::None },
+		{ "smaller window", true, 50, true, 1920, 1080, 1280, 720, D::ZeroWaveNative, S::Down },
+		{ "one line larger", true, 50, true, 1920, 1080, 1921.8f, 1081, D::ZeroWave, S::Up },
+		{ "HDR, 1440p", true, 50, false, 1920, 1080, 2560, 1440, D::ZeroWave, S::Up },
+		{ "HDR or unconverted SDR, 1080p", true, 50, false, 1920, 1080, 1920, 1080, D::ZeroWaveWhole, S::None },
+		{ "HDR or unconverted SDR, smaller window", true, 50, false, 1920, 1080, 1280, 720, D::ZeroWaveWhole, S::Down },
+		{ "stretched to 16:10", true, 50, true, 1920, 1080, 1920, 1200, D::ZeroWaveWhole, S::Up },
+		{ "wider and lower", true, 50, true, 1920, 1080, 2560, 720, D::ZeroWaveWhole, S::Down },
 	};
 	bool all = true;
 	for (const Case &c : cases) {
-		const D got = DetailFilterFor(c.fast, c.zerowave, c.pct, c.sdr, c.sw, c.sh, c.dw, c.dh);
+		const D got = DetailFilterFor(c.zerowave, c.pct, c.sdr, c.sw, c.sh, c.dw, c.dh);
 		const bool ok = got == c.want && ScaleDirectionFor(c.sw, c.sh, c.dw, c.dh) == c.want_dir;
 		all = all && ok;
 		CHIAKI_LOGI(NULL, "Picture selftest detail filter, %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(DetailFilterLabel(got)));
 	}
 
-	struct Plan { const char *name; bool slider_preset, fast, zerowave; int pct; D want; };
+	struct Plan { const char *name; bool zerowave; int pct; D want; };
 	const Plan plans[] = {
-		{ "Balanced", true, false, true, 50, D::ZeroWave },
-		{ "Balanced, Classic", true, false, false, 50, D::Rcas },
-		{ "Fast", true, true, true, 50, D::Rcas },
-		{ "Balanced, sharpness 0", true, false, true, 0, D::None },
-		{ "Custom", false, false, true, 50, D::None },
+		{ "ZeroWave", true, 50, D::ZeroWave },
+		{ "RCAS", false, 50, D::Rcas },
+		{ "sharpness 0", true, 0, D::None },
+		{ "RCAS, sharpness 0", false, 0, D::None },
 	};
 	for (const Plan &p : plans) {
-		const bool ok = PlannedDetailFilter(p.slider_preset, p.fast, p.zerowave, p.pct) == p.want;
+		const bool ok = PlannedDetailFilter(p.zerowave, p.pct) == p.want;
 		all = all && ok;
 		CHIAKI_LOGI(NULL, "Picture selftest detail filter plan, %s: %s", p.name, ok ? "PASS" : "FAIL");
 	}
@@ -377,6 +379,23 @@ static bool DetailFilterSelfTest()
 	return all && label_ok && shader_ok && when_ok && zoom_ok && strength_ok && parse_ok;
 }
 
+static bool TargetPeakSelfTest()
+{
+	bool all = true;
+	for (const int stored : { 0, 400, 1000, 2000 }) {
+		// White of an SDR picture has to stay white on an SDR screen, whatever is stored
+		struct pl_color_space target = pl_color_space_srgb;
+		target.hdr.max_luma = TargetPeakFor(stored, &pl_color_space_bt709);
+		float white[3] = { 1.0f, 1.0f, 1.0f };
+		pl_color_delinearize(&target, white);
+		const bool ok = white[0] > 0.99f && TargetPeakFor(stored, nullptr) == 0
+			&& TargetPeakFor(stored, &pl_color_space_hdr10) == stored;
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Picture selftest HDR brightness %d is only for HDR (SDR white %.2f): %s", stored, white[0], ok ? "PASS" : "FAIL");
+	}
+	return all;
+}
+
 static bool RestartEnvironmentSelfTest()
 {
 	const char *const one_run[] = { "CHIAKI_FORCE_VULKAN_FALLBACK", "CHIAKI_FORCE_VULKAN_FALLBACK_REASON", "CHIAKI_DECODER_FALLBACK_NOTICE" };
@@ -402,6 +421,7 @@ bool PictureSelfTest()
 	all &= VulkanStartupSelfTest();
 	all &= VideoPathSelfTest();
 	all &= DetailFilterSelfTest();
+	all &= TargetPeakSelfTest();
 	all &= RestartEnvironmentSelfTest();
 	return all;
 }

@@ -26,26 +26,22 @@ function entry(key, loc) {
         return { title: qsTranslate("SettingText", "Adaptive bitrate"),
                  help: qsTranslate("SettingText", "If a stream repeatedly loses packets, the next stream asks for a lower bitrate. After steady streams it goes back up step by step. Away from home it starts at 20 Mbps. The bitrate doesn't change during a stream."),
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
-    case "upscaling":
-        return { title: qsTranslate("SettingText", "Upscaling"),
-                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to fit your screen. Fast: lightest and coolest. Balanced: sharp ZeroWave-43 picture with low GPU load (recommended). Best: a sharper base filter for slightly more GPU use, almost the same picture with ZeroWave at 50 % sharpness."),
-                 recommended: qsTranslate("SettingText", "Balanced") };
-    // Fast, Balanced and Best. The default lives only in gui/src/settings.cpp (kUpscaleSharpnessDefault);
-    // the UI shows it via Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.
+    case "pictureFilters":
+        return { title: qsTranslate("SettingText", "Picture filters"),
+                 help: qsTranslate("SettingText", "On: rebuilds fine detail, keeps edges clean and smooths stripes in dark skies. Off: the picture is only enlarged to fit, which is the least work for the graphics card."),
+                 recommended: qsTranslate("SettingText", "On") };
+    // The default lives only in gui/src/settings.cpp (kUpscaleSharpnessDefault); the UI shows it via
+    // Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.
     case "upscaleSharpness":
         return { title: qsTranslate("SettingText", "Sharpness"),
-                 help: qsTranslate("SettingText", "Controls how strongly fine detail is sharpened. Lower looks softer and more natural; higher looks crisper. 0 % turns it off.") };
-    case "deband":
-        return { title: qsTranslate("SettingText", "Remove banding"),
-                 help: qsTranslate("SettingText", "Smooths visible colour stripes in dark skies and shadows with almost zero GPU cost."),
-                 recommended: qsTranslate("SettingText", "On") };
-    case "scalingFilter":
-        return { title: qsTranslate("SettingText", "Scaling style"),
-                 help: qsTranslate("SettingText", "Smooth is light and clean (recommended). Crisp is sharper. Soft smooths angled lines at higher GPU cost. With ZeroWave at 50 % sharpness you will hardly see a difference."),
-                 recommended: qsTranslate("SettingText", "Smooth") };
+                 help: qsTranslate("SettingText", "How strongly fine detail is sharpened. Lower looks softer, higher looks crisper. 0 % adds no sharpening.") };
+    case "hdrBrightness":
+        return { title: qsTranslate("SettingText", "HDR brightness"),
+                 help: qsTranslate("SettingText", "The brightest your HDR screen can show. Auto uses what the screen reports. Choose a value if bright areas lose detail or look too dark."),
+                 recommended: qsTranslate("SettingText", "Auto") };
     case "vsync":
         return { title: qsTranslate("SettingText", "VSync"),
-                 help: qsTranslate("SettingText", "Stops screen tearing at the cost of a little delay. Usually not needed because frame pacing already keeps motion smooth."),
+                 help: qsTranslate("SettingText", "Stops screen tearing at the cost of a little delay."),
                  recommended: qsTranslate("SettingText", "Off") };
     case "matchRefresh":
         return { title: qsTranslate("SettingText", "Match display refresh rate"),

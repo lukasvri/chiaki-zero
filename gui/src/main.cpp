@@ -168,6 +168,7 @@ int real_main(int argc, char *argv[])
 		ok &= PictureSelfTest();
 		ok &= Settings::DecoderSelfTest();
 		ok &= Settings::ImportSelfTest();
+		ok &= Settings::FixedSettingsSelfTest();
 		ok &= SessionLogSelfTest();
 		ok &= UpdateInstallSelfTest();
 		ok &= UpdateNoticeSelfTest();
@@ -189,8 +190,13 @@ int real_main(int argc, char *argv[])
 	qRegisterMetaType<ChiakiRegistEventType>();
 	qRegisterMetaType<ChiakiLogLevel>();
 
-	QGuiApplication::setOrganizationName("Chiaki");
+	QGuiApplication::setOrganizationName(InTestStore() ? "ChiakiSelfTest" : "Chiaki");
 	QGuiApplication::setApplicationName("Chiaki");
+	if(InTestStore() && !PrepareTestStore())
+	{
+		fprintf(stderr, "Could not prepare the test store\n");
+		return 1;
+	}
 	QGuiApplication::setApplicationVersion(CHIAKI_VERSION);
 	QGuiApplication::setApplicationDisplayName(AppDisplayName());
 	{
@@ -322,7 +328,7 @@ int real_main(int argc, char *argv[])
 	QCommandLineOption passcode_option("passcode", "Automatically send your PlayStation login passcode (only affects users with a login passcode set on their PlayStation console).", "passcode");
 	parser.addOption(passcode_option);
 
-	QCommandLineOption opengl_option("opengl", "Switch the renderer to OpenGL from now on, for systems where Vulkan shows a blank window or crashes (switch back under Settings > Video > Renderer Backend).");
+	QCommandLineOption opengl_option("opengl", "Switch the renderer to OpenGL from now on, for systems where Vulkan shows a blank window or crashes (switch back under Settings > Advanced > Renderer).");
 	parser.addOption(opengl_option);
 
 	parser.process(app);

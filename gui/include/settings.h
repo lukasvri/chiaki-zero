@@ -33,16 +33,6 @@ enum class ControllerButtonExt
 	MISC1 = (1 << 30),
 };
 
-enum class RumbleHapticsIntensity
-{
-	Off,
-	VeryWeak,
-	Weak,
-	Normal,
-	Strong,
-	VeryStrong
-};
-
 enum class DisconnectAction
 {
 	AlwaysNothing,
@@ -62,138 +52,16 @@ enum class Decoder
 	Pi
 };
 
-enum class PlaceboPreset {
-	Fast,
-	Default,
-	HighQuality,
-	HighQualitySpatial,
-	HighQualityAdvancedSpatial,
-	Custom
-};
-
 enum class RenderBackend {
 	Vulkan,
 	OpenGL
 };
 
 enum class WindowType {
-	SelectedResolution,
-	CustomResolution,
-	AdjustableResolution,
+	Window,
 	Fullscreen,
 	Zoom,
 	Stretch
-};
-
-enum class PlaceboUpscaler {
-	None,
-	Nearest,
-	Bilinear,
-	Oversample,
-	Bicubic,
-	Gaussian,
-	CatmullRom,
-	Lanczos,
-	EwaLanczos,
-	EwaLanczosSharp,
-	EwaLanczos4Sharpest,
-	FSR,
-	FSRCNNX8,
-	FSRCNNX16
-};
-
-enum class PlaceboDownscaler {
-	None,
-	Box,
-	Hermite,
-	Bilinear,
-	Bicubic,
-	Gaussian,
-	CatmullRom,
-	Mitchell,
-	Lanczos
-};
-
-enum class PlaceboFrameMixer {
-	None,
-	Oversample,
-	Hermite,
-	Linear,
-	Cubic
-};
-
-enum class PlaceboDeinterlacePreset {
-	Default,
-};
-
-enum class PlaceboDeinterlaceAlgorithm {
-	Weave,
-	Bob,
-	Yadif,
-	Bwdif,
-};
-
-enum class PlaceboDebandPreset {
-	None,
-	Default
-};
-
-enum class PlaceboSigmoidPreset {
-	None,
-	Default
-};
-
-enum class PlaceboColorAdjustmentPreset {
-	None,
-	Neutral
-};
-
-enum class PlaceboPeakDetectionPreset {
-	None,
-	Default,
-	HighQuality
-};
-
-enum class PlaceboColorMappingPreset {
-	None,
-	Default,
-	HighQuality
-};
-
-enum class PlaceboGamutMappingFunction {
-	Clip,
-	Perceptual,
-	SoftClip,
-	Relative,
-	Saturation,
-	Absolute,
-	Desaturate,
-	Darken,
-	Highlight,
-	Linear
-};
-
-enum class PlaceboToneMappingFunction {
-	Clip,
-	Spline,
-	St209440,
-	St209410,
-	Bt2390,
-	Bt2446a,
-	Reinhard,
-	Mobius,
-	Hable,
-	Gamma,
-	Linear,
-	LinearLight
-};
-
-enum class PlaceboToneMappingMetadata {
-	Any,
-	None,
-	Hdr10,
-	Hdr10Plus,
-	CieY
 };
 
 // Adaptive bitrate memory for one place (Home = local, Away = remote): flat keys settings/abr_<local|remote>_*.
@@ -214,7 +82,6 @@ class Settings : public QObject
 		QSettings settings;
 		bool rendererRestarted = false;
 		QSettings default_settings;
-		QSettings placebo_settings;
 		QString time_format;
 		QMap<HostMAC, HiddenHost> hidden_hosts;
 
@@ -270,17 +137,6 @@ class Settings : public QObject
 		 */
 		bool ImportSettings(const QString &filepath, QString *backup_path = nullptr);
 
-		void ExportPlaceboSettings(QString filepath);
-		void ImportPlaceboSettings(QString filepath);
-
-		QMap<QString, QString> GetPlaceboValues();
-
-		ChiakiDisableAudioVideo GetAudioVideoDisabled() const       { return static_cast<ChiakiDisableAudioVideo>(settings.value("settings/audio_video_disabled", 0).toInt()); }
-		void SetAudioVideoDisabled(ChiakiDisableAudioVideo disabled) { settings.setValue("settings/audio_video_disabled", disabled); }
-
-		bool GetDiscoveryEnabled() const		{ return settings.value("settings/auto_discovery", true).toBool(); }
-		void SetDiscoveryEnabled(bool enabled)	{ settings.setValue("settings/auto_discovery", enabled); }
-
 		QRect GetGeometry() const;
 		void SetGeometry(QRect geometry);
 
@@ -295,30 +151,22 @@ class Settings : public QObject
 
 		bool GetLogVerbose() const 				{ return settings.value("settings/log_verbose", false).toBool(); }
 		void SetLogVerbose(bool enabled)		{ settings.setValue("settings/log_verbose", enabled); }
-		bool GetLogSanitize() const            { return settings.value("settings/log_sanitize", true).toBool(); }
-		void SetLogSanitize(bool enabled)      { settings.setValue("settings/log_sanitize", enabled); }
 		bool GetVSyncEnabled() const           { return settings.value("settings/vsync", false).toBool(); }
 		void SetVSyncEnabled(bool enabled)     { settings.setValue("settings/vsync", enabled); }
 		uint32_t GetLogLevelMask();
 
-		bool GetHideCursor() const				{ return settings.value("settings/hide_cursor", true).toBool(); }
-		void SetHideCursor(bool enabled)		{ settings.setValue("settings/hide_cursor", enabled); }
-
-		RumbleHapticsIntensity GetRumbleHapticsIntensity() const;
-		void SetRumbleHapticsIntensity(RumbleHapticsIntensity intensity);
+		// "Vibration strength" in percent, 0 (none) to 400. A store without this key gets the strength of the three
+		// older ones (vibration.h), which stay stored.
+		int GetVibrationStrength() const;
+		void SetVibrationStrength(int percent);
 
 		bool GetShowStreamStats() const            { return settings.value("settings/show_stream_stats", false).toBool(); }
-		// Keeps settings/stats_level consistent: true -> stats level max(1, level), false -> 0.
-		void SetShowStreamStats(bool enabled);
 
 		bool GetStreamerMode() const		{ return settings.value("settings/streamer_mode", false).toBool(); }
 		void SetStreamerMode(bool enabled)	{ settings.setValue("settings/streamer_mode", enabled); }
 
 		bool GetButtonsByPosition() const 		{ return settings.value("settings/buttons_by_pos", false).toBool(); }
 		void SetButtonsByPosition(bool enabled) { settings.setValue("settings/buttons_by_pos", enabled); }
-
-		bool GetAllowJoystickBackgroundEvents() const { return settings.value("settings/allow_joystick_background_events", true).toBool(); }
-		void SetAllowJoystickBackgroundEvents(bool enabled) { settings.setValue("settings/allow_joystick_background_events", enabled); }
 
 		bool GetStartMicUnmuted() const          { return settings.value("settings/start_mic_unmuted", false).toBool(); }
 		void SetStartMicUnmuted(bool unmuted) { return settings.setValue("settings/start_mic_unmuted", unmuted); }
@@ -334,16 +182,10 @@ class Settings : public QObject
 		bool GetAutomaticConnect() const         { return settings.value("settings/automatic_connect", false).toBool(); }
 		void SetAutomaticConnect(bool autoconnect)    { settings.setValue("settings/automatic_connect", autoconnect); }
 
-		bool GetFullscreenDoubleClickEnabled() const	   { return settings.value("settings/fullscreen_doubleclick", false).toBool(); }
-		void SetFullscreenDoubleClickEnabled(bool enabled) { settings.setValue("settings/fullscreen_doubleclick", enabled); }
-
-		bool GetIDROnFECFailureEnabled() const	   { return settings.value("settings/idr_on_fec_failure", false).toBool(); }
-		void SetIDROnFECFailureEnabled(bool enabled) { settings.setValue("settings/idr_on_fec_failure", enabled); }
+		bool GetEffectiveIdrOnFecFailure() const;		// CHIAKI_EXP_IDR_ON_FEC_FAILURE (off)
 
 		// Stream experiments (registry group "experiment"), passed to the stream library as CHIAKI_EXP_* variables.
 		QString GetExperiment(const QString &key) const { return settings.value("experiment/" + key).toString(); }
-		float GetHapticOverride() const 			{ return settings.value("settings/haptic_override", 1.0).toFloat(); }
-		void SetHapticOverride(float override)	{ settings.setValue("settings/haptic_override", override); }
 
 		// ---- UI overhaul settings ------------------------------------------------------------
 		// Get<X>() returns the value stored in the profile (what the UI shows and edits).
@@ -357,19 +199,15 @@ class Settings : public QObject
 		// Absent key: true when consoles are already registered (existing users skip onboarding)
 		bool GetOnboardingDone() const;
 		void SetOnboardingDone(bool done)		{ settings.setValue("settings/onboarding_done", done); }
-		bool GetShowStreamHints() const			{ return settings.value("settings/show_stream_hints", true).toBool(); }
-		void SetShowStreamHints(bool enabled)	{ settings.setValue("settings/show_stream_hints", enabled); }
+		// The tips with the shortcut keys: true for the first streams only, counts this one
+		bool TakeStreamHint();
 		// 0 = off, 1 = compact, 2 = full. Absent key: show_stream_stats ? 2 : 0
 		int GetStatsLevel() const;
 		void SetStatsLevel(int level);
 
-		bool GetFramePacing() const				{ return settings.value("settings/frame_pacing", true).toBool(); }
-		void SetFramePacing(bool enabled)		{ settings.setValue("settings/frame_pacing", enabled); }
+		// No setting any more: always on, with an automatic hold (0)
 		bool GetEffectiveFramePacing() const;			// CHIAKI_EXP_PACING (!= 0)
-		// 0 = automatic, else a fixed pacer hold in microseconds (0-20000)
-		int GetPacerHoldUs() const				{ return qBound(0, settings.value("settings/pacer_hold_us", 0).toInt(), 20000); }
-		void SetPacerHoldUs(int us)				{ settings.setValue("settings/pacer_hold_us", qBound(0, us, 20000)); }
-		int GetEffectivePacerHoldUs() const;			// CHIAKI_EXP_PACER_HOLD_US
+		int GetEffectivePacerHoldUs() const;			// CHIAKI_EXP_PACER_HOLD_US (0-20000)
 		bool GetAudioLowLatency() const			{ return settings.value("settings/audio_low_latency", true).toBool(); }
 		void SetAudioLowLatency(bool enabled)	{ settings.setValue("settings/audio_low_latency", enabled); }
 		bool GetEffectiveAudioLowLatency() const;		// CHIAKI_EXP_AUDIO_LOWLAT ('0' -> false)
@@ -377,56 +215,39 @@ class Settings : public QObject
 		bool GetBtHaptics() const				{ return settings.value("settings/bt_haptics", true).toBool(); }
 		void SetBtHaptics(bool enabled)			{ settings.setValue("settings/bt_haptics", enabled); }
 		bool GetEffectiveBtHaptics() const;				// CHIAKI_EXP_BT_HAPTICS
-		double GetBtHapticsGain() const			{ return qBound(0.1, settings.value("settings/bt_haptics_gain", 1.0).toDouble(), 4.0); }
-		void SetBtHapticsGain(double gain)		{ settings.setValue("settings/bt_haptics_gain", qBound(0.1, gain, 4.0)); }
-		double GetEffectiveBtHapticsGain() const;		// CHIAKI_EXP_BT_HAPTICS_GAIN
-		int GetHapticGate() const				{ return qBound(0, settings.value("settings/haptic_gate", 3000).toInt(), 60000); }
-		void SetHapticGate(int gate)			{ settings.setValue("settings/haptic_gate", qBound(0, gate, 60000)); }
-		int GetEffectiveHapticGate() const;				// CHIAKI_EXP_HAPTIC_GATE
-		bool GetRumbleEvents() const			{ return settings.value("settings/rumble_events", true).toBool(); }
+		// No settings any more, only experiments
+		double GetEffectiveBtHapticsGain() const;		// CHIAKI_EXP_BT_HAPTICS_GAIN (1.0, on top of the vibration strength)
+		int GetEffectiveHapticGate() const;				// CHIAKI_EXP_HAPTIC_GATE (3000)
+		bool GetEffectiveRumbleEvents() const;			// CHIAKI_EXP_RUMBLE_EVENTS (on)
 		// DualSense touchpad: only real clicks reach the PS5, finger touches/swipes are not sent (user 2026-12-06:
 		// resting a thumb on the pad acted like a press in game). Off = touches are sent as before.
 		bool GetTouchpadClicksOnly() const		{ return settings.value("settings/touchpad_clicks_only", true).toBool(); }
 		void SetTouchpadClicksOnly(bool on)		{ settings.setValue("settings/touchpad_clicks_only", on); }
-		void SetRumbleEvents(bool enabled)		{ settings.setValue("settings/rumble_events", enabled); }
-		bool GetEffectiveRumbleEvents() const;			// CHIAKI_EXP_RUMBLE_EVENTS
 
-		// 0 = auto, 1 = always, 2 = never (Intel Vulkan video decode)
-		int GetVulkanDecodeMode() const			{ return qBound(0, settings.value("settings/vulkan_decode_mode", 0).toInt(), 2); }
-		void SetVulkanDecodeMode(int mode)		{ settings.setValue("settings/vulkan_decode_mode", qBound(0, mode, 2)); }
-		int GetEffectiveVulkanDecodeMode() const;		// CHIAKI_VK_DECODE (!= 0 -> 1, 0 -> 2)
-		bool GetD3D11VkBridge() const			{ return settings.value("settings/d3d11_vk_bridge", true).toBool(); }
-		void SetD3D11VkBridge(bool enabled)		{ settings.setValue("settings/d3d11_vk_bridge", enabled); }
-		bool GetEffectiveD3D11VkBridge() const;			// CHIAKI_D3D11_VK_BRIDGE (0/off/false/no -> off)
-
-		// libplacebo filter name used by the Balanced preset (spline16 default)
-		QString GetBalancedUpscaler() const		{ return settings.value("settings/balanced_upscaler", QStringLiteral("spline16")).toString(); }
-		void SetBalancedUpscaler(const QString &name) { settings.setValue("settings/balanced_upscaler", name); }
-		QString GetEffectiveBalancedUpscaler() const;	// CHIAKI_EXP_UPSCALER
-		bool GetBalancedChromaLanczos() const	{ return settings.value("settings/balanced_chroma_lanczos", false).toBool(); }
-		void SetBalancedChromaLanczos(bool enabled) { settings.setValue("settings/balanced_chroma_lanczos", enabled); }
-		bool GetEffectiveBalancedChromaLanczos() const;	// CHIAKI_EXP_CHROMA_LANCZOS ('1' -> true, else false)
-		// Balanced deband (libplacebo default deband: removes the stripes a low stream bitrate leaves in dark skies).
-		bool GetBalancedDeband() const	{ return settings.value("settings/balanced_deband", true).toBool(); }
-		void SetBalancedDeband(bool enabled) { settings.setValue("settings/balanced_deband", enabled); }
-		bool GetEffectiveBalancedDeband() const;	// CHIAKI_EXP_DEBAND ('1' -> on, '0' -> off)
-		// Balanced preset sharpening (RCAS strength) in percent, 0..100 in steps of 5.
-		// RCAS SHARPNESS = 2.0 * (1 - pct/100): 100 -> 0.0 (strongest), 50 -> 1.0, 5 -> 1.9 (soft).
-		// 0 % turns RCAS off (render() passes no output hook).
+		// Picture filters. Off: plain spline16 scaling, colour and HDR handling as always. A store without this key follows
+		// the picture preset of older versions, where only "fast" meant fewer filters.
+		bool GetPictureFilters() const;
+		void SetPictureFilters(bool enabled)	{ settings.setValue("settings/picture_filters", enabled); }
+		// Parts of the filter chain, fixed; only for experiments
+		QString GetEffectiveUpscaler() const;			// CHIAKI_EXP_UPSCALER, a libplacebo filter name (lanczos)
+		bool GetEffectiveChromaLanczos() const;			// CHIAKI_EXP_CHROMA_LANCZOS ('1' -> on, else off)
+		bool GetEffectiveDeband() const;				// CHIAKI_EXP_DEBAND ('1' -> on, '0' -> off)
+		// Sharpness of the detail filter in percent, 0..100 in steps of 5.
+		// SHARPNESS in its shader = 2.0 * (1 - pct/100): 100 -> 0.0 (strongest), 50 -> 1.0, 5 -> 1.9 (soft).
+		// 0 % turns the detail filter off (render() passes no output hook).
 		// The default lives in settings.cpp (kUpscaleSharpnessDefault).
 		static int UpscaleSharpnessDefault();
 		int GetUpscaleSharpness() const;
 		void SetUpscaleSharpness(int pct);
 		int GetEffectiveUpscaleSharpness() const;	// CHIAKI_EXP_UPSCALE_SHARPNESS (0..100)
 		static QByteArray UpscaleSharpnessToRcasDefine(int pct);	// "0.00" .. "2.00"
-		QString GetSharpenMode() const;
-		void SetSharpenMode(const QString &mode);
-		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("zerowave" or "rcas")
+		QString GetEffectiveSharpenMode() const;	// CHIAKI_EXP_SHARPEN_MODE ("zerowave" (default) or "rcas")
 
 		// Keyboard & mouse play
 		QString GetKbmBindingsJson() const		{ return settings.value("settings/kbm_bindings", QString()).toString(); }
 		void SetKbmBindingsJson(const QString &json) { settings.setValue("settings/kbm_bindings", json); }
-		QString GetKbmPreset() const			{ return settings.value("settings/kbm_preset", QStringLiteral("gaming")).toString(); }
+		// "gaming", "classic" or "custom". The old "menu" preset is part of "gaming" now.
+		QString GetKbmPreset() const;
 		void SetKbmPreset(const QString &preset) { settings.setValue("settings/kbm_preset", preset); }
 		bool HasKbmPreset() const				{ return settings.contains("settings/kbm_preset"); }
 		bool GetMouseAimEnabled() const			{ return settings.value("settings/mouse_aim", true).toBool(); }
@@ -437,41 +258,24 @@ class Settings : public QObject
 		void SetMouseSensitivity(double v)		{ settings.setValue("settings/mouse_sensitivity", qBound(0.1, v, 10.0)); }
 		double GetMouseBoost() const			{ return qBound(0.0, settings.value("settings/mouse_boost", 0.0).toDouble(), 2.0); }
 		void SetMouseBoost(double v)			{ settings.setValue("settings/mouse_boost", qBound(0.0, v, 2.0)); }
-		double GetMouseSmoothing() const		{ return qBound(0.0, settings.value("settings/mouse_smoothing", 8.0).toDouble(), 20.0); }
-		void SetMouseSmoothing(double v)		{ settings.setValue("settings/mouse_smoothing", qBound(0.0, v, 20.0)); }
-		double GetMouseYRatio() const			{ return qBound(0.25, settings.value("settings/mouse_y_ratio", 1.0).toDouble(), 4.0); }
-		void SetMouseYRatio(double v)			{ settings.setValue("settings/mouse_y_ratio", qBound(0.25, v, 4.0)); }
 		bool GetMouseInvertY() const			{ return settings.value("settings/mouse_invert_y", false).toBool(); }
 		void SetMouseInvertY(bool enabled)		{ settings.setValue("settings/mouse_invert_y", enabled); }
-		double GetMouseCurve() const			{ return qBound(0.5, settings.value("settings/mouse_curve", 1.0).toDouble(), 2.0); }
-		void SetMouseCurve(double v)			{ settings.setValue("settings/mouse_curve", qBound(0.5, v, 2.0)); }
 		double GetMouseAntiDeadzone() const		{ return qBound(0.0, settings.value("settings/mouse_anti_deadzone", 0.15).toDouble(), 0.5); }
 		void SetMouseAntiDeadzone(double v)		{ settings.setValue("settings/mouse_anti_deadzone", qBound(0.0, v, 0.5)); }
-		bool GetMouseAutoCapture() const		{ return settings.value("settings/mouse_auto_capture", true).toBool(); }
-		void SetMouseAutoCapture(bool enabled)	{ settings.setValue("settings/mouse_auto_capture", enabled); }
 		QString GetKbmVehicleBindingsJson() const	{ return settings.value("settings/kbm_vehicle_bindings", QString()).toString(); }
 		void SetKbmVehicleBindingsJson(const QString &json) { settings.setValue("settings/kbm_vehicle_bindings", json); }
 		QString GetKbmVehicleToggleInput() const	{ return settings.value("settings/kbm_vehicle_toggle", QStringLiteral("key:58")).toString(); }
 		void SetKbmVehicleToggleInput(const QString &input) { settings.setValue("settings/kbm_vehicle_toggle", input); }
-		bool GetKbmVehicleAutoSwitch() const	{ return settings.value("settings/kbm_vehicle_auto", false).toBool(); }
-		void SetKbmVehicleAutoSwitch(bool enabled) { settings.setValue("settings/kbm_vehicle_auto", enabled); }
-		double GetKbmWalkScale() const			{ return qBound(0.1, settings.value("settings/kbm_walk_scale", 0.5).toDouble(), 1.0); }
-		void SetKbmWalkScale(double v)			{ settings.setValue("settings/kbm_walk_scale", qBound(0.1, v, 1.0)); }
 		// Default off (decision A15): with it on the PS5 may hand text entry to the client
 		bool GetPs5KeyboardTyping() const		{ return settings.value("settings/ps5_keyboard_typing", false).toBool(); }
 		void SetPs5KeyboardTyping(bool enabled)	{ settings.setValue("settings/ps5_keyboard_typing", enabled); }
 
-		bool GetShowPs4Settings() const			{ return settings.value("settings/show_ps4_settings", false).toBool(); }
-		void SetShowPs4Settings(bool enabled)	{ settings.setValue("settings/show_ps4_settings", enabled); }
 		// UI language, empty = system language
 		QString GetLanguage() const				{ return settings.value("settings/language", QString()).toString(); }
 		void SetLanguage(const QString &lang)	{ settings.setValue("settings/language", lang); }
 		// PSN online ID (display name) of the signed-in account, '' when unknown
 		QString GetPsnOnlineId() const			{ return settings.value("settings/psn_online_id", QString()).toString(); }
 		void SetPsnOnlineId(const QString &id)	{ settings.setValue("settings/psn_online_id", id); }
-		// GitHub repository ("owner/repo") checked by the in-app updater; empty = compiled CHIAKI_FORK_SOURCE_URL
-		QString GetUpdateRepo() const			{ return settings.value("settings/update_repo", QString()).toString(); }
-		void SetUpdateRepo(const QString &repo)	{ settings.setValue("settings/update_repo", repo); }
 		// Look for a new version at start (updatenotice.h)
 		bool GetUpdateCheckOnStart() const		{ return settings.value("settings/update_check_on_start", true).toBool(); }
 		void SetUpdateCheckOnStart(bool enabled)	{ settings.setValue("settings/update_check_on_start", enabled); }
@@ -493,21 +297,13 @@ class Settings : public QObject
 		/**
 		 * @return 0 if set to "automatic"
 		 */
-		ChiakiVideoFPSPreset GetFPSLocalPS4() const;
-		ChiakiVideoFPSPreset GetFPSRemotePS4() const;
 		ChiakiVideoFPSPreset GetFPSLocalPS5() const;
 		ChiakiVideoFPSPreset GetFPSRemotePS5() const;
-		void SetFPSLocalPS4(ChiakiVideoFPSPreset fps);
-		void SetFPSRemotePS4(ChiakiVideoFPSPreset fps);
 		void SetFPSLocalPS5(ChiakiVideoFPSPreset fps);
 		void SetFPSRemotePS5(ChiakiVideoFPSPreset fps);
 
-		unsigned int GetBitrateLocalPS4() const;
-		unsigned int GetBitrateRemotePS4() const;
 		unsigned int GetBitrateLocalPS5() const;
 		unsigned int GetBitrateRemotePS5() const;
-		void SetBitrateLocalPS4(unsigned int bitrate);
-		void SetBitrateRemotePS4(unsigned int bitrate);
 		void SetBitrateLocalPS5(unsigned int bitrate);
 		void SetBitrateRemotePS5(unsigned int bitrate);
 
@@ -518,42 +314,34 @@ class Settings : public QObject
 		void SetCodecLocalPS5(ChiakiCodec codec);
 		void SetCodecRemotePS5(ChiakiCodec codec);
 
-		int GetDisplayTargetContrast() const;
-		void SetDisplayTargetContrast(int contrast);
-
+		// Brightest value of the HDR display in nits, 0 = as the display reports it
 		int GetDisplayTargetPeak() const;
 		void SetDisplayTargetPeak(int peak);
-
-		int GetDisplayTargetTrc() const;
-		void SetDisplayTargetTrc(int trc);
-
-		int GetDisplayTargetPrim() const;
-		void SetDisplayTargetPrim(int prim);
 
 		Decoder GetDecoder() const;
 		void SetDecoder(Decoder decoder);
 
 		QString GetHardwareDecoder() const;
 		void SetHardwareDecoder(const QString &hw_decoder);
-		bool GetUseZeroCopy() const { return settings.value("settings/use_zero_copy", true).toBool(); }
-		void SetUseZeroCopy(bool enabled) { settings.setValue("settings/use_zero_copy", enabled); }
-		// Intel driver post-processing (d3d11va): 0 = off, 1 = auto, 2 = always 2x
-		int GetIntelVsrMode() const { return settings.value("settings/intel_vsr_mode", 0).toInt(); }
-		void SetIntelVsrMode(int mode) { settings.setValue("settings/intel_vsr_mode", mode); }
-		// Driver noise reduction strength in percent (0 = off)
-		bool GetSmoothFrames() const { return settings.value("settings/smooth_frames", false).toBool(); }
+		// One switch for every way a frame stays on the GPU. The D3D11 -> Vulkan bridge had its own
+		// (settings/d3d11_vk_bridge): off in a store means off here as well.
+		bool GetUseZeroCopy() const;
+		void SetUseZeroCopy(bool enabled);
+		// CHIAKI_D3D11_VK_BRIDGE (0/off/false/no -> off) decides about the bridge alone
+		bool GetEffectiveUseZeroCopy() const;
+		bool GetEffectiveD3D11VkBridge() const;
+		// No settings any more, off unless an experiment asks for them.
+		// Intel driver post-processing (d3d11va): 0 = off, 1 = auto, 2 = always 2x; noise reduction and sharpening in percent
+		int GetEffectiveIntelVsrMode() const;			// CHIAKI_EXP_INTEL_VSR
+		int GetEffectiveIntelDenoise() const;			// CHIAKI_EXP_INTEL_DENOISE
+		int GetEffectiveIntelSharpen() const;			// CHIAKI_EXP_INTEL_SHARPEN
+		bool GetEffectiveSmoothFrames() const;			// CHIAKI_EXP_SMOOTH (30 -> 60 fps)
 		// Switch the monitor to a refresh rate that is a multiple of the stream fps while streaming (Windows)
 		bool GetMatchRefresh() const { return settings.value("settings/match_refresh", true).toBool(); }
 		void SetMatchRefresh(bool enabled) { settings.setValue("settings/match_refresh", enabled); }
-		// Set when Vulkan video decode lost the GPU device on Intel; "auto" then uses d3d11va (+ bridge)
+		// Set when Vulkan video decode lost the GPU device on Intel; CHIAKI_VK_DECODE=1 is ignored then
 		bool GetIntelVkDecodeFailed() const { return settings.value("settings/intel_vk_decode_failed", false).toBool(); }
 		void SetIntelVkDecodeFailed(bool failed) { settings.setValue("settings/intel_vk_decode_failed", failed); }
-		void SetSmoothFrames(bool enabled) { settings.setValue("settings/smooth_frames", enabled); }
-		int GetIntelDenoise() const { return settings.value("settings/intel_denoise", 0).toInt(); }
-		void SetIntelDenoise(int percent) { settings.setValue("settings/intel_denoise", percent); }
-		// Driver edge enhancement (sharpening) in percent (0 = off)
-		int GetIntelSharpen() const { return settings.value("settings/intel_sharpen", 0).toInt(); }
-		void SetIntelSharpen(int percent) { settings.setValue("settings/intel_sharpen", percent); }
 		// ---- Home / Away (settings redesign). "local" = Home, "remote" = Away. ----
 		// settings/location_mode: 0 = automatic, 1 = always Home, 2 = always Away
 		int GetLocationMode() const { return settings.value("settings/location_mode", 0).toInt(); }
@@ -585,17 +373,22 @@ class Settings : public QObject
 		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
 		static bool HomeAwaySelfTest();
 		/**
-		 * Intel on Windows, decoder "auto": use Vulkan video decode? effective_mode is
-		 * GetEffectiveVulkanDecodeMode() (0 automatic, 1 always, 2 never), exp_set whether chiaki_exp.txt or
-		 * the environment set CHIAKI_VK_DECODE, failed_before GetIntelVkDecodeFailed(). Automatic means
-		 * Direct3D 11 decode with the D3D11 -> Vulkan bridge: Vulkan decode lost the GPU device on Intel's
-		 * Windows driver (laptop log, v2.1.1, 2026-12-21). reason (optional) says why, for the log.
+		 * Intel on Windows, decoder "auto": use Vulkan video decode? override_value is CHIAKI_VK_DECODE (null when it
+		 * is not set), failed_before GetIntelVkDecodeFailed(). Without the override it is Direct3D 11 decode with
+		 * the D3D11 -> Vulkan bridge: Vulkan decode lost the GPU device on Intel's Windows driver (laptop log,
+		 * v2.1.1, 2026-12-21). After such a loss the override is ignored, because the app restarts itself and would
+		 * crash again and again. reason (optional) says why, for the log.
 		 */
-		static bool IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason = nullptr);
+		static bool IntelVulkanDecodeChoice(const char *override_value, bool failed_before, QString *reason = nullptr);
 		/** --test-stream-profiles: IntelVulkanDecodeChoice cases, logs "Decoder selftest ...: PASS/FAIL". */
 		static bool DecoderSelfTest();
 		/** --test-stream-profiles: which files count as a settings export, and the backup before an import. */
 		static bool ImportSelfTest();
+		/**
+		 * --test-stream-profiles: settings without a row any more, and rows that were merged. Imports a file with the
+		 * old values and checks what the app gets, that the file's values stay stored, and the CHIAKI_EXP_* overrides.
+		 */
+		static bool FixedSettingsSelfTest();
 
 		// Adaptive bitrate per place: the configured bitrate is the cap; after a session with repeated
 		// bitrate-related loss the next session asks for less (see adaptivebitrate.h).
@@ -614,23 +407,10 @@ class Settings : public QObject
 		void SetStreamProfileLocalPS5(const QString &name) { settings.setValue("settings/stream_profile_local_ps5", name); }
 		QString GetStreamProfileRemotePS5() const { return settings.value("settings/stream_profile_remote_ps5", QStringLiteral("recommended")).toString(); }
 		void SetStreamProfileRemotePS5(const QString &name) { settings.setValue("settings/stream_profile_remote_ps5", name); }
-		// One-time "your earlier settings were kept" card on the Stream page
-		bool GetHomeAwayNoticeShown() const { return settings.value("settings/home_away_notice_shown", true).toBool(); }
-		void SetHomeAwayNoticeShown(bool shown) { settings.setValue("settings/home_away_notice_shown", shown); }
-		bool GetVulkanDeferredSwap() const { return settings.value("settings/vulkan_deferred_swap", false).toBool(); }
-		void SetVulkanDeferredSwap(bool enabled) { settings.setValue("settings/vulkan_deferred_swap", enabled); }
+		bool GetEffectiveDeferredSwap() const;			// CHIAKI_EXP_DEFERRED_SWAP (off, Vulkan only)
 
 		WindowType GetWindowType() const;
 		void SetWindowType(WindowType type);
-
-		uint GetCustomResolutionWidth() const;
-		void SetCustomResolutionWidth(uint width);
-
-		uint GetCustomResolutionHeight() const;
-		void SetCustomResolutionHeight(uint length);
-
-		PlaceboPreset GetPlaceboPreset() const;
-		void SetPlaceboPreset(PlaceboPreset preset);
 
 		RenderBackend GetRenderBackend() const;
 		void SetRenderBackend(RenderBackend backend);
@@ -657,43 +437,27 @@ class Settings : public QObject
 		float GetZoomFactor() const;
 		void SetZoomFactor(float factor);
 
-		float GetPacketLossReportedMax() const;
-		void SetPacketLossReportedMax(float reported_max);
-
 		RegisteredHost GetAutoConnectHost() const;
 		void SetAutoConnectHost(const QByteArray &mac);
 
 		int GetAudioVolume() const;
 		void SetAudioVolume(int volume);
 
-		unsigned int GetAudioBufferSizeDefault() const;
+		// 30 ms. Without low-latency audio the queue is twice this; the microphone and the ring buffer always use it.
+		unsigned int GetAudioBufferSize() const { return 5760; }
 
-		/**
-		 * @return 0 if set to "automatic"
-		 */
-		unsigned int GetAudioBufferSizeRaw() const;
-
-		/**
-		 * @return actual size to be used, default value if GetAudioBufferSizeRaw() would return 0
-		 */
-		unsigned int GetAudioBufferSize() const;
-		void SetAudioBufferSize(unsigned int size);
-		
 		QString GetAudioOutDevice() const;
 		void SetAudioOutDevice(QString device_name);
 
 		QString GetAudioInDevice() const;
 		void SetAudioInDevice(QString device_name);
 
+		// Lost part of the stream in percent at which the weak Wi-Fi warning comes: 3, or 0 = no warning
 		uint GetWifiDroppedNotif() const;
 		void SetWifiDroppedNotif(uint percent);
 
 		bool GetPortGuessingEnabled() const;
 		void SetPortGuessingEnabled(bool enabled);
-		int GetPortGuessCount() const;
-		void SetPortGuessCount(int count);
-		int GetPortGuessSocketCount() const;
-		void SetPortGuessSocketCount(int count);
 
 		QString GetPsnAuthToken() const;
 		void SetPsnAuthToken(QString auth_token);
@@ -713,12 +477,8 @@ class Settings : public QObject
 		bool GetMouseTouchEnabled() const;
 		void SetMouseTouchEnabled(bool enabled);
 
-		bool GetDpadTouchEnabled() const;
-		void SetDpadTouchEnabled(bool enabled);
-
-		uint16_t GetDpadTouchIncrement() const;
-		void SetDpadTouchIncrement(uint16_t increment);
-
+		// Buttons of a shortcut, 0 = not used. All four 0 = the shortcut is off, also when an older version stored
+		// it as switched off (settings/dpad_touch_enabled, settings/stream_menu_enabled).
 		uint GetDpadTouchShortcut1() const;
 		void SetDpadTouchShortcut1(uint button);
 
@@ -730,9 +490,6 @@ class Settings : public QObject
 
 		uint GetDpadTouchShortcut4() const;
 		void SetDpadTouchShortcut4(uint button);
-
-		bool GetStreamMenuEnabled() const;
-		void SetStreamMenuEnabled(bool enabled);
 
 		uint GetStreamMenuShortcut1() const;
 		void SetStreamMenuShortcut1(uint button);
@@ -756,16 +513,14 @@ class Settings : public QObject
 
 #if CHIAKI_GUI_ENABLE_SPEEX
 		bool GetSpeechProcessingEnabled() const;
-		int GetNoiseSuppressLevel() const;
-		int GetEchoSuppressLevel() const;
+		int GetNoiseSuppressLevel() const { return 6; } // dB
+		int GetEchoSuppressLevel() const { return 30; } // dB
 
 		void SetSpeechProcessingEnabled(bool enabled);
-		void SetNoiseSuppressLevel(int reduceby);
-		void SetEchoSuppressLevel(int reduceby);
 #endif
 
-		ChiakiConnectVideoProfile GetVideoProfileLocalPS4();
-		ChiakiConnectVideoProfile GetVideoProfileRemotePS4();
+		ChiakiConnectVideoProfile GetVideoProfileLocalPS4() const;
+		ChiakiConnectVideoProfile GetVideoProfileRemotePS4() const;
 		ChiakiConnectVideoProfile GetVideoProfileLocalPS5();
 		ChiakiConnectVideoProfile GetVideoProfileRemotePS5();
 
@@ -775,206 +530,9 @@ class Settings : public QObject
 		SuspendAction GetSuspendAction();
 		void SetSuspendAction(SuspendAction action);
 
-		PlaceboUpscaler GetPlaceboUpscaler() const;
-		void SetPlaceboUpscaler(PlaceboUpscaler upscaler);
-
-		PlaceboUpscaler GetPlaceboPlaneUpscaler() const;
-		void SetPlaceboPlaneUpscaler(PlaceboUpscaler upscaler);
-		
-		PlaceboDownscaler GetPlaceboDownscaler() const;
-		void SetPlaceboDownscaler(PlaceboDownscaler downscaler);
-
-		PlaceboDownscaler GetPlaceboPlaneDownscaler() const;
-		void SetPlaceboPlaneDownscaler(PlaceboDownscaler downscaler);
-
-		PlaceboFrameMixer GetPlaceboFrameMixer() const;
-		bool GetDirectFrameMapping() const { return settings.value("settings/direct_frame_mapping", true).toBool(); }
-		void SetDirectFrameMapping(bool enabled) { settings.setValue("settings/direct_frame_mapping", enabled); }
-		void SetPlaceboFrameMixer(PlaceboFrameMixer frame_mixer);
-
-		bool GetPlaceboDeinterlaceEnabled() const;
-		void SetPlaceboDeinterlaceEnabled(bool enabled);
-		PlaceboDeinterlacePreset GetPlaceboDeinterlacePreset() const;
-		void SetPlaceboDeinterlacePreset(PlaceboDeinterlacePreset preset);
-		PlaceboDeinterlaceAlgorithm GetPlaceboDeinterlaceAlgorithm() const;
-		void SetPlaceboDeinterlaceAlgorithm(PlaceboDeinterlaceAlgorithm algorithm);
-		bool GetPlaceboDeinterlaceSkipSpatial() const;
-		void SetPlaceboDeinterlaceSkipSpatial(bool skip);
-		QString GetPlaceboDeinterlacePresetValue() const;
-		QString GetPlaceboDeinterlaceAlgorithmValue() const;
-
-		float GetPlaceboAntiringingStrength() const;
-		void SetPlaceboAntiringingStrength(float strength);
-
-		bool GetPlaceboDebandEnabled() const;
-		void SetPlaceboDebandEnabled(bool enabled);
-
-		PlaceboDebandPreset GetPlaceboDebandPreset() const;
-		void SetPlaceboDebandPreset(PlaceboDebandPreset preset);
-
-		int GetPlaceboDebandIterations() const;
-		void SetPlaceboDebandIterations(int iterations);
-
-		float GetPlaceboDebandThreshold() const;
-		void SetPlaceboDebandThreshold(float threshold);
-
-		float GetPlaceboDebandRadius() const;
-		void SetPlaceboDebandRadius(float radius);
-		
-		float GetPlaceboDebandGrain() const;
-		void SetPlaceboDebandGrain(float grain);
-		
-		bool GetPlaceboSigmoidEnabled() const;
-		void SetPlaceboSigmoidEnabled(bool enabled);
-
-		PlaceboSigmoidPreset GetPlaceboSigmoidPreset() const;
-		void SetPlaceboSigmoidPreset(PlaceboSigmoidPreset preset);
-		
-		float GetPlaceboSigmoidCenter() const;
-		void SetPlaceboSigmoidCenter(float center);
-
-		float GetPlaceboSigmoidSlope() const;
-		void SetPlaceboSigmoidSlope(float slope);
-
-		bool GetPlaceboColorAdjustmentEnabled() const;
-		void SetPlaceboColorAdjustmentEnabled(bool enabled);
-
-		PlaceboColorAdjustmentPreset GetPlaceboColorAdjustmentPreset() const;
-		void SetPlaceboColorAdjustmentPreset(PlaceboColorAdjustmentPreset preset);
-
-		float GetPlaceboColorAdjustmentBrightness() const;
-		void SetPlaceboColorAdjustmentBrightness(float brightness);
-
-		float GetPlaceboColorAdjustmentContrast() const;
-		void SetPlaceboColorAdjustmentContrast(float contrast);
-
-		float GetPlaceboColorAdjustmentSaturation() const;
-		void SetPlaceboColorAdjustmentSaturation(float saturation);
-
-		float GetPlaceboColorAdjustmentHue() const;
-		void SetPlaceboColorAdjustmentHue(float hue);
-
-		float GetPlaceboColorAdjustmentGamma() const;
-		void SetPlaceboColorAdjustmentGamma(float gamma);
-
-		float GetPlaceboColorAdjustmentTemperature() const;
-		void SetPlaceboColorAdjustmentTemperature(float temperature);
-
-		bool GetPlaceboPeakDetectionEnabled() const;
-		void SetPlaceboPeakDetectionEnabled(bool enabled);
-
-		PlaceboPeakDetectionPreset GetPlaceboPeakDetectionPreset() const;
-		void SetPlaceboPeakDetectionPreset(PlaceboPeakDetectionPreset preset);
-
-		float GetPlaceboPeakDetectionPeakSmoothingPeriod() const;
-		void SetPlaceboPeakDetectionPeakSmoothingPeriod(float period);
-
-		float GetPlaceboPeakDetectionSceneThresholdLow() const;
-		void SetPlaceboPeakDetectionSceneThresholdLow(float threshold_low);
-
-		float GetPlaceboPeakDetectionSceneThresholdHigh() const;
-		void SetPlaceboPeakDetectionSceneThresholdHigh(float threshold_high);
-
-		float GetPlaceboPeakDetectionPeakPercentile() const;
-		void SetPlaceboPeakDetectionPeakPercentile(float percentile);
-
-		float GetPlaceboPeakDetectionBlackCutoff() const;
-		void SetPlaceboPeakDetectionBlackCutoff(float cutoff);
-
-		bool GetPlaceboPeakDetectionAllowDelayedPeak() const;
-		void SetPlaceboPeakDetectionAllowDelayedPeak(bool allowed);
-
-		bool GetPlaceboColorMappingEnabled() const;
-		void SetPlaceboColorMappingEnabled(bool enabled);
-
-		PlaceboColorMappingPreset GetPlaceboColorMappingPreset() const;
-		void SetPlaceboColorMappingPreset(PlaceboColorMappingPreset preset);
-
-		PlaceboGamutMappingFunction GetPlaceboGamutMappingFunction() const;
-		void SetPlaceboGamutMappingFunction(PlaceboGamutMappingFunction function);
-
-		float GetPlaceboGamutMappingPerceptualDeadzone() const;
-		void SetPlaceboGamutMappingPerceptualDeadzone(float deadzone);
-
-		float GetPlaceboGamutMappingPerceptualStrength() const;
-		void SetPlaceboGamutMappingPerceptualStrength(float strength);
-
-		float GetPlaceboGamutMappingColorimetricGamma() const;
-		void SetPlaceboGamutMappingColorimetricGamma(float gamma);
-
-		float GetPlaceboGamutMappingSoftClipKnee() const;
-		void SetPlaceboGamutMappingSoftClipKnee(float knee);
-
-		float GetPlaceboGamutMappingSoftClipDesat() const;
-		void SetPlaceboGamutMappingSoftClipDesat(float strength);
-
-		int GetPlaceboGamutMappingLut3dSizeI() const;
-		void SetPlaceboGamutMappingLut3dSizeI(int size);
-
-		int GetPlaceboGamutMappingLut3dSizeC() const;
-		void SetPlaceboGamutMappingLut3dSizeC(int size);
-
-		int GetPlaceboGamutMappingLut3dSizeH() const;
-		void SetPlaceboGamutMappingLut3dSizeH(int size);
-
-		bool GetPlaceboGamutMappingLut3dTricubicEnabled() const;
-		void SetPlaceboGamutMappingLut3dTricubicEnabled(bool enabled);
-
-		bool GetPlaceboGamutMappingGamutExpansionEnabled() const;
-		void SetPlaceboGamutMappingGamutExpansionEnabled(bool enabled);
-
-		PlaceboToneMappingFunction GetPlaceboToneMappingFunction() const;
-		void SetPlaceboToneMappingFunction(PlaceboToneMappingFunction function);
-
-		float GetPlaceboToneMappingKneeAdaptation() const;
-		void SetPlaceboToneMappingKneeAdaptation(float knee);
-
-		float GetPlaceboToneMappingKneeMinimum() const;
-		void SetPlaceboToneMappingKneeMinimum(float knee);
-
-		float GetPlaceboToneMappingKneeMaximum() const;
-		void SetPlaceboToneMappingKneeMaximum(float knee);
-
-		float GetPlaceboToneMappingKneeDefault() const;
-		void SetPlaceboToneMappingKneeDefault(float knee);
-
-		float GetPlaceboToneMappingKneeOffset() const;
-		void SetPlaceboToneMappingKneeOffset(float knee);
-
-		float GetPlaceboToneMappingSlopeTuning() const;
-		void SetPlaceboToneMappingSlopeTuning(float slope);
-
-		float GetPlaceboToneMappingSlopeOffset() const;
-		void SetPlaceboToneMappingSlopeOffset(float offset);
-
-		float GetPlaceboToneMappingSplineContrast() const;
-		void SetPlaceboToneMappingSplineContrast(float contrast);
-
-		float GetPlaceboToneMappingReinhardContrast() const;
-		void SetPlaceboToneMappingReinhardContrast(float contrast);
-
-		float GetPlaceboToneMappingLinearKnee() const;
-		void SetPlaceboToneMappingLinearKnee(float knee);
-
-		float GetPlaceboToneMappingExposure() const;
-		void SetPlaceboToneMappingExposure(float exposure);
-
-		bool GetPlaceboToneMappingInverseToneMappingEnabled() const;
-		void SetPlaceboToneMappingInverseToneMappingEnabled(bool enabled);
-
-		PlaceboToneMappingMetadata GetPlaceboToneMappingMetadata() const;
-		void SetPlaceboToneMappingMetadata(PlaceboToneMappingMetadata function);
-
-		int GetPlaceboToneMappingToneLutSize() const;
-		void SetPlaceboToneMappingToneLutSize(int size);
-
-		float GetPlaceboToneMappingContrastRecovery() const;
-		void SetPlaceboToneMappingContrastRecovery(float recovery);
-
-		float GetPlaceboToneMappingContrastSmoothness() const;
-		void SetPlaceboToneMappingContrastSmoothness(float smoothness);
-
-		void PlaceboSettingsApply();
+		// No settings any more: frames go straight to the renderer
+		bool GetEffectiveFrameQueue() const;			// CHIAKI_EXP_FRAME_QUEUE (off)
+		QString GetEffectiveFrameMixer() const;			// CHIAKI_EXP_FRAME_MIXER (none, only with the frame queue)
 
 		QList<RegisteredHost> GetRegisteredHosts() const			{ return registered_hosts.values(); }
 		void AddRegisteredHost(const RegisteredHost &host);
@@ -1013,7 +571,6 @@ class Settings : public QObject
 		void ControllerMappingsUpdated();
 		void CurrentProfileChanged();
 		void ProfilesUpdated();
-		void PlaceboSettingsUpdated();
 };
 
 // Product name and source link of this build (gui/CMakeLists.txt cache variables).
@@ -1032,5 +589,16 @@ QString AppDisplayName();
 // example ~/.config/Chiaki/Chiaki on Linux). Needs the organisation/application names to be set.
 // Also given to the library (chiaki_exp_set_file) in main().
 QString ExperimentFilePath();
+
+/**
+ * CHIAKI_TEST_STORE=1 starts the real app for checks with an empty store of its own (organisation "ChiakiSelfTest")
+ * instead of the player's settings, logs and caches, and without looking for consoles or updates.
+ */
+bool InTestStore();
+/**
+ * Empties the store that the names set in QCoreApplication point to and copies the INI file in CHIAKI_TEST_SETTINGS
+ * into it, if any. false: the store could not be prepared, so the app must not start. Call before the first Settings.
+ */
+bool PrepareTestStore();
 
 #endif // CHIAKI_SETTINGS_H

@@ -32,7 +32,6 @@ Item {
     readonly property bool dialogOpen: sessionStopDialog.opened || separateSessionStopWindow.visible
                                        || sessionPinDialog.opened || separateSessionPinWindow.visible
     readonly property bool streaming: Chiaki.session !== null && !sessionLoading && !sessionError
-                                      && !(Chiaki.settings.audioVideoDisabled & 0x02)
     // reconnectSession(): the stream view stays while the old session ends and the new one starts
     readonly property bool reconnecting: Chiaki.reconnecting
     readonly property string connectionStage: Chiaki.session && !sessionError
@@ -138,14 +137,6 @@ Item {
         if (!menuController.open)
             menuController.toggle();
     }
-    function openPlaceboSettings() {
-        menuController.close();
-        root.openPlaceboSettings();
-    }
-    function openDisplaySettings() {
-        menuController.close();
-        root.openDisplaySettings();
-    }
     function openKeyBindings() {
         menuController.close();
         overlayHost.openPanel(Qt.resolvedUrl("settings/KeyboardMousePage.qml"), { title: qsTr("Keyboard & mouse") });
@@ -221,22 +212,24 @@ Item {
     }
     function menuKeys() {
         const keys = ["F1", view.mod + "+O"];
-        if (Chiaki.controllers.length)
-            keys.push(Chiaki.settings.stringForStreamMenuShortcut());
+        const combo = Chiaki.settings.stringForStreamMenuShortcut();
+        if (Chiaki.controllers.length && combo)
+            keys.push(combo);
         return keys.join(" / ");
     }
     function showStartHints() {
-        if (hintsShown || !Chiaki.settings.showStreamHints || !Chiaki.session)
+        if (hintsShown || !Chiaki.session)
             return;
         hintsShown = true;
+        if (!Chiaki.settings.takeStreamHint())
+            return;
         let text = qsTr("Menu: %1").arg(menuKeys());
         // The left Ctrl + left Alt release combo only works where key ids are normalised (caps.kbmPlay).
         if (Chiaki.session.mouseAimAvailable && Chiaki.caps.kbmPlay)
             text += "  ·  " + qsTr("Mouse: click to aim, left Ctrl + left Alt releases");
-        if (Chiaki.settings.dpadTouchEnabled)
-            text += "<br>" + qsTr("D-pad touch: %1").arg(Chiaki.settings.stringForDpadShortcut());
-        if (Chiaki.settings.audioVideoDisabled & 0x01)
-            text += "<br>" + qsTr("Audio is disabled in the settings");
+        const dpadCombo = Chiaki.settings.stringForDpadShortcut();
+        if (dpadCombo)
+            text += "<br>" + qsTr("D-pad touch: %1").arg(dpadCombo);
         toast.show(text, 5000, "qrc:/icons/info.svg");
     }
 
@@ -245,7 +238,7 @@ Item {
         sessionError = false;
         errorTitleLabel.text = "";
         errorTextLabel.text = "";
-        sessionLoading = !(Chiaki.window.loadingTransitionComplete || (Chiaki.settings.audioVideoDisabled & 0x02));
+        sessionLoading = !Chiaki.window.loadingTransitionComplete;
     }
     StackView.onDeactivated: Chiaki.window.keepVideo = false
 
@@ -321,7 +314,7 @@ Item {
         id: loadingView
         anchors.fill: parent
         color: "black"
-        opacity: sessionError || sessionLoading || (Chiaki.settings.audioVideoDisabled & 0x02) ? 1.0 : 0.0
+        opacity: sessionError || sessionLoading ? 1.0 : 0.0
         visible: opacity
 
         Behavior on opacity { NumberAnimation { duration: 250 } }
@@ -353,25 +346,6 @@ Item {
                         return qsTr("Connecting to %1…").arg(Chiaki.settings.streamerMode ? qsTr("your PlayStation") : Chiaki.session.host);
                     return qsTr("Starting the stream…");
                 }
-            }
-
-            Label {
-                id: audioVideoDisabledTitleLabel
-                Layout.alignment: Qt.AlignHCenter
-                text: (Chiaki.settings.audioVideoDisabled & 0x01) ? qsTr("Audio and Video Disabled") : qsTr("Video Disabled")
-                font.pixelSize: Theme.fontHeadline
-                color: Theme.text
-                visible: !sessionLoading && !sessionError && (Chiaki.settings.audioVideoDisabled & 0x02)
-            }
-
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                font.pixelSize: Theme.fontLabel
-                color: Theme.textSubtle
-                text: (Chiaki.settings.audioVideoDisabled & 0x01) ? qsTr("You have disabled audio and video.\nTurn it on again in Settings > Advanced.") : qsTr("You have disabled video.\nTurn it on again in Settings > Advanced.")
-                visible: audioVideoDisabledTitleLabel.visible
             }
 
             // ---- error ----
@@ -444,7 +418,7 @@ Item {
         separateSessionPinWindow.visible = false;
         if (fromOtherWindow && hostWindow)
             hostWindow.requestActivate();
-        overlayHost.closeAll();
+        overlayHost.closeTop();
         // A dialog gives the input back after its closing animation, and calls this again then
         if (sessionStopDialogActive || sessionPinDialogActive)
             return;
@@ -1258,7 +1232,7 @@ Item {
                 sessionError = false;
                 errorTitleLabel.text = "";
                 errorTextLabel.text = "";
-                sessionLoading = !(Chiaki.window.loadingTransitionComplete || (Chiaki.settings.audioVideoDisabled & 0x02));
+                sessionLoading = !Chiaki.window.loadingTransitionComplete;
             }
         }
 
@@ -1308,7 +1282,7 @@ Item {
                 Chiaki.window.requestOverlayUpdate();
                 view.showStartHints();
             } else if (Chiaki.session) {
-                sessionLoading = !(Chiaki.settings.audioVideoDisabled & 0x02);
+                sessionLoading = true;
             }
         }
 
@@ -1336,11 +1310,6 @@ Item {
     Connections {
         target: Chiaki.session
         ignoreUnknownSignals: true
-
-        function onConnectedChanged() {
-            if (Chiaki.settings.audioVideoDisabled & 0x02)
-                sessionLoading = false;
-        }
 
         function onMouseCapturedChanged() {
             if (Chiaki.session && Chiaki.session.mouseCaptured && !view.menuOpen)

@@ -12,7 +12,7 @@ On other systems the upstream code path is used unless stated otherwise.
 
 | Area | New files | Heavily changed upstream files |
 |---|---|---|
-| Render / picture | `gui/res/shaders/ZeroWave43.glsl`, `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl`, `gui/src/picturelogic.cpp` (testable decisions: detail filter, video path text, refresh rate, Vulkan start), `scripts/zerowave/` (makes and measures the numbers in ZeroWave-43) | `gui/src/qmlmainwindow.cpp` (render chain, presets, picture modes, log lines), `gui/include/qmlmainwindow.h` |
+| Render / picture | `gui/res/shaders/ZeroWave43.glsl`, `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl`, `gui/src/picturelogic.cpp` (testable decisions: detail filter, video path text, refresh rate, Vulkan start), `scripts/zerowave/` (makes and measures the numbers in ZeroWave-43) | `gui/src/qmlmainwindow.cpp` (render chain, picture filters, log lines), `gui/include/qmlmainwindow.h` |
 | Decode / zero-copy | `gui/src/d3d11vkbridge.cpp`, `gui/include/d3d11vkbridge.h` | `gui/src/qmlbackend.cpp` (decoder choice), `lib/src/ffmpegdecoder.c` |
 | Pacing / stats | `gui/src/framepacer.cpp`, `gui/include/framepacer.h`, `gui/include/pipelinestats.h` | `gui/src/qmlbackend.cpp` |
 | Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
@@ -44,7 +44,7 @@ console --UDP/Takion--> lib/src/takion.c
           Windows / Intel, opt-in and HEVC only: Vulkan video decode (zero copy)
    -> FramePacer (gui/src/framepacer.cpp, high-priority thread)   [latency] pacer_*
    -> QmlMainWindow::render() (gui/src/qmlmainwindow.cpp)
-        libplacebo: preset params + CfL hook (CHROMA stage) + detail filter (ZeroWave-43 or RCAS) + deband + dither
+        libplacebo: fixed params + CfL hook (CHROMA stage) + detail filter (ZeroWave-43 or RCAS) + deband + dither
         [render] [upscale] [gpu_pass] [colour] [display] [pace] [drop] [present]
    -> Vulkan swapchain present
 ```
@@ -52,14 +52,14 @@ console --UDP/Takion--> lib/src/takion.c
 ### 1.1 Decoder choice (`gui/src/qmlbackend.cpp`)
 - **Default for "auto" on Windows with an Intel adapter:** d3d11va plus the bridge below
   (`Settings::IntelVulkanDecodeChoice`). Vulkan video decode lost the device on Intel's Windows driver, so it
-  is opt-in. It maps the frame with no copy. Log: `[zerocopy] path=vulkan frames mapped directly (no copy)`.
+  is opt-in with `CHIAKI_VK_DECODE=1`, and there is no setting for it. It maps the frame with no copy. Log: `[zerocopy] path=vulkan frames mapped directly (no copy)`.
 - **Device loss.** After a Vulkan device loss while decoding, `settings/intel_vk_decode_failed` is set and the
-  app restarts with the Vulkan renderer and d3d11va decoding.
+  app restarts with the Vulkan renderer and d3d11va decoding. From then on `CHIAKI_VK_DECODE=1` is ignored, or every
+  stream would crash again. Choosing Vulkan under "Video decoder" is still followed; after a loss that restarts with
+  OpenGL.
 - **H.264 guard.** H.264 on Intel always uses d3d11va, because Vulkan decode of multi-slice H.264
   corrupted the heap with an Intel Windows driver. `CHIAKI_VK_DECODE_H264=1` lifts the guard (not
   recommended).
-- **Mode setting.** `settings/vulkan_decode_mode`: 0 = auto (default, d3d11va on Intel), 1 = always, 2 = never. The
-  override `CHIAKI_VK_DECODE=0/1` is applied through `Settings::GetEffectiveVulkanDecodeMode()`.
 - **Bridge** `D3D11VkBridge` (`gui/src/d3d11vkbridge.cpp`, Windows; no-op stubs elsewhere):
   - A pool of shared NV12 slots between D3D11 and Vulkan, synchronised with a fence and a timeline
     semaphore. Used only on the d3d11va path.
@@ -67,8 +67,10 @@ console --UDP/Takion--> lib/src/takion.c
     `MapTicket`/`UnmapFrame`, `EnsurePool`, `CollectRetired`, `SelfCheck`, `Disable`, `Describe`.
   - Runs a self-check on the first 3 frames of each session.
   - Takes NV12 only. HDR frames (P010) are copied through the CPU.
-  - Off switch: `settings/d3d11_vk_bridge` (default true) or `CHIAKI_D3D11_VK_BRIDGE=0/off/false/no`
+  - Off switch: "Zero copy" in Settings, or `CHIAKI_D3D11_VK_BRIDGE=0/off/false/no` for the bridge alone
     (read via `Settings::GetEffectiveD3D11VkBridge()`).
+- **Zero copy** is one setting stored in two keys, `use_zero_copy` and the older `d3d11_vk_bridge`: Off in either means
+  Off, and switching it on sets both. It counts from the next connection.
 - **Video path text** (`VideoPathText` in `gui/src/picturelogic.cpp`): the "Path" row of F2 and "Last used" in
   Settings. It is the plan until the first frames are counted, then follows them every second: Smooth or Intel VPP
   only when at least half of the frames came out of it (Smooth refuses HDR, Ctrl+R skips both), "zero copy" only
@@ -95,26 +97,29 @@ console --UDP/Takion--> lib/src/takion.c
   - `Frame pacing: jitter grid <N> us, clock 16667 us`. It is logged before the session log is
     attached, so it only appears on stderr (`QT_FORCE_STDERR_LOGGING=1`).
   - `[latency] ... pacer_hold_ms= pacer_target_ms= pacer_drops=`.
-- **Settings:** `settings/frame_pacing` (default true), `settings/pacer_hold_us` (default 0 = adaptive).
-  Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`.
+- **No setting.** It is always on with the adaptive hold; `frame_pacing` and `pacer_hold_us` in an old store are
+  ignored. Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`.
 
 ### 1.3 Render chain (`QmlMainWindow::render()`)
 
-| Preset (UI) | Luma scaler | Chroma | Deband | Antiring | Hooks | GPU cost (1080p -> 1440p, integrated GPU) |
-|---|---|---|---|---|---|---|
-| **Fast** | bicubic | bilinear | off | 0 | RCAS, whatever the Detail filter setting says | lowest |
-| **Balanced** (default) | spline16 (`CHIAKI_EXP_UPSCALER` overrides) | CfL, or lanczos with `CHIAKI_EXP_CHROMA_LANCZOS=1` (disables CfL) | on (`balanced_deband`) | 0.35 (0.6 with another scaler) | CfL, then the detail filter | about 1.8 ms with RCAS |
-| **Best** | lanczos | CfL | on | 0.65 | CfL, then the detail filter | about 2.1 ms with RCAS |
-| **Custom** | `Settings::GetPlaceboValues()` | | | | | |
+The player has one switch, "Picture filters" (section 1.4), and a sharpness slider. Everything else is fixed.
 
-The costs are from the time when RCAS was the only detail filter. The cost of ZeroWave-43, the default filter of
-Balanced and Best, has not been measured on an integrated GPU. `CHIAKI_EXP_GPU_PASSES=1` logs it on a live stream.
+| Picture filters | Luma scaler | Chroma | Deband | Antiring | Hooks |
+|---|---|---|---|---|---|
+| **On** (default) | lanczos (`CHIAKI_EXP_UPSCALER` overrides) | CfL, or the luma scaler with `CHIAKI_EXP_CHROMA_LANCZOS=1` (disables CfL) | on | 0.65 | CfL, then the detail filter |
+| **Off** | spline16 | bilinear | off | 0 | none |
+
+With RCAS as the detail filter, On took about 2.1 ms from 1080p to 1440p on an integrated GPU. The cost of
+ZeroWave-43, the default filter, has not been measured there. `CHIAKI_EXP_GPU_PASSES=1` logs it on a live stream.
 On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 ms), measured offline with
 `scripts/zerowave/compare.py gpu` while other programs used the PC too.
 
-- **Detail filter** (`DetailFilterFor` in `gui/src/picturelogic.cpp`, setting `settings/sharpen_mode`:
-  `zerowave` (default) or `rcas`, shown as "Classic"). `render()` rebuilds the hook when the choice changes:
-  - Fast, or Classic: RCAS. Sharpness 0 %: no filter.
+- **Detail filter** (`DetailFilterFor` in `gui/src/picturelogic.cpp`). `render()` rebuilds the hook when the choice
+  changes:
+  - Sharpness 0 %: no filter.
+  - ZeroWave-43 cannot be parsed, or libplacebo disables it while it runs: RCAS until the app is closed
+    (`fallBackToRcas`). Logged once as `[upscale] ZeroWave-43 is not available: ...`. `CHIAKI_EXP_SHARPEN_MODE=rcas`
+    chooses RCAS from the start.
   - The picture is enlarged in both directions: the whole of `ZeroWave43.glsl` (3 passes: luma, edge direction, kernel).
   - Not enlarged (1080p window or smaller): only the last pass of that file has work to do, shown as "ZeroWave 1:1
     detail". For an SDR stream whose transfer curve differs from the screen's, that pass is cut out by
@@ -124,9 +129,9 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
     direction only) the whole file stays. Its LINEAR stage also clips colours below black and makes libplacebo scale
     HDR in linear light. Without it coloured edges differ by up to 18 of 1023 steps, and stretched HDR far more.
 - **ZeroWave-43** (`gui/res/shaders/ZeroWave43.glsl`, MIT). Its header explains the passes. What matters elsewhere:
-  - The kernel makes the brightness of every pixel from the stream's own pixels. The preset's scaler still makes the
-    colours, which the filter then sharpens a little. At 50 % sharpness its brightness is not used at all, so Balanced
-    and Best then give nearly the same picture. At other strengths it is mixed in.
+  - The kernel makes the brightness of every pixel from the stream's own pixels. The luma scaler still makes the
+    colours, which the filter then sharpens a little. At 50 % sharpness its brightness is not used at all. At other
+    strengths it is mixed in.
   - HDR10 (PQ) has its own path in the shader (`ZW_PQ`): any hook on LINEAR makes libplacebo scale HDR in linear light,
     which rings and shifts colours. There the filter makes the colours and the plain brightness from the stream itself, in PQ.
   - Its two weight tables are `//!TEXTURE`s, so parsing the file creates two textures of 1 KB on the GPU, and every
@@ -138,9 +143,8 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
     unfinished frames gave no errors with Vulkan (also with its validation layer) and OpenGL.
   - The tables, and the small network that mixes them for each pixel, are fitted by `scripts/zerowave/fit.py`. Results
     and limits are in `scripts/zerowave/README.md`.
-- **Scaler cache.** Balanced and Best read atomics filled by `refreshBalancedScalerCache()` on the GUI
-  thread (`balanced_upscaler_cfg`, `balanced_chroma_lanczos`, `balanced_deband`,
-  `balanced_sharpness_pct`). Slider changes are debounced by 250 ms.
+- **Scaler cache.** `render()` reads atomics filled by `refreshScalerCache()` on the GUI thread (`upscaler_cfg`,
+  `chroma_lanczos`, `deband_wanted`, `sharpness_pct`). Slider changes are debounced by 250 ms.
 - **RCAS** (`gui/res/shaders/RCAS.glsl`, MIT, from AMD FSR 1): output hook with an edge gate (smoothstep
   0.02..0.06 on the local luma range) and an overshoot clamp (`OVERSHOOT 0.05`, 4-neighbour range).
   - The `SHARPNESS` define is replaced at load time: `Settings::UpscaleSharpnessToRcasDefine(pct)` =
@@ -150,7 +154,7 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
   - Rebuild log: `[upscale] <filter> hook rebuilt|FAILED sharpness= define= parse_us=`.
 - **CfL** (`gui/res/shaders/CfL.glsl`, MIT, based on Artoriuz's CfL_Prediction): a 2-pass CHROMA-stage
   chroma-from-luma hook with `SHIFT_X -0.5` for left-sited chroma.
-  - Runs only when the preset is Balanced or Best, the picture mode is Normal, the chroma siting is left
+  - Runs only when Picture filters is on, the chroma siting is left
     or unspecified (checked on chroma planes only) and the upscale factor is above 1.01x.
   - Load log: `[upscale] chroma-from-luma hook loaded|FAILED ...`.
 - **Deband:** libplacebo `pl_deband_default_params`; removes banding in dark gradients of 8-bit SDR
@@ -158,39 +162,35 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
 - **SDR passthrough:** for SDR on an sRGB swapchain the target transfer is set to BT.1886 (identity).
   Off by default; `CHIAKI_EXP_SDR_PASSTHROUGH=1` turns it on.
 - **Present throttle:** off while the frame pacer runs a session (every OS); `CHIAKI_EXP_THROTTLE=1` keeps it on.
-- `gui/res/shaders/FSR.glsl` and `FSRCNNX_*.glsl` come from upstream chiaki-ng; they are used only by the Custom preset, and `FSR.glsl` also as a
-fallback if the detail filter fails to load.
+- **HDR:** the target's primaries, transfer and contrast come from the screen. Only the peak can be chosen, as "HDR
+  brightness" (`settings/display_target_peak`, 0 = Auto). A stored value that is not in the list is kept and shown.
+  It is used only for HDR frames (`TargetPeakFor`): an SDR picture would get darker, with the row hidden.
 
-### 1.4 Preset enum mapping
-`PlaceboPreset` (`gui/include/settings.h`) and `QmlMainWindow::VideoPreset`
-(`gui/include/qmlmainwindow.h`) share the same order; `QmlMainWindow::syncVideoPresetFromSettings()`
-copies one into the other.
-
-| Value | Enum | Stored `settings/placebo_preset` | UI name |
-|---|---|---|---|
-| 0 | Fast | `fast` | Fast |
-| 1 | Default | `default` | (legacy; shown as Balanced) |
-| 2 | HighQuality | `high_quality` | (legacy; shown as Best) |
-| 3 | HighQualitySpatial | `high_quality_spatial` | **Balanced** (default) |
-| 4 | HighQualityAdvancedSpatial | `high_quality_advanced_spatial` | **Best** |
-| 5 | Custom | `custom` | Custom |
-
-The renderer re-applies the preset after a profile switch or import.
-
-### 1.5 Picture modes (Ctrl+R)
-- `QmlMainWindow::setPictureMode(int)`; the F1 panel has the same control. The mode is not saved.
-- Cycle 0 -> 1 -> 2 -> 0: 0 = Normal (the chosen preset); 1 = No filter (spline16, no sharpening,
-  deband or hooks); 2 = Original 1:1 (centred at native size, bilinear fit if it does not fit).
-- Logs: `[display] picture mode N: <name>`, `[display] picture mode render: ...`.
+### 1.4 Picture filters (Ctrl+R)
+- `settings/picture_filters`, on by default. Settings, the F1 panel and Ctrl+R change the same stored value, and
+  `QmlMainWindow::updatePictureFilters()` applies it to the running picture.
+- **Old stores.** Without that key, `placebo_preset=fast` from an earlier version means Off and every other preset On.
+  The old keys (`placebo_preset`, `sharpen_mode`, `balanced_*`, the `pl_render_params` set) are neither changed nor
+  removed, so an older version still finds its own.
+- Logs: `[display] picture filters on|off`.
 - Overlay text: `QmlMainWindow::renderChainLabel()`, shown in the F2 "Picture" row. It names the scaler and the
-  detail filter that really ran: the downscaler in a small window, "no scaling" at 1:1.
+  detail filter that really ran: the downscaler in a small window, "no scaling" at 1:1, "filters off: spline16".
 - Other shortcuts: Ctrl+S stretch, Ctrl+Z zoom, Ctrl+M mute, Ctrl+O menu, F1 panel, F2 stats.
 
+### 1.5 Window mode
+- `settings/window_type`: Window, Fullscreen (default), Fullscreen zoomed or Fullscreen stretched
+  (`applyStartupWindowSizing` in `gui/src/qmlbackend.cpp`). Old names for a window of a chosen size mean Window.
+- **Window** opens where it was last, or in the size of the stream, made to fit the screen
+  (`QmlMainWindow::showStreamWindow`). When the stream ends, a home window that was maximised is maximised again.
+  "Reconnect to apply" leaves the window as it is.
+- A stream started from the command line opens before the setting is read; there the flags decide.
+- The pointer is hidden during a stream, except while the mouse works as a touchpad (`updateStreamCursor`).
+
 ### 1.6 Render log lines
-- `[render] active: preset= picture_mode= scaler= chroma= antiring= deband= sigmoid= hooks=`: one line
+- `[render] active: filters= scaler= chroma= antiring= deband= sigmoid= hooks=`: one line
   each time the active chain changes.
-- `[upscale] sharpness= filter= define= scaler= chroma= deband= preset=`: the plan, once per stream start.
-  `filter=none define=off` at sharpness 0 % and for presets without a detail filter.
+- `[upscale] sharpness= filter= define= scaler= chroma= deband=`: the plan, once per stream start.
+  `filter=none define=off` at sharpness 0 %; `[upscale] picture filters off: spline16 only` with the filters off.
 - `[colour] stream tags: range= space= trc= primaries= chroma_loc= fmt= -> placebo ...`. The first line of
   a session comes from a synthetic warm-up frame; the second shows the real stream.
 - `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
@@ -219,12 +219,13 @@ The renderer re-applies the preset after a profile switch or import.
 
 ---
 
-## 2. Intel extras (Windows, in the code, off by default)
+## 2. Intel extras (Windows, experiments, no setting)
+Both are off and only start with their override; what an old store says about them is ignored.
 - **`gui/src/intelvpp.cpp`:** Intel video super resolution and denoise through the D3D11 video
-  processor. Keys `settings/intel_vsr_mode` (0 = off), `intel_denoise`, `intel_sharpen`. The driver only
+  processor: `CHIAKI_EXP_INTEL_VSR`, `CHIAKI_EXP_INTEL_DENOISE`, `CHIAKI_EXP_INTEL_SHARPEN`. The driver only
   engages super resolution at about 1.45x scale or more, so it does nothing for 1080p -> 1440p.
-- **`gui/src/frameinterp.cpp`:** Smooth 30->60 (D3D11 compute block matching). Key
-  `settings/smooth_frames` (default false); forces d3d11va. It produced visible artefacts and is not
+- **`gui/src/frameinterp.cpp`:** Smooth 30->60 (D3D11 compute block matching):
+  `CHIAKI_EXP_SMOOTH=1`; forces d3d11va. It produced visible artefacts and is not
   recommended.
 
 ---
@@ -252,7 +253,7 @@ The renderer re-applies the preset after a profile switch or import.
 ## 4. Audio (`gui/src/streamsession.cpp`)
 - **Entry point:** `StreamSession::PushAudioFrame`.
 - **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` reverts
-  to a fixed queue of 2x `audio_buffer_size`): 10 ms device buffer; queue target = p95 arrival gap +
+  to a fixed queue of twice the fixed buffer of 5760 bytes, 30 ms): 10 ms device buffer; queue target = p95 arrival gap +
   one frame, clamped to 20..80 ms.
 - **Gap-aware floor:** gaps of 25 ms or more in the last 45 s set
   `audio_gap_floor_ms = min(45, 1.2 * peak - 10)`. Re-opening the audio device resets it.
@@ -277,8 +278,14 @@ The renderer re-applies the preset after a profile switch or import.
 - **Haptics device:** the same pattern with `haptics_output_mutex`. `PushHapticsFrame` must not touch the
   `controllers` map (GUI thread); it reads `rumble_from_haptics_target`, set by `UpdateGamepads`. When a
   controller leaves, `PlanHaptics` decides which haptics stay. Only one pad plays them at a time.
-- **Haptics:** `[haptics]` log. `settings/haptic_gate` (default 3000, `CHIAKI_EXP_HAPTIC_GATE`) and
-  `settings/rumble_events` (default true, `CHIAKI_EXP_RUMBLE_EVENTS`).
+- **Haptics:** `[haptics]` log. The gate is 3000 (`CHIAKI_EXP_HAPTIC_GATE`) and the game's rumble events are on
+  (`CHIAKI_EXP_RUMBLE_EVENTS`); neither has a setting.
+- **Vibration strength** (`settings/vibration_strength`, 0-400 %, default 100; `gui/include/vibration.h`) scales
+  everything that vibrates: haptics over USB, Bluetooth and on the Steam Deck, rumble made from haptics, and the game's
+  own rumble events. 0 % is silent. Adaptive triggers are not vibration and do not follow it.
+  - Without that key, the old ones are combined on read (`Vibration::FromOldSettings`): `haptic_override` times
+    `bt_haptics_gain`, at most 400 %; with both at their default, `rumble_haptics_intensity` as a factor.
+  - A change during a stream sends the game's last rumble again, because the game itself sends only changes.
 
 ---
 
@@ -288,21 +295,25 @@ The renderer re-applies the preset after a profile switch or import.
 - **Touchpad:** `settings/touchpad_clicks_only` (default true): only physical clicks reach the console.
   Log: `[input] DualSense touchpad: clicks only`.
 - **Bluetooth haptics** (`gui/src/dualsensebthaptics.cpp`): HID report 0x32 at 3 kHz through SDL_hid.
-  Keys `settings/bt_haptics` (true) and `bt_haptics_gain` (1.0, range 0.1-4.0); overrides
-  `CHIAKI_EXP_BT_HAPTICS` and `CHIAKI_EXP_BT_HAPTICS_GAIN`. Log `[bt-haptics]`. The report layout follows
+  Key `settings/bt_haptics` (true), override `CHIAKI_EXP_BT_HAPTICS`; `CHIAKI_EXP_BT_HAPTICS_GAIN` comes on top of
+  the vibration strength. Log `[bt-haptics]`. The report layout follows
   SAxense (protocol reference only, see `THIRD-PARTY.md`).
+- **Controller shortcuts** (stream menu, D-pad as touchpad): up to four buttons each, and four times "Not used" is off.
+  An old `stream_menu_enabled=false` or `dpad_touch_enabled=false` reads as four times "Not used"; choosing a button
+  then switches the shortcut on (`GetShortcutButton`, `SetShortcutButton` in `settings.cpp`).
 - **Keyboard and mouse** (`gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`).
   Log `[kbm]`.
   - `settings/keyboard_enabled` defaults to false; the one-time flag `settings/kbm_off_default_migrated`
     turned it off for existing installs.
   - Bindings are stored as `key:<scancode>` or `qtkey:<n>`, plus mouse and wheel inputs, each with hold,
-    toggle or turbo mode. Presets: gaming (default), classic, menu, custom. A vehicle layer is toggled
-    with Caps Lock.
+    toggle or turbo mode. Presets: gaming (default), classic, custom. Gaming also has the arrow keys, Enter and
+    Backspace of the former menu preset, which reads as gaming. A vehicle layer is toggled with Caps Lock.
   - Mouse aim uses Raw Input on Windows (full stick at 2400 counts/s, 4 ms tick). Elsewhere it warps the
     cursor, which Wayland compositors do not allow.
-  - Other keys: `kbm_bindings`, `kbm_preset`, `kbm_vehicle_*`, `kbm_walk_scale`, `mouse_aim`,
-    `mouse_sensitivity`, `mouse_boost`, `mouse_smoothing`, `mouse_y_ratio`, `mouse_invert_y`,
-    `mouse_curve`, `mouse_anti_deadzone`, `mouse_auto_capture`.
+  - Other keys: `kbm_bindings`, `kbm_preset`, `kbm_vehicle_bindings`, `kbm_vehicle_toggle`, `mouse_aim`,
+    `mouse_sensitivity`, `mouse_boost`, `mouse_invert_y`, `mouse_anti_deadzone`.
+  - Fixed: 8 ms of smoothing, a straight curve, the same speed up and down as sideways, half speed while walking, and a
+    click in the picture captures the mouse.
 - **`lib/src/feedback.c`:** gyro and accelerometer values are clamped before the uint16 cast (fixes sign
   flips on fast movements).
 
@@ -478,29 +489,40 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_EXP_CC_MS` | congestion report interval, 10..1000 ms | 200 | `lib/src/congestioncontrol.c` |
 | `CHIAKI_EXP_REORDER_LEGACY` | `1` = old in-order queue with a 16 ms hold | off | `lib/src/takion.c` |
 | `CHIAKI_EXP_DUMP_ES` | `1` = dump the elementary stream to the temp directory | off | `lib/src/videoreceiver.c` |
-| `CHIAKI_EXP_PACING` | frame pacer on (non-zero) or off | `settings/frame_pacing` = true | `Settings::GetEffectiveFramePacing` |
-| `CHIAKI_EXP_PACER_HOLD_US` | fixed jitter hold, 0..20000 us | `settings/pacer_hold_us` = 0 (adaptive) | `GetEffectivePacerHoldUs`, `framepacer.cpp` |
-| `CHIAKI_EXP_UPSCALER` | libplacebo filter name for Balanced | spline16 | `GetEffectiveBalancedUpscaler` |
-| `CHIAKI_EXP_CHROMA_LANCZOS` | `1` = lanczos chroma in Balanced; disables CfL | off | `GetEffectiveBalancedChromaLanczos` |
-| `CHIAKI_EXP_DEBAND` | `1` on, other values off | `settings/balanced_deband` = true | `GetEffectiveBalancedDeband` |
+| `CHIAKI_EXP_PACING` | frame pacer on (non-zero) or off | on | `Settings::GetEffectiveFramePacing` |
+| `CHIAKI_EXP_PACER_HOLD_US` | fixed jitter hold, 0..20000 us | 0 (adaptive) | `GetEffectivePacerHoldUs`, `framepacer.cpp` |
+| `CHIAKI_EXP_UPSCALER` | libplacebo filter name while Picture filters is on; antiring is then 0.35 for spline16 and 0.6 for others | lanczos | `GetEffectiveUpscaler` |
+| `CHIAKI_EXP_CHROMA_LANCZOS` | `1` = the luma scaler also for chroma; disables CfL | off | `GetEffectiveChromaLanczos` |
+| `CHIAKI_EXP_DEBAND` | `1` on, other values off | on | `GetEffectiveDeband` |
+| `CHIAKI_EXP_SHARPEN_MODE` | detail filter, `zerowave` or `rcas` | `zerowave` | `GetEffectiveSharpenMode` |
+| `CHIAKI_EXP_EXTRA_HOOK` | one more mpv/libplacebo `.glsl` file after the others: a path, or a name in `shaders` of the data folder | none | `qmlmainwindow.cpp` |
+| `CHIAKI_EXP_SMOOTH` | `1` = Smooth 30->60 (section 2) | off | `GetEffectiveSmoothFrames` |
+| `CHIAKI_EXP_INTEL_VSR` | Intel super resolution, 0..2 (section 2) | 0 (off) | `GetEffectiveIntelVsrMode` |
+| `CHIAKI_EXP_INTEL_DENOISE` / `_SHARPEN` | Intel noise reduction and sharpening, 0..100 | 0 (off) | `GetEffectiveIntelDenoise`, `GetEffectiveIntelSharpen` |
 | `CHIAKI_EXP_UPSCALE_SHARPNESS` | 0..100, in steps of 5 | `settings/upscale_sharpness` = 50 | `GetEffectiveUpscaleSharpness` |
 | `CHIAKI_EXP_SDR_PASSTHROUGH` | `1` = BT.1886 identity for SDR | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_THROTTLE` | `1` = keep the present throttle without a frame mixer | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_GPU_PASSES` | `1` = `[gpu_pass]` lines every 5 s | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_STATS_WIDGET` | `1` = old stats widget as a fallback | off | `gui/src/qml/StreamView.qml` |
-| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = fixed queue of 2x `audio_buffer_size` | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
+| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = fixed queue of twice the 5760 byte buffer | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
 | `CHIAKI_EXP_BT_HAPTICS` | Bluetooth haptics on or off | `settings/bt_haptics` = true | `GetEffectiveBtHaptics` |
-| `CHIAKI_EXP_BT_HAPTICS_GAIN` | 0.1..4.0 | `settings/bt_haptics_gain` = 1.0 | `GetEffectiveBtHapticsGain` |
-| `CHIAKI_EXP_HAPTIC_GATE` | 0..60000 | `settings/haptic_gate` = 3000 | `GetEffectiveHapticGate` |
-| `CHIAKI_EXP_RUMBLE_EVENTS` | rumble events on or off | `settings/rumble_events` = true | `GetEffectiveRumbleEvents` |
+| `CHIAKI_EXP_BT_HAPTICS_GAIN` | 0.1..4.0, on top of the vibration strength | 1.0 | `GetEffectiveBtHapticsGain` |
+| `CHIAKI_EXP_HAPTIC_GATE` | 0..60000 | 3000 | `GetEffectiveHapticGate` |
+| `CHIAKI_EXP_RUMBLE_EVENTS` | the game's rumble events on or off | on | `GetEffectiveRumbleEvents` |
+| `CHIAKI_EXP_IDR_ON_FEC_FAILURE` | `1` = ask the console for a new picture when a damaged frame cannot be repaired | off | `GetEffectiveIdrOnFecFailure` |
+| `CHIAKI_EXP_DEFERRED_SWAP` | `1` = present from a thread of its own (Vulkan) | off | `GetEffectiveDeferredSwap` |
+| `CHIAKI_EXP_FRAME_QUEUE` | `1` = frames go through libplacebo's queue; read when the window opens | off (straight to the renderer) | `GetEffectiveFrameQueue` |
+| `CHIAKI_EXP_FRAME_MIXER` | libplacebo frame mixer by name, for example `oversample`; only with `CHIAKI_EXP_FRAME_QUEUE=1` | `none` | `GetEffectiveFrameMixer` |
 
 ### 8.2 Other switches
 - **Read through `chiaki_exp_get`** (file or environment):
-  - `CHIAKI_VK_DECODE` (0/1): overrides `vulkan_decode_mode`.
+  - `CHIAKI_VK_DECODE=1`: Vulkan video decode on Intel with the "auto" decoder, until it loses the device (section 1.1).
   - `CHIAKI_VK_DECODE_H264=1`: lifts the H.264 guard (not recommended).
-  - `CHIAKI_D3D11_VK_BRIDGE=0`: turns the bridge off.
+  - `CHIAKI_D3D11_VK_BRIDGE`: turns the bridge off (`0`) or on, whatever `d3d11_vk_bridge` says.
   - `CHIAKI_SETTINGS_SELFTEST=1`: see section 10.
+  - `CHIAKI_UPDATE_REPO=owner/repo`: the repository the updater asks, for local builds, which have none of their own.
 - **Environment only:**
+  - `CHIAKI_TEST_STORE=1`, `CHIAKI_TEST_SETTINGS`: see section 10.
   - `CHIAKI_RCAS_SELFTEST`, `CHIAKI_ABR_SELFTEST=1`, `CHIAKI_MATCH_REFRESH=0`.
   - `CHIAKI_VERBOSE_LOG_NOISE=1`, `CHIAKI_ENABLE_PENDING_OVERFLOW=0`, `CHIAKI_TEST_QUEUE_DEPTH`.
   - `CHIAKI_FORCE_VULKAN_FALLBACK` and `CHIAKI_FORCE_VULKAN_FALLBACK_REASON`: set internally on relaunch.
@@ -512,16 +534,25 @@ These library changes are also active in the Android and Switch front-ends, whic
 ## 9. Settings and QML UI
 - **Settings window:** `gui/src/qml/SettingsDialog.qml` is a shell with a sidebar and search
   (`gui/src/qml/settings/SettingsSearchIndex.js`).
-- **Pages** (`gui/src/qml/settings/`): StreamPage (Home/Away profiles), PicturePage (Fast / Balanced /
-  Best / Custom, sharpness slider; advanced fold with deband, Intel VPP, Smooth, refresh matching,
-  vsync, HDR target, pacing), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (renderer,
-  decoder, Vulkan decode mode, bridge), ConsolesPage, AccountPage, AboutPage.
+- **Pages** (`gui/src/qml/settings/`): StreamPage (Home/Away profiles; advanced fold with frame rate, bitrate,
+  adaptive bitrate, codec, resolution, the Wi-Fi warning, sleep, and PS4 resolution when a PS4 is linked), PicturePage (Picture filters,
+  sharpness, window mode, HDR brightness when an HDR codec is chosen, statistics; advanced fold with refresh
+  matching and vsync), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (interface size, port
+  guessing, renderer, decoder, zero copy), ConsolesPage, AccountPage, AboutPage.
 - **Shared components** (`gui/src/qml/ui/`): Theme, SettingRow (`overrideKey`), SettingCard,
   ExpertSection (extra settings are folded, not deleted; row ids stay stable), SegmentedControl,
   ConnectOverlay, ConsoleCard, NotificationHost and others.
 - **In-stream** (`gui/src/qml/stream/`): `StreamPanel.qml` (F1: Stream / Picture / Sound / Controls /
   Session, with a "More" fold), `StatsOverlay.qml` (F2: levels 0/1/2 with a "Picture" row), TopHoverBar,
   StreamToast, Ps5TextInput, Sparkline.
+- **Removed settings.** A setting without a row has a fixed value, whatever an old store or an imported file says:
+  the getter does not read the key, and the key stays for older versions. `Settings::FixedSettingsSelfTest` stores an
+  old value for each and checks that it has no effect; **add a line there when you remove a row**.
+- **PS4 streams** always ask for 60 fps and the bitrate of the resolution; only the resolution is a setting.
+- **Wi-Fi warning:** `settings/wifi_dropped_notif_percent` is 0 (off) or on; any other stored value counts as 3 %.
+- **Looking for consoles** is always on. `QmlBackend::applyDiscoveryState` pauses it while a stream is connected or
+  connecting through PSN, and in the test store.
+- **Tips** at the start of a stream (menu key, mouse) are shown for the first five streams (`Settings::TakeStreamHint`).
 - **Live vs reconnect:** picture, volume, output device and keyboard/mouse settings apply live. The other
   audio settings, codec, bitrate, resolution and fps need "Reconnect to apply". `QmlBackend::isLiveSetting`
   has the list.
@@ -545,10 +576,11 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **Export** (`Settings::ExportSettings`) leaves out consoles, addresses, the PlayStation sign-in and the names of
   audio devices (`IsPrivateKey`),
   the updater's repository and the names of settings sets, and marks the file with `export/without_private`.
-  "Export with sign-in and consoles" writes everything, after a warning.
+  "Export with sign-in" writes everything, after a warning.
 - **Import of a marked file** goes into the settings set in use, which keeps its own private keys. A file without
   the mark replaces the set it came from and switches to it. Both write a backup first.
-- **Never taken from a file:** `settings/update_repo`, because it decides whose program the updater installs.
+- **Never taken from a file:** `settings/update_repo`. This version does not read it, but older ones share the store,
+  and there it decides whose program the updater installs.
 - **Never exported or imported:** the state of this PC and whether it looks for updates (`IsPerPcKey`). Add new keys
   of that kind there.
 - **Refused** (`Settings::CanImport`): a file of a set with a backslash or control character in its name. In the
@@ -557,7 +589,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 
 ### 9.2 Updates
 `AppUpdater` (`appupdater.cpp`) talks to GitHub and runs the steps; the parts that need no network are in
-`updateinstall.cpp`.
+`updateinstall.cpp`. It asks the repository the build was made for (`CHIAKI_FORK_SOURCE_URL`); a local build has none and
+does not check, unless `CHIAKI_UPDATE_REPO` names one.
 1. Only the asset `Chiaki-Zero-Windows-x64.zip` with a `sha256:` digest can be installed from the app, and only in an
    installed or unzipped release whose folder can be changed. Otherwise the button opens the release page. The digest comes from
    the same release, so it finds damaged downloads, not a stolen GitHub account.
@@ -630,16 +663,17 @@ is starting. The app restarts without the `stream` command it may have been star
 
 | How to run | What it does | Code |
 |---|---|---|
-| `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
+| `CHIAKI_TEST_STORE=1` | Starts the real app with a store of its own (organisation `ChiakiSelfTest`), so settings, logs and caches are never the player's. It is emptied at every start; `CHIAKI_TEST_SETTINGS=<file.ini>` fills it (`[settings]` and the key names of the real store). No console search and no update check. **Always set it when you start the app for a check** | `InTestStore`, `PrepareTestStore` in `settings.cpp`, `main.cpp` |
+| `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row. Together with `CHIAKI_TEST_STORE=1` the app then ends by itself with exit code 0 or 1; `scripts/dev.ps1 test` runs that as `settings-pages`, which also fails on QML errors in the log. It opens a window for a few seconds and needs a GPU, so CI does not run it. With the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops or the stream ends; and where the real `NotificationHost.qml` puts its cards. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
-| Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
+| Dummy stream, with `CHIAKI_TEST_STORE=1`: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 
 Session logs are written as `chiaki_session_*.log` in the `log` folder of the app's data directory
 (`%APPDATA%\Chiaki\Chiaki\log` on Windows); only the last 6 are kept.
@@ -660,7 +694,7 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 
 ## 11. Log rules and tags
 
-Players share their logs, so these rules hold at every level and with "Sanitize logs" off:
+Players share their logs, so these rules hold at every level:
 - Keys, tokens, nonces, ids of the account, the console or the PSN session, and typed text are never written, also not
   as a hexdump. HTTP headers go through `chiaki_log_http`, JSON through `chiaki_log_json` (`lib/src/log.c`). Both print
   every name but only the values on their short list, so anything new from Sony is hidden until it is added there.
@@ -670,7 +704,7 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
 - Names of audio devices are not written, because headsets are often named after their owner: only whether it was the
   selected or the default device.
 - `SanitizeLogMessage` (`gui/src/sessionlog.cpp`) takes addresses and ids out of single lines on top of that, for the
-  session log, the registration log and the PSN console list, unless "Sanitize logs" is off.
+  session log, the registration log and the PSN console list. It cannot be turned off.
 - `RegistReasonFromLog` (`gui/src/playererror.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
 - `/chiaki/log/sources` fails for a new hexdump in `lib/src` and for a PSN message logged without `chiaki_log_json`.
 - Still open: `lib/src/takion.c` dumps packets it could not check or did not expect.

@@ -36,6 +36,7 @@
 #include "controllermanager.h"
 #include "deviceplan.h"
 #include "settings.h"
+#include "vibration.h"
 #include "dualsensebthaptics.h"
 #include "kbminput.h"
 
@@ -85,9 +86,8 @@ struct StreamInputSettings
 {
 	KbmConfig kbm;
 	bool mouse_touch_enabled = true;
-	float haptic_override = 1.0f;
-	RumbleHapticsIntensity rumble_haptics_intensity = RumbleHapticsIntensity::Off;
-	float bt_haptics_gain = 1.0f;
+	int vibration_percent = Vibration::kDefaultPercent;
+	float bt_haptics_gain = 1.0f; // experiment: on top of the strength, Bluetooth haptics only
 	uint32_t haptic_gate = 3000;
 	bool rumble_events = true;
 	bool touchpad_clicks_only = true;
@@ -108,7 +108,6 @@ struct StreamInputSettings
 		QString audio_out_device;
 		QString audio_in_device;
 		uint32_t log_level_mask;
-		bool log_sanitize = true;
 		QString log_file;
 		ChiakiTarget target;
 		QString host;
@@ -117,7 +116,6 @@ struct StreamInputSettings
 		QByteArray morning;
 		QString initial_login_pin;
 		ChiakiConnectVideoProfile video_profile;
-		double packet_loss_max;
 		unsigned int audio_buffer_size;
 		int audio_volume;
 		bool fullscreen;
@@ -128,15 +126,10 @@ struct StreamInputSettings
 		bool mouse_touch_enabled;
 		bool enable_dualsense;
 		bool auto_regist;
-		float haptic_override;
-		ChiakiDisableAudioVideo audio_video_disabled;
-		RumbleHapticsIntensity rumble_haptics_intensity;
 		bool buttons_by_pos;
 		bool enable_idr_on_fec_failure;
 		bool start_mic_unmuted;
 		bool port_guessing_enabled;
-		int port_guess_count;
-		int port_guess_socket_count;
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
 		bool vertical_sdeck;
 		bool enable_steamdeck_haptics;
@@ -154,7 +147,6 @@ struct StreamInputSettings
 		// Fork switches read through Settings::GetEffective* (decision A5)
 		bool bt_haptics_enabled = true;
 		bool audio_low_latency = true;
-		uint16_t dpad_touch_increment;
 		uint dpad_touch_shortcut1;
 		uint dpad_touch_shortcut2;
 		uint dpad_touch_shortcut3;
@@ -230,8 +222,6 @@ class StreamSession : public QObject
 		bool connected; // changes on the GUI thread only
 		MicState mic;
 		bool port_guessing_enabled;
-		int port_guess_count;
-		int port_guess_socket_count;
 #ifdef Q_OS_MACOS
 		bool mic_authorization;
 #endif
@@ -245,7 +235,6 @@ class StreamSession : public QObject
 		void UpdateSecondsWithoutData();
 		int32_t frames_lost = 0;
 		int32_t pending_frames_lost = 0;
-		double packet_loss_max = 0;
 		QList<double> packet_loss_history;
 		QAtomicInteger<quint64> decoder_flush_generation{0};
 		bool cant_display = false;
@@ -285,6 +274,10 @@ class StreamSession : public QObject
 		bool rumble_haptics_connected;
 		bool rumble_haptics_on;
 		float rumble_haptics_level = 0.0f;
+		std::atomic<int> vibration_percent{Vibration::kDefaultPercent};
+		// Last rumble event of the game as it came (GUI thread)
+		uint8_t game_rumble_left = 0, game_rumble_right = 0;
+		void SendGameRumble();
 		// Haptics -> rumble: level below the gate is treated as silence (background texture a real
 		// DualSense barely shows, but rumble motors turn into buzzing). Stats are logged every 5 s.
 		std::atomic<uint32_t> haptic_gate{3000};
@@ -300,9 +293,7 @@ class StreamSession : public QObject
 		QMap<int, uint8_t> touch_tracker;
 		int8_t mouse_touch_id;
 		ChiakiControllerState dpad_touch_state;
-		uint16_t dpad_touch_increment;
 		float trigger_override;
-		std::atomic<float> haptic_override{1.0f};
 		bool keyboard_controller_enabled;
 		bool mouse_touch_enabled;
 		bool dpad_regular;
@@ -315,7 +306,6 @@ class StreamSession : public QObject
 		QPair<uint16_t, uint16_t> dpad_touch_value;
 		QTimer *dpad_touch_timer, *dpad_touch_stop_timer;
 		QElapsedTimer double_tap_timer;
-		std::atomic<RumbleHapticsIntensity> rumble_haptics_intensity{RumbleHapticsIntensity::Off};
 		bool start_mic_unmuted;
 		bool session_started;
 
@@ -584,7 +574,7 @@ class StreamSession : public QObject
 		QVariantMap GetAudioStats() const { return audio_stats; }
 		// Re-read the input / haptics settings of the current profile (Chiaki.settings) and apply them
 		// now: keyboardEnabled, mouseTouchEnabled, kbmBindingsJson / kbmPreset, the mouse* settings,
-		// kbmWalkScale, rumbleHapticsIntensity, hapticOverride, btHapticsGain, hapticGate, rumbleEvents.
+		// touchpadClicksOnly, vibrationStrength.
 		Q_INVOKABLE void reloadInputSettings();
 		void ReloadInputSettings(Settings *settings);
 

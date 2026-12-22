@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QLoggingCategory>
+#include <QSettings>
 #include <QTimer>
 
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui)
@@ -50,7 +51,7 @@ void UpdateNotice::step()
 	{
 		// Not idle: the player was faster, and the result of his check stays as it is
 		const qint64 now = QDateTime::currentSecsSinceEpoch();
-		if(!m_settings->GetUpdateCheckOnStart() || !CheckDue(m_settings->GetUpdateLastCheck(), now)
+		if(InTestStore() || !m_settings->GetUpdateCheckOnStart() || !CheckDue(m_settings->GetUpdateLastCheck(), now)
 			|| state != QLatin1String("idle") || m_updater->repo().isEmpty())
 			return;
 		if(m_busy())
@@ -130,9 +131,19 @@ bool UpdateNoticeSelfTest()
 	QCoreApplication::setOrganizationName(QStringLiteral("ChiakiSelfTest"));
 	QCoreApplication::setApplicationName(QStringLiteral("Notice%1").arg(QCoreApplication::applicationPid()));
 	const QString name = QCoreApplication::applicationName();
+	const QByteArray repo_env = qgetenv("CHIAKI_UPDATE_REPO");
+	const bool repo_env_set = qEnvironmentVariableIsSet("CHIAKI_UPDATE_REPO");
 	{
 		Settings settings((QString()));
-		settings.SetUpdateRepo(QStringLiteral("test/mine"));
+		{
+			// Older versions let the player choose whose program is installed
+			QSettings(QCoreApplication::organizationName(), name).setValue(QStringLiteral("settings/update_repo"), QStringLiteral("evil/repo"));
+			qunsetenv("CHIAKI_UPDATE_REPO");
+			report("a stored repository is ignored", AppUpdater(&settings).repo() == AppUpdater(nullptr).repo()
+				&& AppUpdater(&settings).repo() != QLatin1String("evil/repo"));
+			qputenv("CHIAKI_UPDATE_REPO", "test/mine"); // a build without a repository of its own does not check
+			report("CHIAKI_UPDATE_REPO wins", AppUpdater(&settings).repo() == QLatin1String("test/mine"));
+		}
 		// One start of the app
 		struct Start
 		{
@@ -166,7 +177,6 @@ bool UpdateNoticeSelfTest()
 			s.notice.step();
 			report("does not ask twice a day", s.updater.asked == 0);
 			Settings couch(QStringLiteral("Couch"));
-			couch.SetUpdateRepo(QStringLiteral("test/mine"));
 			Start other(&couch);
 			other.notice.step();
 			report("does not ask again for another settings set", other.updater.asked == 0);
@@ -271,6 +281,10 @@ bool UpdateNoticeSelfTest()
 	}
 	for(const QString &set : { name, name + QStringLiteral("-Couch"), QStringLiteral("pl_render_params") })
 		QSettings(QCoreApplication::organizationName(), set).clear();
+	if(repo_env_set)
+		qputenv("CHIAKI_UPDATE_REPO", repo_env);
+	else
+		qunsetenv("CHIAKI_UPDATE_REPO");
 	QCoreApplication::setOrganizationName(org);
 	QCoreApplication::setApplicationName(app);
 	return all;

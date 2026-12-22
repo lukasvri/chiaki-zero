@@ -50,15 +50,17 @@ QtObject {
 
     readonly property QtObject settings: QtObject {
         property int uiMode: 0
-        property int audioVideoDisabled: 0
         property int statsLevel: 0
         property bool streamerMode: false
-        property bool showStreamHints: false
         property int wifiDroppedNotif: 0
-        property bool dpadTouchEnabled: false
+        property bool streamHint: false
+        property string menuCombo: "L1+R1+L3+R3"
+        property string dpadCombo: ""
+        function takeStreamHint() { return streamHint; }
         property int experimentOverridesRevision: 0
         signal matchRefreshChanged()
         function experimentOverride(name) { return ""; }
-        function stringForStreamMenuShortcut() { return "L1+R1+L3+R3"; }
+        function stringForStreamMenuShortcut() { return menuCombo; }
+        function stringForDpadShortcut() { return dpadCombo; }
     }
 }

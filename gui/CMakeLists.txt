@@ -38,6 +38,7 @@ set(SOURCE_FILES
 	src/kbmbindings.cpp
 	include/kbminput.h
 	src/kbminput.cpp
+	include/vibration.h
 	include/sessionlog.h
 	src/sessionlog.cpp
 	include/settings.h

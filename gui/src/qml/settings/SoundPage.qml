@@ -140,29 +140,6 @@ SettingsPage {
                     onToggled: Chiaki.settings.audioLowLatency = checked
                 }
             }
-
-            // Only shown while low-latency audio is off (low latency sizes the queue itself, ≈ 40 ms).
-            SettingRow {
-                rowId: "audioBufferSize"
-                visible: !Chiaki.settings.audioLowLatency
-                title: qsTr("Audio buffer")
-                help: qsTr("Only used when low-latency audio is off.")
-                applies: "next"
-                value: Chiaki.settings.audioBufferSize || 5760
-                defaultValue: 5760
-                defaultText: "30 ms"
-                recommendedValue: 5760
-                recommendedText: "30 ms"
-                onResetRequested: Chiaki.settings.audioBufferSize = 0
-                ValueSlider {
-                    from: 1
-                    to: 10
-                    stepSize: 1
-                    value: Chiaki.settings.audioBufferSize ? Chiaki.settings.audioBufferSize / 1920 : 3
-                    valueText: qsTr("%1 ms").arg(Math.round(value) * 10)
-                    onMoved: (v) => Chiaki.settings.audioBufferSize = Math.round(v) * 1920
-                }
-            }
         }
 
         SettingCard {
@@ -185,7 +162,7 @@ SettingsPage {
                 }
             }
 
-            // Speech processing exists only in builds with speex; its levels show only while it is on.
+            // Speech processing exists only in builds with speex.
             SettingRow {
                 rowId: "speechProcessing"
                 visible: page.speexAvailable
@@ -199,44 +176,6 @@ SettingsPage {
                 Toggle {
                     checked: page.speexAvailable ? Chiaki.settings.speechProcessing : false
                     onToggled: Chiaki.settings.speechProcessing = checked
-                }
-            }
-
-            SettingRow {
-                rowId: "noiseSuppressLevel"
-                visible: page.speexAvailable && Chiaki.settings.speechProcessing
-                title: qsTr("Noise to suppress")
-                applies: "next"
-                value: page.speexAvailable ? Chiaki.settings.noiseSuppressLevel : 6
-                defaultValue: 6
-                defaultText: "6 dB"
-                onResetRequested: Chiaki.settings.noiseSuppressLevel = 6
-                ValueSlider {
-                    from: 0
-                    to: 60
-                    stepSize: 1
-                    value: page.speexAvailable ? Chiaki.settings.noiseSuppressLevel : 6
-                    valueText: qsTr("%1 dB").arg(Math.round(value))
-                    onMoved: (v) => Chiaki.settings.noiseSuppressLevel = Math.round(v)
-                }
-            }
-
-            SettingRow {
-                rowId: "echoSuppressLevel"
-                visible: page.speexAvailable && Chiaki.settings.speechProcessing
-                title: qsTr("Echo to suppress")
-                applies: "next"
-                value: page.speexAvailable ? Chiaki.settings.echoSuppressLevel : 30
-                defaultValue: 30
-                defaultText: "30 dB"
-                onResetRequested: Chiaki.settings.echoSuppressLevel = 30
-                ValueSlider {
-                    from: 0
-                    to: 60
-                    stepSize: 1
-                    value: page.speexAvailable ? Chiaki.settings.echoSuppressLevel : 30
-                    valueText: qsTr("%1 dB").arg(Math.round(value))
-                    onMoved: (v) => Chiaki.settings.echoSuppressLevel = Math.round(v)
                 }
             }
         }

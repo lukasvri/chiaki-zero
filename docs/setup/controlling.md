@@ -138,7 +138,7 @@ You can create your own controller profile by mapping the relevant buttons in St
 | `Quit`   |  ++ctrl+q++ | Close `chiaki-ng` cleanly, putting console in sleep mode if desired  |
 | `Zoom`   |  ++ctrl+z++ | Toggle between zoom (zoomed in to eliminate borders, cutting off edge of screen) and non-zoom (black borders) |
 | `Stretch`| ++ctrl+s++  | Toggle between stretch (stretched to eliminate borders, distorting aspect ratio of image), and non-stretch (black borders with default aspect ratio) |
-| `Full Screen` | ++f11++ / `Double Click` | Toggle between full screen and regular mode (Note: Double click for fullscreen toggle needs to be enabled in video settings.)|
+| `Full Screen` | ++f11++ | Toggle between full screen and regular mode |
 | `PlayStation Button`| ++esc++ | The PlayStation / home button as it normally functions on a PlayStation controller |
 | `Share Button` | ++f++ | The Share button on the PS5 controller used for taking screenshots, videos, etc. stored on your PS5 and uploaded to the PlayStation app on your phone if you so choose. |
 | `Touchpad Click` | ++t++, mouse ++right-button++, tapping border (top, bottom, left or right 5%) of the touchscreen | These actions will all result in a touchpad click. For games that separate the touchpad into multiple regions, they work in conjunction with either the current mouse location (location of finger on Steam Deck trackpad) or current finger location (which edge of the touchscreen you tapped) to delineate which region you are using (most games just have one region for touchpad click though). |
@@ -329,7 +329,7 @@ In order to enable DualSense haptics on MacOS please do the following:
 
 You can re-map all necessary PlayStation buttons to your controller using the controller mapper built-in to `chiaki-ng`.
 
-1. Go to Settings->Controllers and select `Change Controller Mapping`
+1. Go to Settings->Controller->Show advanced settings and select `Change mapping…`
 
     ![Change Controller Mapping](images/ChangeControllerMapping.png)
 
@@ -345,17 +345,17 @@ You can re-map all necessary PlayStation buttons to your controller using the co
 
 You can reset a controller mapping for a controller back to default at any time
 
-1. Go to Settings->Controllers and select `Reset Controller Mapping`
+1. Go to Settings->Controller->Show advanced settings and select `Reset mapping…`
 
 2. Click on any button on the controller you want to reset the mapping for
 
 ### Dpad Touch Emulation
 
-Non-PlayStation controllers such as Xbox and Nintendo controllers don't have a touchpad. To use touchpad functionality in games, chiaki-ng provides dpad touch emulation. It is enabled by default in Settings->Controllers and can be disabled at any time. The `Dpad Touch Increment` controls how far away the next touch on the dpad will be when holding down a direction on the dpad. Changing this will make you "move across the touchpad" (in the currently pressed dpad direction) farther or nearer to your current position.
+Non-PlayStation controllers such as Xbox and Nintendo controllers don't have a touchpad. To use touchpad functionality in games, chiaki-ng provides dpad touch emulation. It is off until you press the button combo below. While you hold a direction on the dpad, the touch moves across the touchpad in that direction.
 
 #### Switching Dpad Mode
 
-Use the dpad touch switch button combo (default is `L1+R1+Dpad Up` but it's user configurable in settings->Controllers) to switch between regular dpad and dpad touch emulation while in game.
+Use the dpad touch switch button combo (default is `L1+R1+Dpad Up` but it's user configurable in Settings->Controller) to switch between regular dpad and dpad touch emulation while in game. Set all four buttons to `Not used` to turn the combo off.
 
 #### Examples
 

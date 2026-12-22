@@ -8,7 +8,7 @@ import org.streetpea.chiaking
 import "../ui"
 import "../controls" as C
 
-// Settings > Consoles: add a console, automatic search, the linked consoles (wake, login passcode,
+// Settings > Consoles: add a console, the linked consoles (wake, login passcode,
 // connect at startup, delete) and hidden consoles.
 SettingsPage {
     id: page
@@ -113,35 +113,7 @@ SettingsPage {
             text: qsTr("Add console")
             onClicked: root.showAddConsole({ startStep: "pick" })
         }
-        AppButton {
-            kind: "tertiary"
-            text: qsTr("Link device with code (advanced)")
-            onClicked: root.showAddConsole({ startStep: "register", presetAddress: "255.255.255.255" })
-        }
         Item { Layout.fillWidth: true }
-    }
-
-    SettingCard {
-        title: qsTr("Finding consoles")
-
-        SettingRow {
-            rowId: "discoveryEnabled"
-            title: qsTr("Search the local network automatically")
-            help: qsTr("Finds consoles at home automatically; needed for Home to be detected.")
-            applies: "live"
-            value: Chiaki.discoveryEnabled
-            defaultValue: true
-            defaultText: qsTr("On")
-            recommendedValue: true
-            recommendedText: qsTr("On")
-            onResetRequested: Chiaki.discoveryEnabled = true
-            C.CheckBox {
-                anchors.right: parent ? parent.right : undefined
-                text: checked ? qsTr("On") : qsTr("Off")
-                checked: Chiaki.discoveryEnabled
-                onToggled: Chiaki.discoveryEnabled = checked
-            }
-        }
     }
 
     // ---------------- linked consoles ----------------

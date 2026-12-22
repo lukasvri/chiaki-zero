@@ -5,7 +5,7 @@ Spel minst **20-30 minutt**, gjerne GTA eller eit anna 30 fps-spel. Lukk appen e
 ## 1. Biletet (viktigast)
 - [ ] Skjermen står på **Full + RGB** (i Intel Graphics). Ser svart ut som svart, og ikkje gråaktig?
 - [ ] SDR passthrough er no **av** som standard (ingen ekstra lysning i mørke parti). Ser natthimmel og skuggar normale ut?
-- [ ] Ser du framleis striper i mørk himmel? («Fjern striper» skal vere **på** i F1.)
+- [ ] Ser du framleis striper i mørk himmel? («Picture filters» skal vere **på** i F1.)
 - [ ] AI-detalj er fjerna. Skarpheit i F1 fungerer som før.
 
 ## 1a. Tailscale / direkte-IP-test (ny)
@@ -19,20 +19,23 @@ Spel minst **20-30 minutt**, gjerne GTA eller eit anna 30 fps-spel. Lukk appen e
 - [ ] Hender det at tilkoplinga feilar oftare enn før?
 - [ ] Avbryt ei tilkopling midt i: frys appen?
 
-## 1c. Original frå PS5 (ny)
-- [ ] Trykk **Ctrl+R** under spel (eller F1 → «Original from PS5»). Biletet blir mindre og ligg midt på skjermen: det er nøyaktig det PS5-en sender, pikselrett, utan skarpheit eller stripe-fjerning.
+## 1c. Biletfilter av og på (ny)
+- [ ] Trykk **Ctrl+R** under spel (eller F1 → «Picture filters»). Av: biletet blir berre forstørra, utan skarpheit eller stripe-fjerning. Valet blir hugsa til neste gong.
 - [ ] Trykk Ctrl+R att for å samanlikne. Kva ser best ut?
 
 ## 1d. Ryddigare menyar (ny)
 - [ ] F1 under spel: er menyen ryddig nok? Det mindre viktige ligg under «More».
+- [ ] Settings → Stream: er det nok å velje berre profilen? Biletfrekvens, bitrate, kodek og oppløysing ligg no under «Show advanced settings».
+- [ ] Settings → About: «Export settings» har to knappar. Den med innlogging skal åtvare før ho lagrar.
+- [ ] Heimeskjermen har ikkje lenger knapp for å slå av søket. Finn appen PS5-en av seg sjølv?
 - [ ] Tastatur og mus er no av. Fungerer F1, F2 og F11 framleis?
 - [ ] Rør flata på handkontrollen utan å klikke: skjer det ingenting i spelet? Fungerer eit ekte klikk (til dømes kartet)?
 
-## 1e. Nye filter i Balansert/Best (19:26)
+## 1e. Nye filter (19:26)
 - [ ] Ser biletet normalt ut (ingen rare fargekantar rundt tekst eller HUD)?
 - [ ] Kjennest det like raskt som før? (ca. +0,6 ms GPU)
-- [ ] F2 under spel: rada «Picture» viser det som faktisk køyrer (til dømes «spline16 + colour edges + deband + RCAS 50 %»).
-- [ ] Skarpheit 0 % i F1 skal no vere heilt av (står «Off»).
+- [ ] F2 under spel: rada «Picture» viser det som faktisk køyrer (til dømes «lanczos AR + colour edges + deband + ZeroWave-43 50 %»).
+- [ ] Skarpheit 0 % i F1 skal no vere heilt av (står «0 %»).
 
 ## 2. Forseinking og jamnheit
 - [ ] Kjennest kontrollen like rask eller raskare? (pacaren ventar no kortare på roleg nett)
@@ -43,6 +46,8 @@ Spel minst **20-30 minutt**, gjerne GTA eller eit anna 30 fps-spel. Lukk appen e
 - [ ] Kjennest lyden merkbart etter biletet? (venta +15 ms, bør ikkje merkast)
 - [ ] La PC-en stå over 15 min med berre handkontrollen: held han seg vaken, og skjermen på?
 - [ ] Kjennest kontrollen og vibrasjonen like bra som før?
+- [ ] «Vibration strength» i F1 → Controls: 100 % skal kjennast som før. Er kontrollen heilt still på 0 %, og sterkare på 200 %? Prøv både med kabel og Bluetooth.
+- [ ] Opnar L1+R1+L3+R3 framleis menyen, om du brukte han før?
 
 ## Skriv berre kort til Claude etterpå
 Til dømes: «svart betre, skuggar ok, ingen striper, ingen hakk».

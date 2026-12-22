@@ -390,7 +390,6 @@ DialogView {
 
     // ------------------------------------------------------------------ lifecycle
     Component.onCompleted: {
-        Chiaki.holdDiscovery("wizard", true);
         refreshLists();
         let t = null;
         if (presetHostId) {
@@ -440,7 +439,6 @@ DialogView {
     Component.onDestruction: {
         if (linking && Chiaki.registrationActive)
             Chiaki.cancelRegistration();
-        Chiaki.holdDiscovery("wizard", false);
     }
     StackView.onActivated: Qt.callLater(focusStep)
 

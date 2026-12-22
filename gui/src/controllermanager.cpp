@@ -160,7 +160,7 @@ ControllerManager *ControllerManager::GetInstance()
 
 ControllerManager::ControllerManager(QObject *parent)
 	: QObject(parent), creating_controller_mapping(false),
-	joystick_allow_background_events(true), dualsense_intensity(0x00), is_app_active(true)
+	dualsense_intensity(0x00)
 {
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	SDL_SetMainReady();
@@ -192,11 +192,6 @@ ControllerManager::~ControllerManager()
 #endif
 }
 
-void ControllerManager::SetAllowJoystickBackgroundEvents(bool enabled)
-{
-	this->joystick_allow_background_events = enabled;
-}
-
 void ControllerManager::CheckMoved()
 {
 	if(this->moved)
@@ -204,11 +199,6 @@ void ControllerManager::CheckMoved()
 		this->moved = false;
 		emit ControllerMoved();
 	}
-}
-
-void ControllerManager::SetIsAppActive(bool active)
-{
-	this->is_app_active = active;
 }
 
 void ControllerManager::SetStreamActive(bool active)
@@ -370,8 +360,7 @@ void ControllerManager::HandleEvents()
 			case SDL_CONTROLLERTOUCHPADMOTION:
 			case SDL_CONTROLLERTOUCHPADUP:
 #endif
-				if(joystick_allow_background_events || is_app_active)
-					ControllerEvent(event);
+				ControllerEvent(event);
 				break;
 		}
 	}

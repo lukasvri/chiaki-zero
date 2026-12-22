@@ -8,7 +8,7 @@
 5. Weekly `sync-upstream.yaml` checks `chiaki-ng/chiaki-ng` and turns red when upstream has new commits; its summary lists them for a merge by hand.
 
 ## 2. Plug-and-Play UI Goals
-- Keep default settings optimal out of the box (Balanced preset = `Spline16` + `CfL` + `Deband` + ZeroWave-43 at 50 %, 120 Hz refresh match, zero-copy Vulkan, 2 ms controller poll, touchpad clicks-only).
+- Keep default settings optimal out of the box (Picture filters on = `Lanczos` + `CfL` + `Deband` + ZeroWave-43 at 50 %, 120 Hz refresh match, zero-copy Vulkan, 2 ms controller poll, touchpad clicks-only).
 - Hide technical/tuning options inside "Show advanced settings" (`ExpertSection`) and F1 "More" folds so normal players only see 3-4 clear choices per page.
 - Never require hand-editing config files for any user-facing feature.
 

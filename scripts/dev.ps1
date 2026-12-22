@@ -28,7 +28,8 @@ $env:PATH = "$build\third-party\cpp-steam-tools;$ucrt;$Msys2\usr\bin;$env:PATH"
 
 function Invoke-Logged([string]$Name, [string]$Exe, [string[]]$Arguments) {
 	$log = Join-Path $logs "$Name.log"
-	$p = Start-Process $Exe $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+	$with = if($Arguments) { @{ ArgumentList = $Arguments } } else { @{} } # an empty list is an error
+	$p = Start-Process $Exe @with -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
 	$null = $p.Handle # or ExitCode stays empty
 	try { $p.PriorityClass = 'BelowNormal' } catch { } # already finished
 	[pscustomobject]@{ Name = $Name; Process = $p; Log = $log }
@@ -39,6 +40,14 @@ function Complete-Logged($Run) {
 	Get-Content "$($Run.Log).err" | Add-Content $Run.Log -Encoding UTF8
 	Remove-Item "$($Run.Log).err"
 	$Run.Process.ExitCode -eq 0
+}
+
+# Starts the real app with a store of its own (InTestStore in gui/src/settings.cpp), never with your settings
+function Invoke-SettingsPages {
+	$env:CHIAKI_TEST_STORE = '1'
+	$env:CHIAKI_SETTINGS_SELFTEST = '1'
+	try { Invoke-Logged 'settings-pages' "$build\gui\chiaki.exe" @() }
+	finally { Remove-Item Env:CHIAKI_TEST_STORE, Env:CHIAKI_SETTINGS_SELFTEST }
 }
 
 function Invoke-Build {
@@ -88,6 +97,7 @@ function Invoke-Tests {
 		(Invoke-Logged 'unit' "$build\test\chiaki-unit.exe" @('--log-visible', 'error')),
 		(Invoke-Logged 'app-selftest' "$build\gui\chiaki.exe" @('--test-stream-profiles')),
 		(Invoke-Logged 'app-start' "$build\gui\chiaki.exe" @('--check-start')),
+		(Invoke-SettingsPages), # opens a window for a few seconds, so it needs a GPU (not on CI)
 		(Invoke-Logged 'system-advice' 'node' @('test/qml/systemadvice.test.mjs')),
 		(Invoke-Logged 'abr-text' 'node' @('test/qml/abrtext.test.mjs')),
 		(Invoke-Logged 'route-text' 'node' @('test/qml/routetext.test.mjs')),
@@ -98,7 +108,10 @@ function Invoke-Tests {
 	$failed = @()
 	if(Test-Qrc) { Write-Host 'PASS  qrc' } else { $failed += 'qrc' }
 	foreach($run in $runs) {
-		if(Complete-Logged $run) { Write-Host "PASS  $($run.Name)" }
+		$ok = Complete-Logged $run
+		# A page still using something that is gone loads anyway and only warns
+		if($run.Name -eq 'settings-pages' -and (Select-String $run.Log -Pattern 'qrc:.*(TypeError|ReferenceError|Unable to assign|non-existent)|selftest.*FAIL' -Quiet)) { $ok = $false }
+		if($ok) { Write-Host "PASS  $($run.Name)" }
 		else {
 			Write-Host "FAIL  $($run.Name), see $($run.Log)"
 			Get-Content $run.Log -Tail 15

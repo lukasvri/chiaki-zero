@@ -154,23 +154,24 @@ function status(settings, loc) {
     return qsTranslate("AbrText", "On. The next stream asks for the maximum %1 Mbps.").arg(max);
 }
 
-// One line for the in-stream panel, e.g. "Away: asking 85 of 100 Mbps (lowered 6 Dec)".
+// One line for the in-stream panel, below what the running stream asks for,
+// e.g. "Next stream (Away): asks for 85 of 100 Mbps (lowered 6 Dec)".
 function shortStatus(settings, loc) {
     if (!settings)
         return "";
     var i = info(settings, loc);
     var place = isHome(loc) ? qsTranslate("AbrText", "Home") : qsTranslate("AbrText", "Away");
     if (!(i.cap > 0))
-        return qsTranslate("AbrText", "%1: automatic bitrate").arg(place);
+        return qsTranslate("AbrText", "Next stream (%1): automatic bitrate").arg(place);
     if (!i.on)
-        return qsTranslate("AbrText", "%1: adaptive bitrate off, asking the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
+        return qsTranslate("AbrText", "Next stream (%1): adaptive bitrate off, asks for the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
     if (storedValid(i) && raisedFromStart(i.state))
-        return qsTranslate("AbrText", "%1: asking %2 of %3 Mbps").arg(place).arg(mbps(i.state.kbps)).arg(mbps(i.cap));
+        return qsTranslate("AbrText", "Next stream (%1): asks for %2 of %3 Mbps").arg(place).arg(mbps(i.state.kbps)).arg(mbps(i.cap));
     if (storedValid(i))
-        return qsTranslate("AbrText", "%1: asking %2 of %3 Mbps (lowered %4)").arg(place).arg(mbps(i.state.kbps))
+        return qsTranslate("AbrText", "Next stream (%1): asks for %2 of %3 Mbps (lowered %4)").arg(place).arg(mbps(i.state.kbps))
             .arg(mbps(i.cap)).arg(shortDate(i.state.time));
     var start = startKbps(loc, i.cap);
     if (start < i.cap && !provenAtCap(i))
-        return qsTranslate("AbrText", "%1: asking %2 of %3 Mbps").arg(place).arg(mbps(start)).arg(mbps(i.cap));
-    return qsTranslate("AbrText", "%1: asking the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
+        return qsTranslate("AbrText", "Next stream (%1): asks for %2 of %3 Mbps").arg(place).arg(mbps(start)).arg(mbps(i.cap));
+    return qsTranslate("AbrText", "Next stream (%1): asks for the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
 }

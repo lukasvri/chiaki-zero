@@ -47,7 +47,7 @@ test("the start value is the one of the app", () => {
 test("Away with nothing stored says 20, not the maximum", () => {
     for (const last of [undefined, clean, { decision: "unchanged", seconds: 30, reason: "too short" }]) {
         assert.match(A.status(away(null, last), "away"), /starts at 20 Mbps/);
-        assert.equal(A.shortStatus(away(null, last), "away"), "Away: asking 20 of 50 Mbps");
+        assert.equal(A.shortStatus(away(null, last), "away"), "Next stream (Away): asks for 20 of 50 Mbps");
     }
     assert.equal(A.hasStored(away(null), "away"), false);
 });
@@ -60,19 +60,19 @@ test("on the way up it does not say lowered", () => {
 test("a lowered value says so", () => {
     const s = away({ kbps: 15000, reason: "heavy loss in a short stream" }, { decision: "lowered", seconds: 12 });
     assert.match(A.status(s, "away"), /Lowered to 15 Mbps .*heavy loss in a short stream/);
-    assert.match(A.shortStatus(s, "away"), /asking 15 of 50 Mbps \(lowered/);
+    assert.match(A.shortStatus(s, "away"), /asks for 15 of 50 Mbps \(lowered/);
 });
 test("a line that can take the maximum asks for it, with nothing to forget", () => {
     const s = away({ kbps: 50000, reason: "clean stream" }, { ...clean, decision: "cleared" });
     assert.match(A.status(s, "away"), /asks for the maximum 50 Mbps/);
-    assert.equal(A.shortStatus(s, "away"), "Away: asking the maximum 50 Mbps");
+    assert.equal(A.shortStatus(s, "away"), "Next stream (Away): asks for the maximum 50 Mbps");
     assert.equal(A.hasStored(s, "away"), false);
 });
 test("a value that no longer counts starts over", () => {
     const old = new Date(Date.now() - 8 * 86400000).toISOString();
     for (const s of [away({ kbps: 50000, time: old }), away({ kbps: 26000, time: old }), away({ kbps: 50000 }, clean, 80000)]) {
         assert.match(A.status(s, "away"), /20 Mbps/);
-        assert.match(A.shortStatus(s, "away"), /asking 20 of/);
+        assert.match(A.shortStatus(s, "away"), /asks for 20 of/);
     }
 });
 test("the button that forgets the value says where the next stream starts", () => {
@@ -81,7 +81,15 @@ test("the button that forgets the value says where the next stream starts", () =
 });
 test("Home starts at the maximum", () => {
     assert.match(A.status(home, "home"), /asks for the maximum 120 Mbps/);
-    assert.equal(A.shortStatus(home, "home"), "Home: asking the maximum 120 Mbps");
+    assert.equal(A.shortStatus(home, "home"), "Next stream (Home): asks for the maximum 120 Mbps");
+});
+test("the line in the stream panel is about the next stream", () => {
+    // It stands below what the running stream asks for
+    const states = [home, { ...home, autoBitrateLocal: false }, { ...home, bitrateLocalPS5: 0 }];
+    for (const s of states)
+        assert.match(A.shortStatus(s, "home"), /^Next stream \(Home\): /);
+    for (const s of [away(null), away({ kbps: 26000 }), away({ kbps: 15000, reason: "loss" }), away({ kbps: 50000 })])
+        assert.match(A.shortStatus(s, "away"), /^Next stream \(Away\): /);
 });
 
 process.exit(failed ? 1 : 0);

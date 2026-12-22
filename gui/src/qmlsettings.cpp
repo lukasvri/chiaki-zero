@@ -1,6 +1,5 @@
 #include "qmlsettings.h"
 #include "sessionlog.h"
-#include "intelvpp.h"
 #include "kbmbindings.h"
 #include "restartenv.h"
 
@@ -98,29 +97,6 @@ void QmlSettings::setAddSteamShortcutAsk(bool asked)
     emit addSteamShortcutAskChanged();
 }
 
-bool QmlSettings::hideCursor() const
-{
-    return settings->GetHideCursor();
-}
-
-void QmlSettings::setHideCursor(bool enabled)
-{
-    settings->SetHideCursor(enabled);
-    emit hideCursorChanged();
-}
-
-bool QmlSettings::showStreamStats() const
-{
-    return settings->GetShowStreamStats();
-}
-
-void QmlSettings::setShowStreamStats(bool enabled)
-{
-    settings->SetShowStreamStats(enabled);
-    emit showStreamStatsChanged();
-    emit statsLevelChanged();
-}
-
 bool QmlSettings::streamerMode() const
 {
     return settings->GetStreamerMode();
@@ -130,28 +106,6 @@ void QmlSettings::setStreamerMode(bool enabled)
 {
     settings->SetStreamerMode(enabled);
     emit streamerModeChanged();
-}
-
-float QmlSettings::hapticOverride() const
-{
-    return settings->GetHapticOverride();
-}
-
-void QmlSettings::setHapticOverride(float override)
-{
-    settings->SetHapticOverride(override);
-    emit hapticOverrideChanged();
-}
-
-int QmlSettings::audioVideoDisabled() const
-{
-    return static_cast<int>(settings->GetAudioVideoDisabled());
-}
-
-void QmlSettings::setAudioVideoDisabled(int disabled)
-{
-    settings->SetAudioVideoDisabled(static_cast<ChiakiDisableAudioVideo>(disabled));
-    emit audioVideoDisabledChanged();
 }
 
 int QmlSettings::resolutionLocalPS4() const
@@ -232,17 +186,6 @@ void QmlSettings::setLogVerbose(bool verbose)
     emit logVerboseChanged();
 }
 
-bool QmlSettings::logSanitize() const
-{
-    return settings->GetLogSanitize();
-}
-
-void QmlSettings::setLogSanitize(bool enabled)
-{
-    settings->SetLogSanitize(enabled);
-    emit logSanitizeChanged();
-}
-
 bool QmlSettings::updateCheckOnStart() const
 {
     return settings->GetUpdateCheckOnStart();
@@ -263,28 +206,6 @@ void QmlSettings::setVSyncEnabled(bool enabled)
 {
     settings->SetVSyncEnabled(enabled);
     emit vSyncEnabledChanged();
-}
-
-int QmlSettings::rumbleHapticsIntensity() const
-{
-    return static_cast<int>(settings->GetRumbleHapticsIntensity());
-}
-
-void QmlSettings::setRumbleHapticsIntensity(int intensity)
-{
-    settings->SetRumbleHapticsIntensity(static_cast<RumbleHapticsIntensity>(intensity));
-    emit rumbleHapticsIntensityChanged();
-}
-
-bool QmlSettings::iDROnFECFailureEnabled() const
-{
-    return settings->GetIDROnFECFailureEnabled();
-}
-
-void QmlSettings::setIDROnFECFailureEnabled(bool enabled)
-{
-    settings->SetIDROnFECFailureEnabled(enabled);
-    emit iDROnFECFailureEnabledChanged();
 }
 
 #ifdef CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
@@ -310,17 +231,6 @@ void QmlSettings::setVerticalDeck(bool vertical)
     emit verticalDeckChanged();
 }
 #endif
-
-bool QmlSettings::fullscreenDoubleClick() const
-{
-    return settings->GetFullscreenDoubleClickEnabled();
-}
-
-void QmlSettings::setFullscreenDoubleClick(bool enabled)
-{
-    settings->SetFullscreenDoubleClickEnabled(enabled);
-    emit fullscreenDoubleClickChanged();
-}
 
 bool QmlSettings::buttonsByPosition() const
 {
@@ -356,61 +266,7 @@ void QmlSettings::setSpeechProcessing(bool processing)
     emit speechProcessingChanged();
 }
 
-int QmlSettings::noiseSuppressLevel() const
-{
-    return settings->GetNoiseSuppressLevel();
-}
-
-void QmlSettings::setNoiseSuppressLevel(int level)
-{
-    settings->SetNoiseSuppressLevel(level);
-    emit noiseSuppressLevelChanged();
-}
-
-int QmlSettings::echoSuppressLevel() const
-{
-    return settings->GetEchoSuppressLevel();
-}
-
-void QmlSettings::setEchoSuppressLevel(int level)
-{
-    settings->SetEchoSuppressLevel(level);
-    emit echoSuppressLevelChanged();
-}
 #endif
-
-bool QmlSettings::allowJoystickBackgroundEvents() const
-{
-    return settings->GetAllowJoystickBackgroundEvents();
-}
-
-void QmlSettings::setAllowJoystickBackgroundEvents(bool enabled)
-{
-    settings->SetAllowJoystickBackgroundEvents(enabled);
-    emit allowJoystickBackgroundEventsChanged();
-}
-
-int QmlSettings::fpsLocalPS4() const
-{
-    return settings->GetFPSLocalPS4();
-}
-
-void QmlSettings::setFpsLocalPS4(int fps)
-{
-    settings->SetFPSLocalPS4(static_cast<ChiakiVideoFPSPreset>(fps));
-    emit fpsLocalPS4Changed();
-}
-
-int QmlSettings::fpsRemotePS4() const
-{
-    return settings->GetFPSRemotePS4();
-}
-
-void QmlSettings::setFpsRemotePS4(int fps)
-{
-    settings->SetFPSRemotePS4(static_cast<ChiakiVideoFPSPreset>(fps));
-    emit fpsRemotePS4Changed();
-}
 
 int QmlSettings::fpsLocalPS5() const
 {
@@ -432,28 +288,6 @@ void QmlSettings::setFpsRemotePS5(int fps)
 {
     settings->SetFPSRemotePS5(static_cast<ChiakiVideoFPSPreset>(fps));
     emit fpsRemotePS5Changed();
-}
-
-int QmlSettings::bitrateLocalPS4() const
-{
-    return settings->GetBitrateLocalPS4();
-}
-
-void QmlSettings::setBitrateLocalPS4(int bitrate)
-{
-    settings->SetBitrateLocalPS4(bitrate);
-    emit bitrateLocalPS4Changed();
-}
-
-int QmlSettings::bitrateRemotePS4() const
-{
-    return settings->GetBitrateRemotePS4();
-}
-
-void QmlSettings::setBitrateRemotePS4(int bitrate)
-{
-    settings->SetBitrateRemotePS4(bitrate);
-    emit bitrateRemotePS4Changed();
 }
 
 int QmlSettings::bitrateLocalPS5() const
@@ -500,14 +334,15 @@ void QmlSettings::setCodecRemotePS5(int codec)
     emit codecRemotePS5Changed();
 }
 
-int QmlSettings::displayTargetContrast() const
+int QmlSettings::vibrationStrength() const
 {
-    return settings->GetDisplayTargetContrast();
+    return settings->GetVibrationStrength();
 }
-void QmlSettings::setDisplayTargetContrast(int contrast)
+
+void QmlSettings::setVibrationStrength(int percent)
 {
-    settings->SetDisplayTargetContrast(contrast);
-    emit displayTargetContrastChanged();
+    settings->SetVibrationStrength(percent);
+    emit vibrationStrengthChanged();
 }
 
 int QmlSettings::displayTargetPeak() const
@@ -519,39 +354,6 @@ void QmlSettings::setDisplayTargetPeak(int peak)
 {
     settings->SetDisplayTargetPeak(peak);
     emit displayTargetPeakChanged();
-}
-
-int QmlSettings::displayTargetPrim() const
-{
-    return settings->GetDisplayTargetPrim();
-}
-
-void QmlSettings::setDisplayTargetPrim(int prim)
-{
-    settings->SetDisplayTargetPrim(prim);
-    emit displayTargetPrimChanged();
-}
-
-int QmlSettings::displayTargetTrc() const
-{
-    return settings->GetDisplayTargetTrc();
-}
-
-void QmlSettings::setDisplayTargetTrc(int trc)
-{
-    settings->SetDisplayTargetTrc(trc);
-    emit displayTargetTrcChanged();
-}
-
-int QmlSettings::audioBufferSize() const
-{
-    return settings->GetAudioBufferSizeRaw();
-}
-
-void QmlSettings::setAudioBufferSize(int size)
-{
-    settings->SetAudioBufferSize(size);
-    emit audioBufferSizeChanged();
 }
 
 int QmlSettings::audioVolume() const
@@ -607,39 +409,6 @@ void QmlSettings::setUseZeroCopy(bool enabled)
 {
     settings->SetUseZeroCopy(enabled);
     emit useZeroCopyChanged();
-}
-
-int QmlSettings::intelVsrMode() const
-{
-    return settings->GetIntelVsrMode();
-}
-
-void QmlSettings::setIntelVsrMode(int mode)
-{
-    settings->SetIntelVsrMode(qBound(0, mode, 2));
-    emit intelVsrModeChanged();
-}
-
-int QmlSettings::intelDenoise() const
-{
-    return settings->GetIntelDenoise();
-}
-
-void QmlSettings::setIntelDenoise(int percent)
-{
-    settings->SetIntelDenoise(qBound(0, percent, 100));
-    emit intelDenoiseChanged();
-}
-
-bool QmlSettings::smoothFrames() const
-{
-    return settings->GetSmoothFrames();
-}
-
-void QmlSettings::setSmoothFrames(bool enabled)
-{
-    settings->SetSmoothFrames(enabled);
-    emit smoothFramesChanged();
 }
 
 int QmlSettings::locationMode() const
@@ -710,17 +479,6 @@ void QmlSettings::setStreamProfileRemotePS5(const QString &name)
     emit streamProfileRemotePS5Changed();
 }
 
-bool QmlSettings::homeAwayNoticeShown() const
-{
-    return settings->GetHomeAwayNoticeShown();
-}
-
-void QmlSettings::setHomeAwayNoticeShown(bool shown)
-{
-    settings->SetHomeAwayNoticeShown(shown);
-    emit homeAwayNoticeShownChanged();
-}
-
 QVariantMap QmlSettings::abrStateMap(bool remote) const
 {
     const AbrState st = settings->GetAbrState(remote);
@@ -754,38 +512,6 @@ void QmlSettings::forgetAdaptiveBitrate(const QString &loc)
     emit abrChanged();
 }
 
-int QmlSettings::intelSharpen() const
-{
-    return settings->GetIntelSharpen();
-}
-
-void QmlSettings::setIntelSharpen(int percent)
-{
-    settings->SetIntelSharpen(qBound(0, percent, 100));
-    emit intelSharpenChanged();
-}
-
-bool QmlSettings::intelGpu() const
-{
-#ifdef Q_OS_WIN
-    static const bool intel = IntelVpp::IntelAdapterPresent();
-    return intel;
-#else
-    return false;
-#endif
-}
-
-bool QmlSettings::vulkanDeferredSwap() const
-{
-    return settings->GetVulkanDeferredSwap();
-}
-
-void QmlSettings::setVulkanDeferredSwap(bool enabled)
-{
-    settings->SetVulkanDeferredSwap(enabled);
-    emit vulkanDeferredSwapChanged();
-}
-
 int QmlSettings::windowType() const
 {
     return static_cast<int>(settings->GetWindowType());
@@ -793,30 +519,8 @@ int QmlSettings::windowType() const
 
 void QmlSettings::setWindowType(int type)
 {
-    settings->SetWindowType(static_cast<WindowType>(type));
+    settings->SetWindowType(static_cast<WindowType>(qBound(0, type, 3)));
     emit windowTypeChanged();
-}
-
-uint QmlSettings::customResolutionWidth() const
-{
-    return settings->GetCustomResolutionWidth();
-}
-
-void QmlSettings::setCustomResolutionWidth(uint width)
-{
-    settings->SetCustomResolutionWidth(width);
-    emit customResolutionWidthChanged();
-}
-
-uint QmlSettings::customResolutionHeight() const
-{
-    return settings->GetCustomResolutionHeight();
-}
-
-void QmlSettings::setCustomResolutionHeight(uint length)
-{
-    settings->SetCustomResolutionHeight(length);
-    emit customResolutionHeightChanged();
 }
 
 float QmlSettings::sZoomFactor() const
@@ -828,29 +532,6 @@ void QmlSettings::setSZoomFactor(float factor)
 {
     settings->SetZoomFactor(factor);
     emit sZoomFactorChanged();
-}
-
-int QmlSettings::packetLossReportedMax() const
-{
-    return static_cast<int>(settings->GetPacketLossReportedMax() * 100);
-}
-
-void QmlSettings::setPacketLossReportedMax(int packet_loss_reported_max)
-{
-    float packet_loss = static_cast<float>(packet_loss_reported_max) / 100.0f;
-    settings->SetPacketLossReportedMax(packet_loss);
-    emit packetLossReportedMaxChanged();
-}
-
-int QmlSettings::videoPreset() const
-{
-    return static_cast<int>(settings->GetPlaceboPreset());
-}
-
-void QmlSettings::setVideoPreset(int preset)
-{
-    settings->SetPlaceboPreset(static_cast<PlaceboPreset>(preset));
-    emit videoPresetChanged();
 }
 
 int QmlSettings::rendererBackend() const
@@ -937,28 +618,6 @@ void QmlSettings::setPortGuessingEnabled(bool enabled)
     emit portGuessingEnabledChanged();
 }
 
-int QmlSettings::portGuessCount() const
-{
-    return settings->GetPortGuessCount();
-}
-
-void QmlSettings::setPortGuessCount(int count)
-{
-    settings->SetPortGuessCount(count);
-    emit portGuessCountChanged();
-}
-
-int QmlSettings::portGuessSocketCount() const
-{
-    return settings->GetPortGuessSocketCount();
-}
-
-void QmlSettings::setPortGuessSocketCount(int count)
-{
-    settings->SetPortGuessSocketCount(count);
-    emit portGuessSocketCountChanged();
-}
-
 QString QmlSettings::psnAuthToken() const
 {
     return settings->GetPsnAuthToken();
@@ -1025,28 +684,6 @@ void QmlSettings::setKeyboardEnabled(bool enabled)
     emit keyboardEnabledChanged();
 }
 
-bool QmlSettings::dpadTouchEnabled() const
-{
-    return settings->GetDpadTouchEnabled();
-}
-
-void QmlSettings::setDpadTouchEnabled(bool enabled)
-{
-    settings->SetDpadTouchEnabled(enabled);
-    emit dpadTouchEnabledChanged();
-}
-
-uint16_t QmlSettings::dpadTouchIncrement() const
-{
-    return settings->GetDpadTouchIncrement();
-}
-
-void QmlSettings::setDpadTouchIncrement(uint16_t increment)
-{
-    settings->SetDpadTouchIncrement(increment);
-    emit dpadTouchIncrementChanged();
-}
-
 uint QmlSettings::dpadTouchShortcut1() const {
 	return settings->GetDpadTouchShortcut1();
 }
@@ -1077,17 +714,6 @@ uint QmlSettings::dpadTouchShortcut4() const {
 void QmlSettings::setDpadTouchShortcut4(uint button) {
 	settings->SetDpadTouchShortcut4(button);
     emit dpadTouchShortcut4Changed();
-}
-
-bool QmlSettings::streamMenuEnabled() const
-{
-    return settings->GetStreamMenuEnabled();
-}
-
-void QmlSettings::setStreamMenuEnabled(bool enabled)
-{
-    settings->SetStreamMenuEnabled(enabled);
-    emit streamMenuEnabledChanged();
 }
 
 uint QmlSettings::streamMenuShortcut1() const {
@@ -1131,749 +757,6 @@ void QmlSettings::setCurrentProfile(const QString &profile)
 {
     settings->SetCurrentProfile(profile);
     emit currentProfileChanged();
-}
-
-int QmlSettings::placeboUpscaler() const
-{
-    return static_cast<int>(settings->GetPlaceboUpscaler());
-}
-void QmlSettings::setPlaceboUpscaler(int upscaler)
-{
-    settings->SetPlaceboUpscaler(static_cast<PlaceboUpscaler>(upscaler));
-    emit placeboUpscalerChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboPlaneUpscaler() const
-{
-    return static_cast<int>(settings->GetPlaceboPlaneUpscaler());
-}
-void QmlSettings::setPlaceboPlaneUpscaler(int upscaler)
-{
-    settings->SetPlaceboPlaneUpscaler(static_cast<PlaceboUpscaler>(upscaler));
-    emit placeboPlaneUpscalerChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboDownscaler() const
-{
-    return static_cast<int>(settings->GetPlaceboDownscaler());
-}
-void QmlSettings::setPlaceboDownscaler(int downscaler)
-{
-    settings->SetPlaceboDownscaler(static_cast<PlaceboDownscaler>(downscaler));
-    emit placeboDownscalerChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboPlaneDownscaler() const
-{
-    return static_cast<int>(settings->GetPlaceboPlaneDownscaler());
-}
-void QmlSettings::setPlaceboPlaneDownscaler(int downscaler)
-{
-    settings->SetPlaceboPlaneDownscaler(static_cast<PlaceboDownscaler>(downscaler));
-    emit placeboPlaneDownscalerChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboFrameMixer() const
-{
-    return static_cast<int>(settings->GetPlaceboFrameMixer());
-}
-bool QmlSettings::directFrameMapping() const
-{
-    return settings->GetDirectFrameMapping();
-}
-
-void QmlSettings::setDirectFrameMapping(bool enabled)
-{
-    if (enabled == settings->GetDirectFrameMapping())
-        return;
-    settings->SetDirectFrameMapping(enabled);
-    emit directFrameMappingChanged();
-}
-
-void QmlSettings::setPlaceboFrameMixer(int mixer)
-{
-    settings->SetPlaceboFrameMixer(static_cast<PlaceboFrameMixer>(mixer));
-    emit placeboFrameMixerChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboDeinterlaceEnabled() const
-{
-    return settings->GetPlaceboDeinterlaceEnabled();
-}
-
-void QmlSettings::setPlaceboDeinterlaceEnabled(bool enabled)
-{
-    settings->SetPlaceboDeinterlaceEnabled(enabled);
-    emit placeboDeinterlaceEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboDeinterlacePreset() const
-{
-    return static_cast<int>(settings->GetPlaceboDeinterlacePreset());
-}
-
-void QmlSettings::setPlaceboDeinterlacePreset(int preset)
-{
-    settings->SetPlaceboDeinterlacePreset(static_cast<PlaceboDeinterlacePreset>(preset));
-    emit placeboDeinterlacePresetChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboDeinterlaceAlgorithm() const
-{
-    return static_cast<int>(settings->GetPlaceboDeinterlaceAlgorithm());
-}
-
-void QmlSettings::setPlaceboDeinterlaceAlgorithm(int algorithm)
-{
-    settings->SetPlaceboDeinterlaceAlgorithm(static_cast<PlaceboDeinterlaceAlgorithm>(algorithm));
-    emit placeboDeinterlaceAlgorithmChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboDeinterlaceSkipSpatial() const
-{
-    return settings->GetPlaceboDeinterlaceSkipSpatial();
-}
-
-void QmlSettings::setPlaceboDeinterlaceSkipSpatial(bool skip)
-{
-    settings->SetPlaceboDeinterlaceSkipSpatial(skip);
-    emit placeboDeinterlaceSkipSpatialChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboAntiringingStrength() const
-{
-    return settings->GetPlaceboAntiringingStrength();
-}
-void QmlSettings::setPlaceboAntiringingStrength(float strength)
-{
-    settings->SetPlaceboAntiringingStrength(strength);
-    emit placeboAntiringingStrengthChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboDebandEnabled() const
-{
-    return settings->GetPlaceboDebandEnabled();
-}
-void QmlSettings::setPlaceboDebandEnabled(bool enabled)
-{
-    settings->SetPlaceboDebandEnabled(enabled);
-    emit placeboDebandEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboDebandPreset() const
-{
-    return static_cast<int>(settings->GetPlaceboDebandPreset());
-}
-void QmlSettings::setPlaceboDebandPreset(int preset)
-{
-    settings->SetPlaceboDebandPreset(static_cast<PlaceboDebandPreset>(preset));
-    emit placeboDebandPresetChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboDebandIterations() const
-{
-    return settings->GetPlaceboDebandIterations();
-}
-void QmlSettings::setPlaceboDebandIterations(int iterations)
-{
-    settings->SetPlaceboDebandIterations(iterations);
-    emit placeboDebandIterationsChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboDebandThreshold() const
-{
-    return settings->GetPlaceboDebandThreshold();
-}
-void QmlSettings::setPlaceboDebandThreshold(float threshold)
-{
-    settings->SetPlaceboDebandThreshold(threshold);
-    emit placeboDebandThresholdChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboDebandRadius() const
-{
-    return settings->GetPlaceboDebandRadius();
-}
-void QmlSettings::setPlaceboDebandRadius(float radius)
-{
-    settings->SetPlaceboDebandRadius(radius);
-    emit placeboDebandRadiusChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboDebandGrain() const
-{
-    return settings->GetPlaceboDebandGrain();
-}
-void QmlSettings::setPlaceboDebandGrain(float grain)
-{
-    settings->SetPlaceboDebandGrain(grain);
-    emit placeboDebandGrainChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboSigmoidEnabled() const
-{
-    return settings->GetPlaceboSigmoidEnabled();
-}
-void QmlSettings::setPlaceboSigmoidEnabled(bool enabled)
-{
-    settings->SetPlaceboSigmoidEnabled(enabled);
-    emit placeboSigmoidEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboSigmoidPreset() const
-{
-    return static_cast<int>(settings->GetPlaceboSigmoidPreset());
-}
-void QmlSettings::setPlaceboSigmoidPreset(int preset)
-{
-    settings->SetPlaceboSigmoidPreset(static_cast<PlaceboSigmoidPreset>(preset));
-    emit placeboSigmoidPresetChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboSigmoidCenter() const
-{
-    return settings->GetPlaceboSigmoidCenter();
-}
-void QmlSettings::setPlaceboSigmoidCenter(float center)
-{
-    settings->SetPlaceboSigmoidCenter(center);
-    emit placeboSigmoidCenterChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboSigmoidSlope() const
-{
-    return settings->GetPlaceboSigmoidSlope();
-}
-void QmlSettings::setPlaceboSigmoidSlope(float slope)
-{
-    settings->SetPlaceboSigmoidSlope(slope);
-    emit placeboSigmoidSlopeChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboColorAdjustmentEnabled() const
-{
-    return settings->GetPlaceboColorAdjustmentEnabled();
-}
-void QmlSettings::setPlaceboColorAdjustmentEnabled(bool enabled)
-{
-    settings->SetPlaceboColorAdjustmentEnabled(enabled);
-    emit placeboColorAdjustmentEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboColorAdjustmentPreset() const
-{
-    return static_cast<int>(settings->GetPlaceboColorAdjustmentPreset());
-}
-void QmlSettings::setPlaceboColorAdjustmentPreset(int preset)
-{
-    settings->SetPlaceboColorAdjustmentPreset(static_cast<PlaceboColorAdjustmentPreset>(preset));
-    emit placeboColorAdjustmentPresetChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboColorAdjustmentBrightness() const
-{
-    return settings->GetPlaceboColorAdjustmentBrightness();
-}
-void QmlSettings::setPlaceboColorAdjustmentBrightness(float brightness)
-{
-    settings->SetPlaceboColorAdjustmentBrightness(brightness);
-    emit placeboColorAdjustmentBrightnessChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboColorAdjustmentContrast() const
-{
-    return settings->GetPlaceboColorAdjustmentContrast();
-}
-void QmlSettings::setPlaceboColorAdjustmentContrast(float contrast)
-{
-    settings->SetPlaceboColorAdjustmentContrast(contrast);
-    emit placeboColorAdjustmentContrastChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboColorAdjustmentSaturation() const
-{
-    return settings->GetPlaceboColorAdjustmentSaturation();
-}
-void QmlSettings::setPlaceboColorAdjustmentSaturation(float saturation)
-{
-    settings->SetPlaceboColorAdjustmentSaturation(saturation);
-    emit placeboColorAdjustmentSaturationChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboColorAdjustmentHue() const
-{
-    return settings->GetPlaceboColorAdjustmentHue();
-}
-void QmlSettings::setPlaceboColorAdjustmentHue(float hue)
-{
-    settings->SetPlaceboColorAdjustmentHue(hue);
-    emit placeboColorAdjustmentHueChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboColorAdjustmentGamma() const
-{
-    return settings->GetPlaceboColorAdjustmentGamma();
-}
-void QmlSettings::setPlaceboColorAdjustmentGamma(float gamma)
-{
-    settings->SetPlaceboColorAdjustmentGamma(gamma);
-    emit placeboColorAdjustmentGammaChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboColorAdjustmentTemperature() const
-{
-    return settings->GetPlaceboColorAdjustmentTemperature();
-}
-void QmlSettings::setPlaceboColorAdjustmentTemperature(float temperature)
-{
-    settings->SetPlaceboColorAdjustmentTemperature(temperature);
-    emit placeboColorAdjustmentTemperatureChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboPeakDetectionEnabled() const
-{
-    return settings->GetPlaceboPeakDetectionEnabled();
-}
-void QmlSettings::setPlaceboPeakDetectionEnabled(bool enabled)
-{
-    settings->SetPlaceboPeakDetectionEnabled(enabled);
-    emit placeboPeakDetectionEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboPeakDetectionPreset() const
-{
-    return static_cast<int>(settings->GetPlaceboPeakDetectionPreset());
-}
-void QmlSettings::setPlaceboPeakDetectionPreset(int preset)
-{
-    settings->SetPlaceboPeakDetectionPreset(static_cast<PlaceboPeakDetectionPreset>(preset));
-    emit placeboPeakDetectionPresetChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboPeakDetectionPeakSmoothingPeriod() const
-{
-    return settings->GetPlaceboPeakDetectionPeakSmoothingPeriod();
-}
-void QmlSettings::setPlaceboPeakDetectionPeakSmoothingPeriod(float period)
-{
-    settings->SetPlaceboPeakDetectionPeakSmoothingPeriod(period);
-    emit placeboPeakDetectionPeakSmoothingPeriodChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboPeakDetectionSceneThresholdLow() const
-{
-    return settings->GetPlaceboPeakDetectionSceneThresholdLow();
-}
-void QmlSettings::setPlaceboPeakDetectionSceneThresholdLow(float threshold_low)
-{
-    settings->SetPlaceboPeakDetectionSceneThresholdLow(threshold_low);
-    emit placeboPeakDetectionSceneThresholdLowChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboPeakDetectionSceneThresholdHigh() const
-{
-    return settings->GetPlaceboPeakDetectionSceneThresholdHigh();
-}
-void QmlSettings::setPlaceboPeakDetectionSceneThresholdHigh(float threshold_high)
-{
-    settings->SetPlaceboPeakDetectionSceneThresholdHigh(threshold_high);
-    emit placeboPeakDetectionSceneThresholdHighChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboPeakDetectionPeakPercentile() const
-{
-    return settings->GetPlaceboPeakDetectionPeakPercentile();
-}
-void QmlSettings::setPlaceboPeakDetectionPeakPercentile(float percentile)
-{
-    settings->SetPlaceboPeakDetectionPeakPercentile(percentile);
-    emit placeboPeakDetectionPeakPercentileChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboPeakDetectionBlackCutoff() const
-{
-    return settings->GetPlaceboPeakDetectionBlackCutoff();
-}
-void QmlSettings::setPlaceboPeakDetectionBlackCutoff(float cutoff)
-{
-    settings->SetPlaceboPeakDetectionBlackCutoff(cutoff);
-    emit placeboPeakDetectionBlackCutoffChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboPeakDetectionAllowDelayedPeak() const
-{
-    return settings->GetPlaceboPeakDetectionAllowDelayedPeak();
-}
-void QmlSettings::setPlaceboPeakDetectionAllowDelayedPeak(bool allowed)
-{
-    settings->SetPlaceboPeakDetectionAllowDelayedPeak(allowed);
-    emit placeboPeakDetectionAllowDelayedPeakChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboColorMappingEnabled() const
-{
-    return settings->GetPlaceboColorMappingEnabled();
-}
-void QmlSettings::setPlaceboColorMappingEnabled(bool enabled)
-{
-    settings->SetPlaceboColorMappingEnabled(enabled);
-    emit placeboColorMappingEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboColorMappingPreset() const
-{
-    return static_cast<int>(settings->GetPlaceboColorMappingPreset());
-}
-void QmlSettings::setPlaceboColorMappingPreset(int preset)
-{
-    settings->SetPlaceboColorMappingPreset(static_cast<PlaceboColorMappingPreset>(preset));
-    emit placeboColorMappingPresetChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboGamutMappingFunction() const
-{
-    return static_cast<int>(settings->GetPlaceboGamutMappingFunction());
-}
-void QmlSettings::setPlaceboGamutMappingFunction(int function)
-{
-    settings->SetPlaceboGamutMappingFunction(static_cast<PlaceboGamutMappingFunction>(function));
-    emit placeboGamutMappingFunctionChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboGamutMappingPerceptualDeadzone() const
-{
-    return settings->GetPlaceboGamutMappingPerceptualDeadzone();
-}
-void QmlSettings::setPlaceboGamutMappingPerceptualDeadzone(float deadzone)
-{
-    settings->SetPlaceboGamutMappingPerceptualDeadzone(deadzone);
-    emit placeboGamutMappingPerceptualDeadzoneChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboGamutMappingPerceptualStrength() const
-{
-    return settings->GetPlaceboGamutMappingPerceptualStrength();
-}
-void QmlSettings::setPlaceboGamutMappingPerceptualStrength(float strength)
-{
-    settings->SetPlaceboGamutMappingPerceptualStrength(strength);
-    emit placeboGamutMappingPerceptualStrengthChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboGamutMappingColorimetricGamma() const
-{
-    return settings->GetPlaceboGamutMappingColorimetricGamma();
-}
-void QmlSettings::setPlaceboGamutMappingColorimetricGamma(float gamma)
-{
-    settings->SetPlaceboGamutMappingColorimetricGamma(gamma);
-    emit placeboGamutMappingColorimetricGammaChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboGamutMappingSoftClipKnee() const
-{
-    return settings->GetPlaceboGamutMappingSoftClipKnee();
-}
-void QmlSettings::setPlaceboGamutMappingSoftClipKnee(float knee)
-{
-    settings->SetPlaceboGamutMappingSoftClipKnee(knee);
-    emit placeboGamutMappingSoftClipKneeChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboGamutMappingSoftClipDesat() const
-{
-    return settings->GetPlaceboGamutMappingSoftClipDesat();
-}
-void QmlSettings::setPlaceboGamutMappingSoftClipDesat(float desat)
-{
-    settings->SetPlaceboGamutMappingSoftClipDesat(desat);
-    emit placeboGamutMappingSoftClipDesatChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboGamutMappingLut3dSizeI() const
-{
-    return settings->GetPlaceboGamutMappingLut3dSizeI();
-}
-void QmlSettings::setPlaceboGamutMappingLut3dSizeI(int size)
-{
-    settings->SetPlaceboGamutMappingLut3dSizeI(size);
-    emit placeboGamutMappingLut3dSizeIChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboGamutMappingLut3dSizeC() const
-{
-    return settings->GetPlaceboGamutMappingLut3dSizeC();
-}
-void QmlSettings::setPlaceboGamutMappingLut3dSizeC(int size)
-{
-    settings->SetPlaceboGamutMappingLut3dSizeC(size);
-    emit placeboGamutMappingLut3dSizeCChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboGamutMappingLut3dSizeH() const
-{
-    return settings->GetPlaceboGamutMappingLut3dSizeH();
-}
-void QmlSettings::setPlaceboGamutMappingLut3dSizeH(int size)
-{
-    settings->SetPlaceboGamutMappingLut3dSizeH(size);
-    emit placeboGamutMappingLut3dSizeHChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboGamutMappingLut3dTricubicEnabled() const
-{
-    return settings->GetPlaceboGamutMappingLut3dTricubicEnabled();
-}
-void QmlSettings::setPlaceboGamutMappingLut3dTricubicEnabled(bool enabled)
-{
-    settings->SetPlaceboGamutMappingLut3dTricubicEnabled(enabled);
-    emit placeboGamutMappingLut3dTricubicEnabledChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboGamutMappingGamutExpansionEnabled() const
-{
-    return settings->GetPlaceboGamutMappingGamutExpansionEnabled();
-}
-void QmlSettings::setPlaceboGamutMappingGamutExpansionEnabled(bool enabled)
-{
-    settings->SetPlaceboGamutMappingGamutExpansionEnabled(enabled);
-    emit placeboGamutMappingGamutExpansionEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboToneMappingFunction() const
-{
-    return static_cast<int>(settings->GetPlaceboToneMappingFunction());
-}
-void QmlSettings::setPlaceboToneMappingFunction(int function)
-{
-    settings->SetPlaceboToneMappingFunction(static_cast<PlaceboToneMappingFunction>(function));
-    emit placeboToneMappingFunctionChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingKneeAdaptation() const
-{
-    return settings->GetPlaceboToneMappingKneeAdaptation();
-}
-void QmlSettings::setPlaceboToneMappingKneeAdaptation(float adaptation)
-{
-    settings->SetPlaceboToneMappingKneeAdaptation(adaptation);
-    emit placeboToneMappingKneeAdaptationChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingKneeMinimum() const
-{
-    return settings->GetPlaceboToneMappingKneeMinimum();
-}
-void QmlSettings::setPlaceboToneMappingKneeMinimum(float min)
-{
-    settings->SetPlaceboToneMappingKneeMinimum(min);
-    emit placeboToneMappingKneeMinimumChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingKneeMaximum() const
-{
-    return settings->GetPlaceboToneMappingKneeMaximum();
-}
-void QmlSettings::setPlaceboToneMappingKneeMaximum(float max)
-{
-    settings->SetPlaceboToneMappingKneeMaximum(max);
-    emit placeboToneMappingKneeMaximumChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingKneeDefault() const
-{
-    return settings->GetPlaceboToneMappingKneeDefault();
-}
-void QmlSettings::setPlaceboToneMappingKneeDefault(float default_knee)
-{
-    settings->SetPlaceboToneMappingKneeDefault(default_knee);
-    emit placeboToneMappingKneeDefaultChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingKneeOffset() const
-{
-    return settings->GetPlaceboToneMappingKneeOffset();
-}
-void QmlSettings::setPlaceboToneMappingKneeOffset(float offset)
-{
-    settings->SetPlaceboToneMappingKneeOffset(offset);
-    emit placeboToneMappingKneeOffsetChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingSlopeTuning() const
-{
-    return settings->GetPlaceboToneMappingSlopeTuning();
-}
-void QmlSettings::setPlaceboToneMappingSlopeTuning(float tuning)
-{
-    settings->SetPlaceboToneMappingSlopeTuning(tuning);
-    emit placeboToneMappingSlopeTuningChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingSlopeOffset() const
-{
-    return settings->GetPlaceboToneMappingSlopeOffset();
-}
-void QmlSettings::setPlaceboToneMappingSlopeOffset(float offset)
-{
-    settings->SetPlaceboToneMappingSlopeOffset(offset);
-    emit placeboToneMappingSlopeOffsetChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingSplineContrast() const
-{
-    return settings->GetPlaceboToneMappingSplineContrast();
-}
-void QmlSettings::setPlaceboToneMappingSplineContrast(float contrast)
-{
-    settings->SetPlaceboToneMappingSplineContrast(contrast);
-    emit placeboToneMappingSplineContrastChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingReinhardContrast() const
-{
-    return settings->GetPlaceboToneMappingReinhardContrast();
-}
-void QmlSettings::setPlaceboToneMappingReinhardContrast(float contrast)
-{
-    settings->SetPlaceboToneMappingReinhardContrast(contrast);
-    emit placeboToneMappingReinhardContrastChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingLinearKnee() const
-{
-    return settings->GetPlaceboToneMappingLinearKnee();
-}
-void QmlSettings::setPlaceboToneMappingLinearKnee(float knee)
-{
-    settings->SetPlaceboToneMappingLinearKnee(knee);
-    emit placeboToneMappingLinearKneeChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingExposure() const
-{
-    return settings->GetPlaceboToneMappingExposure();
-}
-void QmlSettings::setPlaceboToneMappingExposure(float exposure)
-{
-    settings->SetPlaceboToneMappingExposure(exposure);
-    emit placeboToneMappingExposureChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::placeboToneMappingInverseToneMappingEnabled() const
-{
-    return settings->GetPlaceboToneMappingInverseToneMappingEnabled();
-}
-void QmlSettings::setPlaceboToneMappingInverseToneMappingEnabled(bool enabled)
-{
-    settings->SetPlaceboToneMappingInverseToneMappingEnabled(enabled);
-    emit placeboToneMappingInverseToneMappingEnabledChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboToneMappingMetadata() const
-{
-    return static_cast<int>(settings->GetPlaceboToneMappingMetadata());
-}
-void QmlSettings::setPlaceboToneMappingMetadata(int metadata)
-{
-    settings->SetPlaceboToneMappingMetadata(static_cast<PlaceboToneMappingMetadata>(metadata));
-    emit placeboToneMappingMetadataChanged();
-    emit placeboChanged();
-}
-
-int QmlSettings::placeboToneMappingToneLutSize() const
-{
-    return settings->GetPlaceboToneMappingToneLutSize();
-}
-void QmlSettings::setPlaceboToneMappingToneLutSize(int size)
-{
-    settings->SetPlaceboToneMappingToneLutSize(size);
-    emit placeboToneMappingToneLutSizeChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingContrastRecovery() const
-{
-    return settings->GetPlaceboToneMappingContrastRecovery();
-}
-void QmlSettings::setPlaceboToneMappingContrastRecovery(float recovery)
-{
-    settings->SetPlaceboToneMappingContrastRecovery(recovery);
-    emit placeboToneMappingContrastRecoveryChanged();
-    emit placeboChanged();
-}
-
-float QmlSettings::placeboToneMappingContrastSmoothness() const
-{
-    return settings->GetPlaceboToneMappingContrastSmoothness();
-}
-void QmlSettings::setPlaceboToneMappingContrastSmoothness(float smoothness)
-{
-    settings->SetPlaceboToneMappingContrastSmoothness(smoothness);
-    emit placeboToneMappingContrastSmoothnessChanged();
-    emit placeboChanged();
 }
 
 QString QmlSettings::logDirectory() const
@@ -1963,6 +846,11 @@ QVariantList QmlSettings::controllerMapping() const
         out.append(m);
     }
     return out;
+}
+
+bool QmlSettings::takeStreamHint()
+{
+    return settings->TakeStreamHint();
 }
 
 QString QmlSettings::stringForDpadShortcut() const
@@ -2089,8 +977,6 @@ void QmlSettings::refreshAllKeys()
 {
     emit remotePlayAskChanged();
     emit addSteamShortcutAskChanged();
-    emit hideCursorChanged();
-    emit audioVideoDisabledChanged();
     emit resolutionLocalPS4Changed();
     emit resolutionRemotePS4Changed();
     emit resolutionLocalPS5Changed();
@@ -2098,15 +984,10 @@ void QmlSettings::refreshAllKeys()
     emit disconnectActionChanged();
     emit suspendActionChanged();
     emit logVerboseChanged();
-    emit logSanitizeChanged();
     emit updateCheckOnStartChanged();
     emit vSyncEnabledChanged();
-    emit hapticOverrideChanged();
-    emit rumbleHapticsIntensityChanged();
     emit buttonsByPositionChanged();
-    emit allowJoystickBackgroundEventsChanged();
     emit startMicUnmutedChanged();
-    emit showStreamStatsChanged();
     emit streamerModeChanged();
 #ifdef CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
     emit verticalDeckChanged();
@@ -2114,40 +995,25 @@ void QmlSettings::refreshAllKeys()
 #endif
 #ifdef CHIAKI_GUI_ENABLE_SPEEX
     emit speechProcessingChanged();
-    emit noiseSuppressLevelChanged();
-    emit echoSuppressLevelChanged();
 #endif
-    emit displayTargetContrastChanged();
+    emit vibrationStrengthChanged();
     emit displayTargetPeakChanged();
-    emit displayTargetPrimChanged();
-    emit displayTargetTrcChanged();
-    emit fullscreenDoubleClickChanged();
-    emit fpsLocalPS4Changed();
-    emit fpsRemotePS4Changed();
     emit fpsLocalPS5Changed();
     emit fpsRemotePS5Changed();
-    emit bitrateLocalPS4Changed();
-    emit bitrateRemotePS4Changed();
     emit bitrateLocalPS5Changed();
     emit bitrateRemotePS5Changed();
     emit codecLocalPS5Changed();
     emit codecRemotePS5Changed();
-    emit audioBufferSizeChanged();
     emit audioVolumeChanged();
     emit audioOutDeviceChanged();
     emit audioInDeviceChanged();
     emit wifiDroppedNotifChanged();
     emit portGuessingEnabledChanged();
-    emit portGuessCountChanged();
-    emit portGuessSocketCountChanged();
     emit decoderChanged();
+    emit useZeroCopyChanged();
     emit windowTypeChanged();
-    emit customResolutionWidthChanged();
-    emit customResolutionHeightChanged();
     emit sZoomFactorChanged();
-    emit videoPresetChanged();
     emit rendererBackendChanged();
-    emit vulkanDeferredSwapChanged();
     emit autoConnectMacChanged();
     emit audioDevicesChanged();
     emit registeredHostsChanged();
@@ -2157,20 +1023,15 @@ void QmlSettings::refreshAllKeys()
     emit psnAccountIdChanged();
     emit mouseTouchEnabledChanged();
     emit keyboardEnabledChanged();
-    emit dpadTouchEnabledChanged();
-    emit iDROnFECFailureEnabledChanged();
-    emit dpadTouchIncrementChanged();
     emit dpadTouchShortcut1Changed();
     emit dpadTouchShortcut2Changed();
     emit dpadTouchShortcut3Changed();
     emit dpadTouchShortcut4Changed();
-    emit streamMenuEnabledChanged();
     emit streamMenuShortcut1Changed();
     emit streamMenuShortcut2Changed();
     emit streamMenuShortcut3Changed();
     emit streamMenuShortcut4Changed();
     emit controllerMappingChanged();
-    emit packetLossReportedMaxChanged();
     emit currentProfileChanged();
     emit profilesChanged();
     emit locationModeChanged();
@@ -2179,81 +1040,8 @@ void QmlSettings::refreshAllKeys()
     emit autoBitrateRemoteChanged();
     emit streamProfileLocalPS5Changed();
     emit streamProfileRemotePS5Changed();
-    emit homeAwayNoticeShownChanged();
     emit abrChanged();
     emitUiOverhaulKeys();
-    refreshAllPlaceboKeys();
-}
-
-void QmlSettings::refreshAllPlaceboKeys()
-{
-    emit directFrameMappingChanged();
-    emit placeboUpscalerChanged();
-    emit placeboPlaneUpscalerChanged();
-    emit placeboDownscalerChanged();
-    emit placeboPlaneDownscalerChanged();
-    emit placeboFrameMixerChanged();
-    emit placeboDeinterlaceEnabledChanged();
-    emit placeboDeinterlacePresetChanged();
-    emit placeboDeinterlaceAlgorithmChanged();
-    emit placeboDeinterlaceSkipSpatialChanged();
-    emit placeboAntiringingStrengthChanged();
-    emit placeboDebandEnabledChanged();
-    emit placeboDebandPresetChanged();
-    emit placeboDebandIterationsChanged();
-    emit placeboDebandThresholdChanged();
-    emit placeboDebandRadiusChanged();
-    emit placeboDebandGrainChanged();
-    emit placeboSigmoidEnabledChanged();
-    emit placeboSigmoidPresetChanged();
-    emit placeboSigmoidCenterChanged();
-    emit placeboSigmoidSlopeChanged();
-    emit placeboColorAdjustmentEnabledChanged();
-    emit placeboColorAdjustmentPresetChanged();
-    emit placeboColorAdjustmentBrightnessChanged();
-    emit placeboColorAdjustmentContrastChanged();
-    emit placeboColorAdjustmentSaturationChanged();
-    emit placeboColorAdjustmentHueChanged();
-    emit placeboColorAdjustmentGammaChanged();
-    emit placeboColorAdjustmentTemperatureChanged();
-    emit placeboPeakDetectionEnabled();
-    emit placeboPeakDetectionPresetChanged();
-    emit placeboPeakDetectionPeakSmoothingPeriodChanged();
-    emit placeboPeakDetectionSceneThresholdLowChanged();
-    emit placeboPeakDetectionSceneThresholdHighChanged();
-    emit placeboPeakDetectionPeakPercentileChanged();
-    emit placeboPeakDetectionBlackCutoffChanged();
-    emit placeboPeakDetectionAllowDelayedPeakChanged();
-    emit placeboColorMappingEnabledChanged();
-    emit placeboColorMappingPresetChanged();
-    emit placeboGamutMappingFunctionChanged();
-    emit placeboGamutMappingPerceptualDeadzoneChanged();
-    emit placeboGamutMappingPerceptualStrengthChanged();
-    emit placeboGamutMappingColorimetricGammaChanged();
-    emit placeboGamutMappingSoftClipKneeChanged();
-    emit placeboGamutMappingSoftClipDesatChanged();
-    emit placeboGamutMappingLut3dSizeIChanged();
-    emit placeboGamutMappingLut3dSizeCChanged();
-    emit placeboGamutMappingLut3dSizeHChanged();
-    emit placeboGamutMappingLut3dTricubicEnabledChanged();
-    emit placeboGamutMappingGamutExpansionEnabledChanged();
-    emit placeboToneMappingFunctionChanged();
-    emit placeboToneMappingKneeAdaptationChanged();
-    emit placeboToneMappingKneeMinimumChanged();
-    emit placeboToneMappingKneeMaximumChanged();
-    emit placeboToneMappingKneeDefaultChanged();
-    emit placeboToneMappingKneeOffsetChanged();
-    emit placeboToneMappingSlopeTuningChanged();
-    emit placeboToneMappingSlopeOffsetChanged();
-    emit placeboToneMappingSplineContrastChanged();
-    emit placeboToneMappingReinhardContrastChanged();
-    emit placeboToneMappingLinearKneeChanged();
-    emit placeboToneMappingExposureChanged();
-    emit placeboToneMappingInverseToneMappingEnabledChanged();
-    emit placeboToneMappingMetadataChanged();
-    emit placeboToneMappingToneLutSizeChanged();
-    emit placeboToneMappingContrastRecoveryChanged();
-    emit placeboChanged();
 }
 
 QVariantMap QmlSettings::exportSettings(bool includePrivate)
@@ -2323,31 +1111,6 @@ QString QmlSettings::chooseSteamBasePath()
     return fileName;
 }
 
-void QmlSettings::exportPlaceboSettings()
-{
-    QString fileName = QFileDialog::getSaveFileName(QApplication::focusWidget(), tr("Export Placebo Renderer Settings To File"),
-                                                    QStandardPaths::writableLocation(QStandardPaths::DesktopLocation) + "/chiaki-ng-placebo",
-                                                    tr("Settings files (*.ini)"),
-                                                    nullptr,
-                                                    QFileDialog::DontUseNativeDialog | QFileDialog::DontConfirmOverwrite);
-    if(fileName.isEmpty())
-        return;
-    settings->ExportPlaceboSettings(std::move(fileName));
-}
-
-void QmlSettings::importPlaceboSettings()
-{
-    QString fileName = QFileDialog::getOpenFileName(QApplication::focusWidget(), tr("Import Placebo Renderer Settings From File"),
-                                                    QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
-                                                    tr("Settings files (*.ini)"),
-                                                    nullptr,
-                                                    QFileDialog::DontUseNativeDialog);
-    if(fileName.isEmpty())
-        return;
-    settings->ImportPlaceboSettings(std::move(fileName));;
-    refreshAllPlaceboKeys();
-}
-
 // ---- UI overhaul settings ----------------------------------------------------------------
 
 int QmlSettings::uiMode() const
@@ -2372,17 +1135,6 @@ void QmlSettings::setOnboardingDone(bool value)
     emit onboardingDoneChanged();
 }
 
-bool QmlSettings::showStreamHints() const
-{
-    return settings->GetShowStreamHints();
-}
-
-void QmlSettings::setShowStreamHints(bool value)
-{
-    settings->SetShowStreamHints(value);
-    emit showStreamHintsChanged();
-}
-
 int QmlSettings::statsLevel() const
 {
     return settings->GetStatsLevel();
@@ -2392,7 +1144,6 @@ void QmlSettings::setStatsLevel(int value)
 {
     settings->SetStatsLevel(value);
     emit statsLevelChanged();
-    emit showStreamStatsChanged();
 }
 
 bool QmlSettings::matchRefresh() const
@@ -2406,28 +1157,6 @@ void QmlSettings::setMatchRefresh(bool value)
     emit matchRefreshChanged();
 }
 
-
-bool QmlSettings::framePacing() const
-{
-    return settings->GetFramePacing();
-}
-
-void QmlSettings::setFramePacing(bool value)
-{
-    settings->SetFramePacing(value);
-    emit framePacingChanged();
-}
-
-int QmlSettings::pacerHoldUs() const
-{
-    return settings->GetPacerHoldUs();
-}
-
-void QmlSettings::setPacerHoldUs(int value)
-{
-    settings->SetPacerHoldUs(value);
-    emit pacerHoldUsChanged();
-}
 
 bool QmlSettings::audioLowLatency() const
 {
@@ -2451,28 +1180,6 @@ void QmlSettings::setBtHaptics(bool value)
     emit btHapticsChanged();
 }
 
-double QmlSettings::btHapticsGain() const
-{
-    return settings->GetBtHapticsGain();
-}
-
-void QmlSettings::setBtHapticsGain(double value)
-{
-    settings->SetBtHapticsGain(value);
-    emit btHapticsGainChanged();
-}
-
-int QmlSettings::hapticGate() const
-{
-    return settings->GetHapticGate();
-}
-
-void QmlSettings::setHapticGate(int value)
-{
-    settings->SetHapticGate(value);
-    emit hapticGateChanged();
-}
-
 bool QmlSettings::touchpadClicksOnly() const
 {
     return settings->GetTouchpadClicksOnly();
@@ -2484,84 +1191,15 @@ void QmlSettings::setTouchpadClicksOnly(bool on)
     emit touchpadClicksOnlyChanged();
 }
 
-bool QmlSettings::rumbleEvents() const
+bool QmlSettings::pictureFilters() const
 {
-    return settings->GetRumbleEvents();
+    return settings->GetPictureFilters();
 }
 
-void QmlSettings::setRumbleEvents(bool value)
+void QmlSettings::setPictureFilters(bool enabled)
 {
-    settings->SetRumbleEvents(value);
-    emit rumbleEventsChanged();
-}
-
-int QmlSettings::vulkanDecodeMode() const
-{
-    return settings->GetVulkanDecodeMode();
-}
-
-void QmlSettings::setVulkanDecodeMode(int value)
-{
-    settings->SetVulkanDecodeMode(value);
-    emit vulkanDecodeModeChanged();
-}
-
-bool QmlSettings::intelVkDecodeFailed() const
-{
-    return settings->GetIntelVkDecodeFailed();
-}
-
-void QmlSettings::setIntelVkDecodeFailed(bool value)
-{
-    settings->SetIntelVkDecodeFailed(value);
-    emit intelVkDecodeFailedChanged();
-}
-
-bool QmlSettings::d3d11VkBridge() const
-{
-    return settings->GetD3D11VkBridge();
-}
-
-void QmlSettings::setD3D11VkBridge(bool value)
-{
-    settings->SetD3D11VkBridge(value);
-    emit d3d11VkBridgeChanged();
-}
-
-QString QmlSettings::balancedUpscaler() const
-{
-    return settings->GetBalancedUpscaler();
-}
-
-void QmlSettings::setBalancedUpscaler(const QString &value)
-{
-    settings->SetBalancedUpscaler(value);
-    emit balancedUpscalerChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::balancedChromaLanczos() const
-{
-    return settings->GetBalancedChromaLanczos();
-}
-
-void QmlSettings::setBalancedChromaLanczos(bool value)
-{
-    settings->SetBalancedChromaLanczos(value);
-    emit balancedChromaLanczosChanged();
-    emit placeboChanged();
-}
-
-bool QmlSettings::balancedDeband() const
-{
-    return settings->GetBalancedDeband();
-}
-
-void QmlSettings::setBalancedDeband(bool value)
-{
-    settings->SetBalancedDeband(value);
-    emit balancedDebandChanged();
-    emit placeboChanged();
+    settings->SetPictureFilters(enabled);
+    emit pictureFiltersChanged();
 }
 
 int QmlSettings::upscaleSharpness() const
@@ -2571,7 +1209,6 @@ int QmlSettings::upscaleSharpness() const
 
 void QmlSettings::setUpscaleSharpness(int pct)
 {
-    // No placeboChanged: only the Balanced RCAS hook changes (rebuilt on the render thread, debounced).
     const int before = settings->GetUpscaleSharpness();
     settings->SetUpscaleSharpness(pct);
     if (settings->GetUpscaleSharpness() == before)
@@ -2582,20 +1219,6 @@ void QmlSettings::setUpscaleSharpness(int pct)
 int QmlSettings::upscaleSharpnessDefault() const
 {
     return Settings::UpscaleSharpnessDefault();
-}
-
-QString QmlSettings::sharpenMode() const
-{
-    return settings->GetSharpenMode();
-}
-
-void QmlSettings::setSharpenMode(const QString &mode)
-{
-    if (settings->GetSharpenMode() == mode)
-        return;
-    settings->SetSharpenMode(mode);
-    emit sharpenModeChanged();
-    emit placeboChanged();
 }
 
 QString QmlSettings::kbmBindingsJson() const
@@ -2642,17 +1265,6 @@ void QmlSettings::setMouseSensitivity(double value)
     emit mouseSensitivityChanged();
 }
 
-double QmlSettings::mouseYRatio() const
-{
-    return settings->GetMouseYRatio();
-}
-
-void QmlSettings::setMouseYRatio(double value)
-{
-    settings->SetMouseYRatio(value);
-    emit mouseYRatioChanged();
-}
-
 bool QmlSettings::mouseInvertY() const
 {
     return settings->GetMouseInvertY();
@@ -2662,17 +1274,6 @@ void QmlSettings::setMouseInvertY(bool value)
 {
     settings->SetMouseInvertY(value);
     emit mouseInvertYChanged();
-}
-
-double QmlSettings::mouseCurve() const
-{
-    return settings->GetMouseCurve();
-}
-
-void QmlSettings::setMouseCurve(double value)
-{
-    settings->SetMouseCurve(value);
-    emit mouseCurveChanged();
 }
 
 double QmlSettings::mouseAntiDeadzone() const
@@ -2697,17 +1298,6 @@ void QmlSettings::setMouseBoost(double value)
     emit mouseBoostChanged();
 }
 
-double QmlSettings::mouseSmoothing() const
-{
-    return settings->GetMouseSmoothing();
-}
-
-void QmlSettings::setMouseSmoothing(double value)
-{
-    settings->SetMouseSmoothing(value);
-    emit mouseSmoothingChanged();
-}
-
 QString QmlSettings::kbmVehicleBindingsJson() const
 {
     return settings->GetKbmVehicleBindingsJson();
@@ -2730,39 +1320,6 @@ void QmlSettings::setKbmVehicleToggleInput(const QString &value)
     emit kbmVehicleToggleInputChanged();
 }
 
-bool QmlSettings::kbmVehicleAutoSwitch() const
-{
-    return settings->GetKbmVehicleAutoSwitch();
-}
-
-void QmlSettings::setKbmVehicleAutoSwitch(bool value)
-{
-    settings->SetKbmVehicleAutoSwitch(value);
-    emit kbmVehicleAutoSwitchChanged();
-}
-
-bool QmlSettings::mouseAutoCapture() const
-{
-    return settings->GetMouseAutoCapture();
-}
-
-void QmlSettings::setMouseAutoCapture(bool value)
-{
-    settings->SetMouseAutoCapture(value);
-    emit mouseAutoCaptureChanged();
-}
-
-double QmlSettings::kbmWalkScale() const
-{
-    return settings->GetKbmWalkScale();
-}
-
-void QmlSettings::setKbmWalkScale(double value)
-{
-    settings->SetKbmWalkScale(value);
-    emit kbmWalkScaleChanged();
-}
-
 bool QmlSettings::ps5KeyboardTyping() const
 {
     return settings->GetPs5KeyboardTyping();
@@ -2772,17 +1329,6 @@ void QmlSettings::setPs5KeyboardTyping(bool value)
 {
     settings->SetPs5KeyboardTyping(value);
     emit ps5KeyboardTypingChanged();
-}
-
-bool QmlSettings::showPs4Settings() const
-{
-    return settings->GetShowPs4Settings();
-}
-
-void QmlSettings::setShowPs4Settings(bool value)
-{
-    settings->SetShowPs4Settings(value);
-    emit showPs4SettingsChanged();
 }
 
 QString QmlSettings::language() const
@@ -2800,41 +1346,23 @@ void QmlSettings::emitUiOverhaulKeys()
 {
     emit uiModeChanged();
     emit onboardingDoneChanged();
-    emit showStreamHintsChanged();
     emit statsLevelChanged();
     emit matchRefreshChanged();
-    emit framePacingChanged();
-    emit pacerHoldUsChanged();
     emit audioLowLatencyChanged();
     emit btHapticsChanged();
-    emit btHapticsGainChanged();
-    emit hapticGateChanged();
-    emit rumbleEventsChanged();
     emit touchpadClicksOnlyChanged();
-    emit vulkanDecodeModeChanged();
-    emit intelVkDecodeFailedChanged();
-    emit d3d11VkBridgeChanged();
-    emit balancedUpscalerChanged();
-    emit balancedChromaLanczosChanged();
-    emit balancedDebandChanged();
+    emit pictureFiltersChanged();
     emit upscaleSharpnessChanged();
     emit kbmBindingsJsonChanged();
     emit kbmPresetChanged();
     emit mouseAimEnabledChanged();
     emit mouseSensitivityChanged();
-    emit mouseYRatioChanged();
     emit mouseInvertYChanged();
-    emit mouseCurveChanged();
     emit mouseAntiDeadzoneChanged();
     emit mouseBoostChanged();
-    emit mouseSmoothingChanged();
     emit kbmVehicleBindingsJsonChanged();
     emit kbmVehicleToggleInputChanged();
-    emit kbmVehicleAutoSwitchChanged();
-    emit mouseAutoCaptureChanged();
-    emit kbmWalkScaleChanged();
     emit ps5KeyboardTypingChanged();
-    emit showPs4SettingsChanged();
     emit languageChanged();
 }
 

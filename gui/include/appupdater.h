@@ -24,7 +24,7 @@ class QWindow;
 class AppUpdater : public QObject
 {
 	Q_OBJECT
-	Q_PROPERTY(QString repo READ repo WRITE setRepo NOTIFY repoChanged)
+	Q_PROPERTY(QString repo READ repo CONSTANT)
 	Q_PROPERTY(QString state READ state NOTIFY stateChanged)
 	Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
 	Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY stateChanged)
@@ -38,8 +38,8 @@ public:
 	~AppUpdater() override;
 	void setSettings(Settings *settings);
 
+	/** "owner/repo" on GitHub: the one compiled in (CHIAKI_FORK_SOURCE_URL), or CHIAKI_UPDATE_REPO for a local build. */
 	QString repo() const;
-	void setRepo(const QString &repo);
 
 	QString state() const { return m_state; }
 	QString statusText() const { return m_status_text; }
@@ -64,7 +64,6 @@ public:
 	static bool SelfTest();
 
 signals:
-	void repoChanged();
 	void stateChanged();
 	void downloadProgressChanged();
 

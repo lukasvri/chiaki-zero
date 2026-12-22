@@ -234,7 +234,7 @@ Pane {
 
     // ---------------- focus ----------------
     readonly property var headerItems: [accountButton, addButton, settingsButton, quitButton]
-    readonly property var toolbarItems: [qualityButton, discoveryButton, hiddenButton]
+    readonly property var toolbarItems: [qualityButton, hiddenButton]
 
     function focusDefault() {
         if (hostModel.count > 0) {
@@ -516,29 +516,13 @@ Pane {
             dot: !Chiaki.discoveryActive
             strong: false
             pixelSize: Theme.fontSmall
-            text: Chiaki.discoveryActive ? qsTr("Searching the local network…")
-                                         : (Chiaki.discoveryEnabled ? qsTr("Search paused") : qsTr("Automatic search is off"))
+            text: Chiaki.discoveryActive ? qsTr("Searching the local network…") : qsTr("Search paused")
         }
         Spinner {
             Layout.alignment: Qt.AlignVCenter
             size: Math.round(20 * Theme.s)
             running: Chiaki.discoveryActive
             visible: running
-        }
-
-        AppButton {
-            id: discoveryButton
-            kind: "tertiary"
-            text: Chiaki.discoveryEnabled ? qsTr("Turn off") : qsTr("Turn on")
-            onClicked: Chiaki.discoveryEnabled = !Chiaki.discoveryEnabled
-            Keys.onLeftPressed: home.stepInRow(home.toolbarItems, discoveryButton, -1)
-            Keys.onRightPressed: home.stepInRow(home.toolbarItems, discoveryButton, 1)
-            Keys.onUpPressed: home.focusRow(home.headerItems, 1)
-            Keys.onDownPressed: home.focusBelowToolbar()
-            Keys.onEscapePressed: home.focusDefault()
-            ToolTip.visible: hovered
-            ToolTip.delay: 600
-            ToolTip.text: qsTr("Look for consoles on this network automatically")
         }
 
         Item { Layout.fillWidth: true }

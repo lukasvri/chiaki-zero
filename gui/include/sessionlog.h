@@ -35,7 +35,6 @@ class SessionLog
 		ChiakiLog log;
 		QString log_filename;
 		QAtomicInteger<bool> shutdown;
-		bool sanitize;
 
 		std::mutex queue_mutex;
 		std::condition_variable queue_cv;
@@ -48,7 +47,7 @@ class SessionLog
 		void WriteEntry(QFile *file, const LogEntry &entry);
 
 	public:
-		SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize);
+		SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename);
 		~SessionLog();
 
 		ChiakiLog *GetChiakiLog()	{ return &log; }

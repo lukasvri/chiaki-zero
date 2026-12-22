@@ -17,9 +17,11 @@ static const double AIM_FULL_COUNTS_PER_SEC = 2400.0;
 static const int AIM_TICK_MS = 4;
 static const qint64 AIM_MIN_WINDOW_NS = 12000000;		// hold a velocity at least 12 ms between reports
 static const qint64 AIM_SLOW_GAP_MAX_NS = 50000000;	// a lone count after a pause: speed = 1 count per pause (up to 50 ms)
-static const qint64 AIM_MIN_UPDATE_NS = 2000000;		// with smoothing a report updates the stick at once, at most every 2 ms
+static const qint64 AIM_SMOOTHING_NS = 8000000;		// mouse speed is measured over at least 8 ms
+static const qint64 AIM_MIN_UPDATE_NS = 2000000;		// a report updates the stick at once, at most every 2 ms
 static const qint64 AIM_OVERRIDE_NS = 150000000;		// mouse owns the right stick 150 ms after it moved
 static const qint64 ACTIVE_NS = 2000000000;				// kbmActive: input within the last 2 s
+static const double WALK_SCALE = 0.5;					// left stick while WALK is held
 static const int TURBO_MS = 40;
 static const int WHEEL_PULSE_MS = 45;
 static const float DRAG_COUNTS_SCALE = 2.0f;			// touchpad units per mouse count (x sensitivity)
@@ -355,7 +357,7 @@ void KbmInput::RemapHeld()
 	QList<HeldInput *> list;
 	for(auto it = held.begin(); it != held.end(); ++it)
 	{
-		if(it->suppressed || it->pinned || it->inputs.isEmpty() || (it.key() & TRACK_KIND_MASK) == TRACK_WHEEL)
+		if(it->suppressed || it->inputs.isEmpty() || (it.key() & TRACK_KIND_MASK) == TRACK_WHEEL)
 			continue;
 		list.append(&it.value());
 	}
@@ -540,12 +542,8 @@ void KbmInput::Activate(quint32 track_id, const QStringList &inputs, ulong times
 	h.timestamp = timestamp;
 	h.inputs = inputs;
 	h.order = ++press_seq;
-	bool triangle = false;
 	for(int idx : Lookup(inputs))
 	{
-		const ActionInfo &c = compiled[idx];
-		if(KindOf(c) == Kind::Button && c.mask == CHIAKI_CONTROLLER_BUTTON_PYRAMID)
-			triangle = true;
 		if(PressBinding(idx, true))
 			h.bindings.append(idx);
 		else if(toggled.contains(idx))
@@ -557,20 +555,6 @@ void KbmInput::Activate(quint32 track_id, const QStringList &inputs, ulong times
 	MarkActivity();
 	Recompute();
 	Changed();
-	// Optional: Triangle gets in / out of a vehicle in most games, so it also switches the layer. It can
-	// get out of sync (Triangle in a menu, an exit that failed); the toggle key puts it right.
-	if(triangle && config.vehicle_auto_switch && VehicleLayerAvailable())
-	{
-		// The Triangle press itself stays Triangle until the key is released, also when the new layer
-		// gives that key another action (otherwise the game would only see a press of a few ms).
-		auto it = held.find(track_id);
-		if(it != held.end())
-			it->pinned = true;
-		SetLayer(layer == LayerVehicle ? LayerOnFoot : LayerVehicle, "Triangle");
-		it = held.find(track_id);
-		if(it != held.end())
-			it->pinned = false;
-	}
 }
 
 void KbmInput::ReleaseHeld(HeldInput &h)
@@ -659,7 +643,7 @@ void KbmInput::Recompute()
 	for(auto it = toggled.cbegin(); it != toggled.cend(); ++it)
 		consider(it.key(), it.value());
 
-	const double walk_scale = walk ? config.walk_scale : 1.0;
+	const double walk_scale = walk ? WALK_SCALE : 1.0;
 	const int16_t new_lx = ToAxis(lx.v * walk_scale), new_ly = ToAxis(ly.v * walk_scale);
 	const int16_t new_rx = ToAxis(rx.v), new_ry = ToAxis(ry.v);
 	if(new_lx != key_state.left_x)
@@ -767,7 +751,7 @@ void KbmInput::HandleMouseMotion(int dx, int dy)
 		aim_timer->start();
 		AimTick();
 	}
-	else if(config.smoothing_ms >= 0.5 && now - last_rate_ns >= AIM_MIN_UPDATE_NS)
+	else if(now - last_rate_ns >= AIM_MIN_UPDATE_NS)
 		AimTick();	// do not wait up to 4 ms for the next tick (at most one update per 2 ms, like the controller poll)
 }
 
@@ -792,7 +776,7 @@ void KbmInput::ShapeAim(const KbmConfig &c, double vx, double vy, double *out_x,
 		m *= 1.0 + boost * (m - 0.5) * 2.0;
 	m = qMin(m, 1.0);
 	const double adz = qBound(0.0, c.anti_deadzone, 0.5);
-	const double out = adz + (1.0 - adz) * std::pow(m, qBound(0.5, c.curve, 2.0));
+	const double out = adz + (1.0 - adz) * m;
 	*out_x = vx / mag * out;
 	*out_y = vy / mag * out;
 }
@@ -806,26 +790,23 @@ void KbmInput::AimTick()
 		last_rate_ns = now;
 		// Velocity from report to report (not from tick to tick): the counts after report j up to the
 		// newest report k, over the time from j to k. j is at most the last report of the previous tick
-		// (so every new count is used) and at least smoothing_ms before k: one count per 4 ms tick is
+		// (so every new count is used) and at least AIM_SMOOTHING_NS before k: one count per 4 ms tick is
 		// ~10 % of the stick, so a span of a few reports averages the count steps and the delivery jitter
 		// out. A tick that sees no report keeps the velocity (hold window).
 		const int k = reports.size() - 1;
 		const qint64 rk = reports[k].t;
 		// (half a report interval of tolerance: with delivery jitter a 125 Hz mouse would otherwise often
 		// need a second report for an 8 ms span)
-		const qint64 min_span = qMax<qint64>(1, static_cast<qint64>(config.smoothing_ms * 1e6 - 0.5 * report_interval_ns));
+		const qint64 min_span = qMax<qint64>(1, static_cast<qint64>(AIM_SMOOTHING_NS - 0.5 * report_interval_ns));
 		int j = qMin(reports_used, k) - 1;
 		while(j >= 0 && rk - reports[j].t < min_span)
 			j--;
 		// Reports that arrived bunched up (a late one right before an on-time one, or a burst after the
 		// GUI thread was busy) span less time than they covered: reach back one more report while the
 		// reports in the span came in faster than the mouse sends them.
-		if(config.smoothing_ms >= 0.5)
-		{
-			while(j > 0 && static_cast<double>(rk - reports[j].t) < 0.75 * report_interval_ns * (k - j)
-				&& rk - reports[j - 1].t <= static_cast<qint64>(2.0 * config.smoothing_ms * 1e6 + report_interval_ns))
-				j--;
-		}
+		while(j > 0 && static_cast<double>(rk - reports[j].t) < 0.75 * report_interval_ns * (k - j)
+			&& rk - reports[j - 1].t <= static_cast<qint64>(2.0 * AIM_SMOOTHING_NS + report_interval_ns))
+			j--;
 		qint64 sx = 0, sy = 0;
 		for(int i = j + 1; i <= k; i++)
 		{
@@ -858,7 +839,7 @@ void KbmInput::AimTick()
 
 	const double scale = config.sensitivity / AIM_FULL_COUNTS_PER_SEC;
 	double sx, sy;
-	ShapeAim(config, rate_x * scale, rate_y * scale * config.y_ratio * (config.invert_y ? -1.0 : 1.0), &sx, &sy);
+	ShapeAim(config, rate_x * scale, rate_y * scale * (config.invert_y ? -1.0 : 1.0), &sx, &sy);
 	const int16_t out_x = ToAxis(sx), out_y = ToAxis(sy);
 	if(out_x != mouse_rx || out_y != mouse_ry)
 	{

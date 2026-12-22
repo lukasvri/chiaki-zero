@@ -43,7 +43,7 @@ class QmlRegist : public QObject
     Q_OBJECT
 
 public:
-    QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, bool log_sanitize, QObject *parent = nullptr);
+    QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, QObject *parent = nullptr);
     // Joins the registration thread (chiaki_regist_fini); runs on the GUI thread via deleteLater.
     ~QmlRegist();
     // Asks the registration thread to stop; it then reports canceled() (or failed/success if it already finished).
@@ -61,7 +61,6 @@ private:
     static void regist_cb(ChiakiRegistEvent *event, void *user);
 
     ChiakiLog chiaki_log;
-    bool log_sanitize;
     ChiakiRegist chiaki_regist;
     bool started = false;
 };
@@ -102,7 +101,6 @@ class QmlBackend : public QObject
     Q_PROPERTY(AppUpdater* updater READ qmlUpdater CONSTANT)
     Q_PROPERTY(StreamSession* session READ qmlSession NOTIFY sessionChanged)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
-    Q_PROPERTY(bool discoveryEnabled READ discoveryEnabled WRITE setDiscoveryEnabled NOTIFY discoveryEnabledChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList hiddenHosts READ hiddenHosts NOTIFY hiddenHostsChanged)
     Q_PROPERTY(bool autoConnect READ autoConnect NOTIFY autoConnectChanged)
@@ -115,7 +113,7 @@ class QmlBackend : public QObject
     Q_PROPERTY(bool enableAnalogStickMapping READ enableAnalogStickMapping WRITE setEnableAnalogStickMapping NOTIFY enableAnalogStickMappingChanged)
     Q_PROPERTY(QVariantMap streamStats READ streamStats NOTIFY streamStatsChanged)
     // ---- UI overhaul (U3); semantics in scratchpad u3_api.md ----
-    Q_PROPERTY(bool discoveryActive READ discoveryActive NOTIFY discoveryEnabledChanged)
+    Q_PROPERTY(bool discoveryActive READ discoveryActive NOTIFY discoveryActiveChanged)
     Q_PROPERTY(int hiddenHostCount READ hiddenHostCount NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList psnDevices READ psnDevices NOTIFY psnDevicesChanged)
     Q_PROPERTY(bool psnDevicesLoading READ psnDevicesLoading NOTIFY psnDevicesChanged)
@@ -165,10 +163,7 @@ public:
     StreamSession *qmlSession() const;
     QList<QmlController*> qmlControllers() const;
 
-    // User's choice (settings/auto_discovery); the QML switch reads/writes this.
-    bool discoveryEnabled() const;
-    void setDiscoveryEnabled(bool enabled);
-    // Discovery actually running now (choice, or forced on by wake / auto-connect / holds; off while streaming).
+    // Whether the app looks for consoles on the local network now: always, except while streaming.
     bool discoveryActive() const;
     void refreshAuth(bool from_ui = false);
 
@@ -235,10 +230,6 @@ public:
 
     bool closeRequested();
 
-    void setAllowJoystickBackgroundEvents();
-
-    void setIsAppActive();
-
     void profileChanged();
     bool prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_opengl_renderer);
     // Frame thread: D3D11 -> Vulkan zero-copy for a d3d11va frame (incl. the startup self-check). true when
@@ -274,7 +265,6 @@ public:
     Q_INVOKABLE void stopAutoConnect();
     Q_INVOKABLE void setConsolePin(int index, QString console_pin);
     Q_INVOKABLE QString openPsnLink();
-    Q_INVOKABLE QString openPlaceboOptionsLink();
     Q_INVOKABLE void initPsnAuth(const QUrl &url, const QJSValue &callback);
     Q_INVOKABLE void psnCancel(bool stop_thread);
     Q_INVOKABLE void refreshPsnToken(bool fromUi = false);
@@ -290,7 +280,9 @@ public:
     Q_INVOKABLE bool deleteHostId(const QString &id);
     Q_INVOKABLE bool hideHostId(const QString &id);
     Q_INVOKABLE bool setConsolePinId(const QString &id, const QString &pin);
-    Q_INVOKABLE void holdDiscovery(const QString &reason, bool on);
+    // Ends the app with exit code 0 or 1 in the test store (CHIAKI_TEST_STORE), so a script gets the result;
+    // does nothing with the player's own settings.
+    Q_INVOKABLE void finishSelfTest(bool ok);
     Q_INVOKABLE void refreshPsnDevices();
     Q_INVOKABLE void retryLastConnect();
     Q_INVOKABLE void cancelConnect();
@@ -339,7 +331,7 @@ signals:
     void controllerMappingAlteredChanged();
     void controllerMappingSteamControllerSelected();
     void enableAnalogStickMappingChanged();
-    void discoveryEnabledChanged();
+    void discoveryActiveChanged();
     void hostsChanged();
     void hiddenHostsChanged();
     void psnTokenChanged();
@@ -430,8 +422,7 @@ private:
     void tryPlayAfter();
     void snapshotSessionStartSettings();
     void setLastVideoPipeline(const QString &text);
-    PsnHostsResult fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames, size_t ps4_registered, uint32_t log_mask,
-                                bool log_sanitize);
+    PsnHostsResult fetchPsnHosts(QString psn_token, QSet<QString> registered_nicknames, size_t ps4_registered, uint32_t log_mask);
     void applyPsnHostsResult(const PsnHostsResult &result);
     QString hostIdForMac(const HostMAC &mac) const { return QStringLiteral("mac:") + mac.ToString(); }
     bool sendWakeup(const DisplayServer &server);
@@ -455,7 +446,7 @@ private:
     QmlMainWindow *window = {};
     enum class FrameFilter { None, Smooth, IntelVpp };
     FrameFilter frame_filter = FrameFilter::None; // what the last frame came out of, frame thread only
-    bool original_view_last = false; // decoder side: Smooth / Intel VPP skipped while Original view is on
+    bool filters_off_last = false; // decoder side: Smooth / Intel VPP skipped while the picture filters are off
     StreamSession *session = {};
     QThread *frame_thread = {};
     QTimer *psn_reconnect_timer = {};
@@ -547,8 +538,6 @@ private:
     bool psn_devices_loading = false;
     QDateTime psn_devices_updated_at;
     bool psn_hosts_refresh_again = false;       // a refresh was requested while one was running
-    QSet<QString> discovery_holds;              // holdDiscovery() reasons
-    QString lan_check_id;                        // connectToServer: PSN card being looked for on the LAN (search off)
     QVariantMap connect_progress;
     QTimer *countdown_timer = {};               // 1 s ticks for connectProgress.secondsLeft
     int countdown_left = 0;

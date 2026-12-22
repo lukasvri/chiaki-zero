@@ -592,17 +592,10 @@ static QList<Binding> GamingPreset()
 		// d-pad
 		K(0x02, "DPAD_UP"), K(0x03, "DPAD_RIGHT"), K(0x04, "DPAD_DOWN"), K(0x05, "DPAD_LEFT"),
 		I("wheel:up", "DPAD_UP"), I("wheel:down", "DPAD_DOWN"),
-	};
-}
-
-static QList<Binding> MenuPreset()
-{
-	return {
+		// the menus of the console, with the keys of the old "Menu" preset
 		K(0x148, "DPAD_UP"), K(0x150, "DPAD_DOWN"), K(0x14b, "DPAD_LEFT"), K(0x14d, "DPAD_RIGHT"),
 		K(0x1c, "CROSS"), K(0x11c, "CROSS"),
 		K(0x0e, "CIRCLE"),
-		K(0x01, "OPTIONS"),
-		K(0x147, "PS"),
 	};
 }
 
@@ -618,7 +611,7 @@ static QList<Binding> GamingVehicleOverrides()
 
 QString DefaultVehicleJson(const QString &preset)
 {
-	if(preset == QLatin1String("classic") || preset == QLatin1String("menu"))
+	if(preset == QLatin1String("classic"))
 		return QStringLiteral("[]");
 	return ToJson(GamingVehicleOverrides());
 }
@@ -627,8 +620,6 @@ QString DefaultJson(const QString &preset)
 {
 	if(preset == QLatin1String("classic"))
 		return ToJson(FromLegacyKeyMap(DefaultLegacyKeyMap()));
-	if(preset == QLatin1String("menu"))
-		return ToJson(MenuPreset());
 	return ToJson(GamingPreset());
 }
 
