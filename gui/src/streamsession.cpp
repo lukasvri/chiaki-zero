@@ -1179,6 +1179,7 @@ void StreamSession::ScheduleRetry(ChiakiQuitReason reason, const QString &reason
 
 void StreamSession::Retry()
 {
+	pending_frames_lost = 0; // the new connection counts from 0 again, frames_lost goes on for the whole session
 	ChiakiErrorCode err = chiaki_session_restart(&session);
 	if(err == CHIAKI_ERR_SUCCESS)
 		return;
