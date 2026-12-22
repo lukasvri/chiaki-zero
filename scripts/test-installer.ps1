@@ -178,8 +178,9 @@ public static class Win {
 	// The button that Enter presses
 	public static IntPtr DefaultButton(IntPtr w) { foreach(var h in Children(w)) if(Class(h).Contains("Button") && (GetWindowLongW(h, -16) & 15) == 1) return h; return IntPtr.Zero; }
 	[DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+	[DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
 	// What a pressed button tells its parent. BM_CLICK may do nothing while another window is active.
-	public static void Click(IntPtr h) { PostMessageW(GetParent(h), 0x111, IntPtr.Zero, h); }
+	public static void Click(IntPtr h) { PostMessageW(GetParent(h), 0x111, (IntPtr)(Class(GetParent(h)) == "#32770" ? GetDlgCtrlID(h) : 0), h); }
 	// A list box: 0x18B count, 0x18A length and 0x189 text of a line, 0x186 select a line
 	public static string[] Lines(IntPtr h) {
 		IntPtr r; SendMessageTimeoutW(h, 0x18B, IntPtr.Zero, null, 2, 1000, out r);
@@ -209,6 +210,17 @@ function Wait-Wizard {
 # The buttons of a message box, the last choice first. Which one is the default can't be seen while another window is active.
 function Get-Buttons($Box) { @([Win]::Children($Box) | Where-Object { [Win]::Class($_) -like '*Button' }) }
 
+# Inno Setup shows a box of its own when Windows is dark, and the one of Windows (#32770) when it is light, as on the CI
+# runner. That one has the first choice first, and a number for every answer.
+function Send-Answer($Box, [ValidateSet('Yes', 'No', 'Cancel')][string]$Answer) {
+	$buttons = Get-Buttons $Box
+	$button = if([Win]::Class($Box) -eq '#32770') {
+		$id = @{ Cancel = 2; Yes = 6; No = 7 }[$Answer]
+		$buttons | Where-Object { [Win]::GetDlgCtrlID($_) -eq $id } | Select-Object -First 1
+	} elseif($Answer -eq 'Yes') { $buttons[-1] } else { $buttons[0] }
+	if($button) { [Win]::Click($button) }
+}
+
 # The message box in front of it
 function Get-Box($Wizard) {
 	$owner = [Win]::Pid($Wizard)
@@ -220,7 +232,7 @@ function Stop-Wizard($Wizard) {
 	[Win]::Close($Wizard)
 	[void](Wait-For {
 		$ask = Get-Box $Wizard
-		if($ask) { [Win]::Click((Get-Buttons $ask)[-1]); Start-Sleep -Milliseconds 300 } # "Exit Setup?" Yes
+		if($ask) { Send-Answer $ask Yes; Start-Sleep -Milliseconds 300 } # "Exit Setup?" Yes
 		-not (Get-Process -Id $owner -ErrorAction SilentlyContinue)
 	} 15)
 }
@@ -369,7 +381,7 @@ function Test-UninstallQuestion {
 	if(-not $box) { Check '7 the uninstaller says that the settings stay' $false 'no window'; return }
 	$owner = [Win]::Pid($box)
 	$text = ([Win]::Children($box) | ForEach-Object { [Win]::Text($_) }) -join ' '
-	[Win]::Click((Get-Buttons $box)[0])
+	Send-Answer $box No
 	$ended = Wait-For { -not (Get-Process -Id $owner -ErrorAction SilentlyContinue) } 10
 	Check '7 the uninstaller says that the settings stay' ($text -like '*settings, consoles and sign-in are kept*') $text
 	Check '7 and a no changes nothing' ($ended -and (Test-Path "$app\chiaki.exe") -and (Get-Entry)) ''
@@ -779,12 +791,12 @@ function Test-RunningApp {
 	[void]$started.Add($p.Id)
 	[void](Wait-For { Test-Path "$app\started.txt" } 10)
 	$before = Get-Tree $app
-	[Win]::Click((Get-Buttons $question)[-1]) # Yes
+	Send-Answer $question Yes
 	$next = { [Win]::Top() | Where-Object { $_ -ne $question -and [Win]::Pid($_) -eq $owner -and (Get-Buttons $_).Count } | Select-Object -First 1 }
 	[void](Wait-For { & $next } 15)
 	$box = & $next
 	$text = if($box) { ([Win]::Children($box) | ForEach-Object { [Win]::Text($_) }) -join ' ' }
-	if($box) { [Win]::Click((Get-Buttons $box)[0]) } # Cancel
+	if($box) { Send-Answer $box Cancel }
 	$ended = Wait-For { -not (Get-Process -Id $owner -ErrorAction SilentlyContinue) } 15
 	Check '9 the uninstaller looks again after its question' ($ended -and $text -like '*currently running*' -and -not $p.HasExited -and (Get-Entry)) "ended: $ended, text: $text"
 	Check-Tree '9 and changes nothing' $before $app
