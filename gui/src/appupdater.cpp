@@ -342,7 +342,7 @@ void AppUpdater::onCheckFinished(QNetworkReply *reply)
 	if(newer)
 		setState(QStringLiteral("available"), m_install_blocked.isEmpty()
 			? tr("New version available: %1").arg(m_latest_version)
-			: tr("New version available: %1. %2 Get the zip from the download page instead.")
+			: tr("New version available: %1. %2 Get it from the download page instead.")
 				.arg(m_latest_version, m_install_blocked));
 	else
 		setState(QStringLiteral("up_to_date"), tr("You already have the latest version (%1).").arg(current));
@@ -619,7 +619,7 @@ void AppUpdater::trialFinished(bool ok, const QString &exe)
 	const bool undone = m_folder.Undo(&why);
 	const QString notice = undone
 		? tr("Version %1 did not start, so version %2 is back.").arg(m_latest_version, QStringLiteral(CHIAKI_VERSION))
-		: tr("Version %1 did not start, and version %2 could not be put back completely (%3). Download the app again and unzip it over its folder.")
+		: tr("Version %1 did not start, and version %2 could not be put back completely (%3). Run the latest Chiaki-Zero-Setup.exe, or unzip the latest zip over the folder of a portable copy.")
 			.arg(m_latest_version, QStringLiteral(CHIAKI_VERSION), why);
 	qCWarning(chiakiGui).noquote() << "[updater]" << notice;
 	stopInstall(QStringLiteral("error"), notice);

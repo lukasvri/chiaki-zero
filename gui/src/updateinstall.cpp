@@ -466,7 +466,7 @@ bool UpdateFolder::Swap(const QString &package_dir, const QString &exe_name, con
 	if(Undo(&undo_why))
 		*why = Tr("A file could not be replaced, so nothing was changed. %1").arg(reason);
 	else
-		*why = Tr("The update failed halfway and could not be undone (%1). Download the app again and unzip it over this folder.").arg(undo_why);
+		*why = Tr("The update failed halfway and could not be undone (%1). Run the latest Chiaki-Zero-Setup.exe, or unzip the latest zip over the folder of a portable copy.").arg(undo_why);
 	return false;
 }
 
@@ -761,7 +761,7 @@ bool RecoverInterruptedUpdate(int argc, char *argv[])
 	if(result == UpdateFolder::Recovery::Failed)
 	{
 		fprintf(stderr, "[updater] could not undo an interrupted update: %s\n", qPrintable(why));
-		qputenv(UPDATE_NOTICE_ENV, Tr("An update was interrupted and could not be undone. Download the app again and unzip it over its folder.").toUtf8());
+		qputenv(UPDATE_NOTICE_ENV, Tr("An update was interrupted and could not be undone. Run the latest Chiaki-Zero-Setup.exe, or unzip the latest zip over the folder of a portable copy.").toUtf8());
 		return false;
 	}
 	// This process has loaded files of both versions
