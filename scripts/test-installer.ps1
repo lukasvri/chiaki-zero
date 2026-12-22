@@ -112,7 +112,7 @@ function Invoke-Uninstall([string]$Dir = $app) {
 	Start-Process "$Dir\unins000.exe" @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "`"/LOG=$log`"") -Wait
 	[void](Wait-For { (Test-Path $log) -and ((Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue) -match 'Log closed') } 60)
 	[void](Wait-For { -not (Test-Path "$Dir\unins000.exe") } 3)
-	Get-Content $log -Encoding UTF8
+	Get-Content $log -Encoding UTF8 -ErrorAction SilentlyContinue # Remove-Test has to go on without one
 }
 
 function Get-Entry { Get-ItemProperty $entryKey -ErrorAction SilentlyContinue }
@@ -795,7 +795,11 @@ function Test-RunningApp {
 
 if(-not (Test-Path "$Package\package-files.txt")) { throw "No package in $Package. Make it with scripts/package-windows-x64.sh." }
 $time = [Diagnostics.Stopwatch]::StartNew()
+$tempBefore = $env:TEMP, $env:TMP
 try {
+	# Installers that are killed leave their temporary folders behind
+	[void][IO.Directory]::CreateDirectory("$work\temp")
+	$env:TEMP = $env:TMP = "$work\temp"
 	$id = [regex]::Match([IO.File]::ReadAllText($script), '#define AppId "([0-9A-F-]{36})"').Groups[1].Value
 	Check 'the app looks for the entry the installer makes' ($id -and $id -ne $appId -and [IO.File]::ReadAllText("$root\gui\src\updateinstall.cpp").Contains("{$id}_is1")) $id
 
@@ -811,7 +815,8 @@ try {
 	}
 } finally {
 	Remove-Test
-	if(-not $failed.Count -and (Test-Path $work)) { Remove-Item -LiteralPath $work -Recurse -Force }
+	$env:TEMP, $env:TMP = $tempBefore
+	if(-not $failed.Count) { [void](Wait-For { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue; -not (Test-Path -LiteralPath $work) } 10) }
 }
 Write-Host "Took $([int]$time.Elapsed.TotalSeconds) s"
 if($failed.Count) { throw "Failed: $($failed.Count) check(s). The logs are in $work" }
