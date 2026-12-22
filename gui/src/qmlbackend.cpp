@@ -506,11 +506,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::resumeFromSleep);
     connect(ControllerManager::GetInstance(), &ControllerManager::ControllerMoved, sleep_inhibit, &SystemdInhibit::simulateUserActivity);
     network_watch = new NetworkWatch(this);
-    connect(network_watch, &NetworkWatch::relayed, this, [this]() {
-        emit notice(QStringLiteral("warning"), tr("Tailscale is using a relay"),
-                    tr("There is no direct connection to your console right now, so the game reacts more slowly. "
-                       "Another network on this PC may help."), QString());
-    });
 #ifdef Q_OS_MACOS
     mac_wake_sleep = new MacWakeSleep(this);
     connect(mac_wake_sleep, &MacWakeSleep::wokeUp, this, &QmlBackend::resumeFromSleep);

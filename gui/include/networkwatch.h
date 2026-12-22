@@ -2,16 +2,13 @@
 
 // What the network under a stream does (Windows; nothing happens elsewhere).
 //
-// While a stream runs it asks Windows for the Wi-Fi mode meant for streaming (no scans for other networks, which
-// can hold back packets), and writes down where packets that arrive in bursts were held up:
+// While a stream runs it asks Windows for the Wi-Fi mode meant for streaming, and writes down where packets that
+// arrive in bursts were held up:
 //   "[wifi] router_rtt_ms ..."  round trip to the router next to this PC. High: the Wi-Fi here. Low while the
 //                               picture still comes in bursts: something beyond the router.
-//   "[route] tailscale ..."     whether Tailscale reaches the console directly or through a relay.
 // All of it runs on a low-priority thread of its own. start() and stop() are for the GUI thread and never wait.
 #pragma once
 
-#include <QByteArray>
-#include <QHostAddress>
 #include <QObject>
 #include <QString>
 
@@ -31,13 +28,8 @@ public:
 	void start(const QString &host);
 	void stop();
 
-signals:
-	// Tailscale has sent the stream through a relay for a while. At most once per start().
-	void relayed();
-
 private:
 	NetworkWatchThread *thread = nullptr;
-	friend class NetworkWatchThread;
 };
 
 // The decisions, apart from Windows so that NetworkWatchSelfTest can check them
@@ -55,15 +47,6 @@ struct NetAdapter
 // The adapter whose router the packets of the stream meet first. best_index is the one Windows would send them
 // through; when that is a tunnel, the tunnel itself leaves over the preferred physical adapter. nullptr: no router.
 const NetAdapter *OuterAdapter(const std::vector<NetAdapter> &adapters, quint32 best_index);
-
-struct TailscalePath
-{
-	enum Kind { Unknown, Direct, Relay } kind = Unknown;
-	QString relay; // region code, or "peer" for a relay that is a device of the same Tailscale network
-	QString Text() const; // for the log, without addresses or names
-};
-// How `tailscale status --json` says the console is reached, by its own address or by a subnet route.
-TailscalePath TailscalePathTo(const QByteArray &status_json, const QHostAddress &console);
 
 // Runs in chiaki.exe --test-stream-profiles
 bool NetworkWatchSelfTest();

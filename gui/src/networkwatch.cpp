@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include "networkwatch.h"
-#include "settings.h"
 
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLoggingCategory>
-#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -21,11 +16,8 @@
 #include <icmpapi.h>
 #include <wlanapi.h>
 
-#include <QDeadlineTimer>
 #include <QElapsedTimer>
-#include <QFile>
 #include <QHostInfo>
-#include <QProcess>
 #include <QSemaphore>
 #include <QThread>
 
@@ -56,65 +48,6 @@ const NetAdapter *OuterAdapter(const std::vector<NetAdapter> &adapters, quint32 
 		if(a.link != NetAdapter::Tunnel && a.gateway && (!found || a.metric < found->metric))
 			found = &a;
 	return found;
-}
-
-QString TailscalePath::Text() const
-{
-	switch(kind)
-	{
-		case Direct: return QStringLiteral("direct");
-		case Relay: return QStringLiteral("relay %1").arg(relay);
-		case Unknown: break;
-	}
-	return QStringLiteral("unknown");
-}
-
-TailscalePath TailscalePathTo(const QByteArray &status_json, const QHostAddress &console)
-{
-	const QJsonObject peers = QJsonDocument::fromJson(status_json).object().value(QStringLiteral("Peer")).toObject();
-	// The longest route that covers the console wins, as in the routing table; a device's own address is the longest.
-	QJsonObject peer;
-	int best = 0;
-	for(const QJsonValue &value : peers)
-	{
-		const QJsonObject p = value.toObject();
-		for(const char *key : { "TailscaleIPs", "AllowedIPs", "PrimaryRoutes" })
-		{
-			const QJsonArray routes = p.value(QLatin1String(key)).toArray();
-			for(const QJsonValue &route : routes)
-			{
-				QString text = route.toString();
-				if(!text.contains(QLatin1Char('/')) && !text.isEmpty())
-					text += text.contains(QLatin1Char(':')) ? QStringLiteral("/128") : QStringLiteral("/32");
-				const auto subnet = QHostAddress::parseSubnet(text);
-				// Length 0 is an exit node, which every device that offers to be one lists
-				if(subnet.second > best && console.isInSubnet(subnet))
-				{
-					best = subnet.second;
-					peer = p;
-				}
-			}
-		}
-	}
-	// The same order as in Tailscale's own text output (cmd/tailscale/cli/status.go)
-	TailscalePath path;
-	if(!peer.value(QStringLiteral("CurAddr")).toString().isEmpty())
-		path.kind = TailscalePath::Direct;
-	else if(!peer.value(QStringLiteral("PeerRelay")).toString().isEmpty())
-	{
-		path.kind = TailscalePath::Relay;
-		path.relay = QStringLiteral("peer");
-	}
-	else if(peer.value(QStringLiteral("Active")).toBool() && !peer.value(QStringLiteral("Relay")).toString().isEmpty())
-	{
-		// Set for every device as the place it would be reached through, so it says something only while in use
-		static const QRegularExpression code(QStringLiteral("^[a-z0-9-]{1,12}$"));
-		path.kind = TailscalePath::Relay;
-		path.relay = peer.value(QStringLiteral("Relay")).toString();
-		if(!code.match(path.relay).hasMatch())
-			path.relay = QStringLiteral("?");
-	}
-	return path;
 }
 
 bool NetworkWatchSelfTest()
@@ -148,40 +81,10 @@ bool NetworkWatchSelfTest()
 	report("under a tunnel, cable without router", outer({ tunnel, console_cable, wifi }, 29), QStringLiteral("7"));
 	report("no adapters", outer({}, 7), QStringLiteral("none"));
 
-	// Made-up network: a phone, a console with Tailscale's own address, a home server with a subnet route, an exit node
-	const QByteArray status = R"({ "Version": "1.0", "BackendState": "Running", "Self": { "TailscaleIPs": ["100.64.0.1"] }, "Peer": {
-		"a": { "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"], "AllowedIPs": ["100.64.0.2/32", "fd7a:115c:a1e0::2/128"],
-			"CurAddr": "192.0.2.2:41641", "Relay": "aaa", "Active": true },
-		"b": { "TailscaleIPs": ["100.64.0.3"], "AllowedIPs": ["100.64.0.3/32", "10.1.0.0/16", "10.1.2.0/24"],
-			"PrimaryRoutes": ["10.1.0.0/16", "10.1.2.0/24"], "CurAddr": "", "Relay": "bbb", "Active": true },
-		"c": { "TailscaleIPs": ["100.64.0.4"], "AllowedIPs": ["100.64.0.4/32", "0.0.0.0/0", "10.0.0.0/8"],
-			"CurAddr": "192.0.2.4:41641", "Relay": "ccc", "Active": true, "ExitNodeOption": true },
-		"d": { "TailscaleIPs": ["100.64.0.5"], "CurAddr": "", "Relay": "ddd", "Active": false },
-		"e": { "TailscaleIPs": ["100.64.0.6"], "CurAddr": "", "PeerRelay": "192.0.2.6:7777:vni:1", "Relay": "eee", "Active": true },
-		"f": { "TailscaleIPs": ["100.64.0.7"], "CurAddr": "", "Relay": "living room 192.0.2.9", "Active": true } } })";
-	const QString direct = QStringLiteral("direct"), unknown = QStringLiteral("unknown");
-	const struct { const char *name; QByteArray json; const char *console; QString want; } paths[] = {
-		{ "direct", status, "100.64.0.2", direct },
-		{ "direct, IPv6", status, "fd7a:115c:a1e0::2", direct },
-		{ "relay, subnet route", status, "10.1.2.9", QStringLiteral("relay bbb") },
-		{ "direct, wider subnet route", status, "10.9.0.1", direct },
-		{ "only the exit node route covers it", status, "192.168.1.5", unknown },
-		{ "peer at rest", status, "100.64.0.5", unknown },
-		{ "relay through another device", status, "100.64.0.6", QStringLiteral("relay peer") },
-		{ "only a code is logged as the region", status, "100.64.0.7", QStringLiteral("relay ?") },
-		{ "nobody has the address", status, "100.64.0.99", unknown },
-		{ "stopped", R"({ "BackendState": "Stopped", "Peer": null })", "100.64.0.2", unknown },
-		{ "old version without most fields", R"({ "Peer": { "a": { "TailAddr": "100.64.0.2" } } })", "100.64.0.2", unknown },
-		{ "not the types it should be", R"({ "Peer": { "a": 1, "b": { "TailscaleIPs": "x", "AllowedIPs": [3, "y/z"] } } })", "100.64.0.2", unknown },
-		{ "cut off", status.left(200), "100.64.0.2", unknown },
-		{ "no output", QByteArray(), "100.64.0.2", unknown },
-	};
-	for(const auto &p : paths)
-		report(p.name, TailscalePathTo(p.json, QHostAddress(QString::fromLatin1(p.console))).Text(), p.want);
-
 	qCInfo(chiakiGui) << "Network watch selftest:" << (all ? "PASS" : "FAIL");
 	return all;
 }
+
 #ifdef Q_OS_WIN
 
 static const int ping_interval_ms = 200;
@@ -190,15 +93,11 @@ static const int ping_interval_ms = 200;
 static const int ping_timeout_ms = 500;
 static const int log_interval_ms = 5000;
 static const int link_interval_ms = 30000;  // Wi-Fi mode and router are looked up again, the network may have changed
-static const int route_first_ms = 10000;    // Tailscale starts through a relay and goes direct within seconds
-static const int route_interval_ms = 30000;
-static const int route_timeout_ms = 3000;
 
-// Wi-Fi without scans for other networks while one object of this exists and Ask() was called. A scan leaves the
-// channel, and packets wait meanwhile. Moonlight asks for the streaming mode too, but leaves the scans alone
+// The Wi-Fi mode for streaming while one object of this exists and Ask() was called. Moonlight asks for the same one
 // (enterLowLatencyMode in moonlight-common-c).
-// Windows keeps both modes per client ("enabled if at least one client enables it") and only while the adapter stays
-// connected, so closing the handle ends them and a new connection needs them again.
+// Windows keeps the mode per client ("enabled if at least one client enables it") and only while the adapter stays
+// connected, so closing the handle ends it and a new connection needs it again.
 // Never ask for the current connection, networks or a scan here: that needs the location permission, and Windows 11
 // shows the player a prompt for it.
 class WifiStreamingMode
@@ -225,10 +124,8 @@ class WifiStreamingMode
 					continue;
 				const GUID &guid = list->InterfaceInfo[i].InterfaceGuid;
 				const DWORD media = Set(guid, wlan_intf_opcode_media_streaming_mode, TRUE);
-				const DWORD scan = Set(guid, wlan_intf_opcode_background_scan_enabled, FALSE);
-				results << QStringLiteral("streaming mode %1, background scans %2")
-					.arg(media == ERROR_SUCCESS ? QStringLiteral("on") : QStringLiteral("refused (error %1)").arg(media),
-						scan == ERROR_SUCCESS ? QStringLiteral("off") : QStringLiteral("still on (error %1)").arg(scan));
+				results << (media == ERROR_SUCCESS ? QStringLiteral("streaming mode on")
+					: QStringLiteral("streaming mode refused (error %1)").arg(media));
 			}
 			free_memory(list);
 			return results.isEmpty() ? QStringLiteral("no Wi-Fi connected") : results.join(QStringLiteral("; "));
@@ -341,8 +238,8 @@ static QString LinkName(NetAdapter::Link link)
 class NetworkWatchThread : public QThread
 {
 	public:
-		NetworkWatchThread(NetworkWatch *watch, const QString &host, bool wifi_mode, bool diagnosis)
-			: QThread(watch), watch(watch), host(host), wifi_mode(wifi_mode), diagnosis(diagnosis) {}
+		NetworkWatchThread(NetworkWatch *parent, const QString &host, bool wifi_mode, bool diagnosis)
+			: QThread(parent), host(host), wifi_mode(wifi_mode), diagnosis(diagnosis) {}
 
 		void Stop()
 		{
@@ -354,19 +251,12 @@ class NetworkWatchThread : public QThread
 		void run() override;
 
 	private:
-		NetworkWatch *const watch;
 		const QString host;
 		const bool wifi_mode, diagnosis;
 		std::atomic<bool> stopping { false };
 		QSemaphore wake;
 
 		QHostAddress console;    // null when it is reached over PSN
-		bool tailscale = false;
-		std::unique_ptr<QProcess> status; // tailscale.exe while its answer is awaited
-		QDeadlineTimer status_deadline;
-		QString route_logged;
-		int relay_checks = 0;    // in a row
-		bool relay_told = false;
 
 		void Log(const QString &line)
 		{
@@ -374,10 +264,6 @@ class NetworkWatchThread : public QThread
 				qCInfo(chiakiGui).noquote() << line;
 		}
 		void Wait(qint64 ms);
-		bool StartStatus();
-		void CheckStatus();
-		void StopStatus();
-		void RouteFound(const TailscalePath &path, const QString &why_unknown);
 };
 
 void NetworkWatchThread::run()
@@ -395,12 +281,9 @@ void NetworkWatchThread::run()
 			if(!addresses.isEmpty())
 				console = addresses.first();
 		}
-		const QString address = console.toString();
-		tailscale = !console.isNull()
-			&& Settings::RouteKind(address, Settings::RouteSource(address)) == QLatin1String("tailscale");
 	}
-	// Tailscale and PSN leave for the internet: any public address finds that way
-	const QHostAddress outer_destination = tailscale || console.isNull() ? QHostAddress(0x01010101u) : console;
+	// PSN leaves for the internet: any public address finds that way
+	const QHostAddress outer_destination = console.isNull() ? QHostAddress(0x01010101u) : console;
 
 	const HANDLE icmp = diagnosis ? IcmpCreateFile() : INVALID_HANDLE_VALUE;
 	NetAdapter outer;
@@ -408,7 +291,7 @@ void NetworkWatchThread::run()
 	int lost = 0;
 	QElapsedTimer clock;
 	clock.start();
-	qint64 next_link = 0, next_ping = 0, next_log = log_interval_ms, next_route = route_first_ms;
+	qint64 next_link = 0, next_ping = 0, next_log = log_interval_ms;
 	while(!stopping.load())
 	{
 		if(clock.elapsed() >= next_link)
@@ -451,13 +334,6 @@ void NetworkWatchThread::run()
 			rtts.clear(); // also valid after the move
 			lost = 0;
 		}
-		if(status)
-			CheckStatus();
-		else if(tailscale && clock.elapsed() >= next_route)
-		{
-			next_route = clock.elapsed() + route_interval_ms;
-			tailscale = StartStatus();
-		}
 		// After a slow answer the next ping goes out at once, but missed ones are not made up for
 		next_ping = std::max(next_ping + ping_interval_ms, clock.elapsed());
 		Wait(diagnosis ? next_ping - clock.elapsed() : next_link - clock.elapsed());
@@ -465,85 +341,11 @@ void NetworkWatchThread::run()
 
 	if(icmp != INVALID_HANDLE_VALUE)
 		IcmpCloseHandle(icmp);
-	StopStatus();
-}
-
-void NetworkWatchThread::StopStatus()
-{
-	if(status && status->state() != QProcess::NotRunning)
-	{
-		status->kill();
-		status->waitForFinished(ping_timeout_ms);
-	}
-	status.reset();
 }
 
 void NetworkWatchThread::Wait(qint64 ms)
 {
-	const QDeadlineTimer until(std::max<qint64>(ms, 0));
-	if(status) // also empties the pipe, or a long answer would never end
-		status->waitForFinished(static_cast<int>(until.remainingTime()));
-	(void)wake.tryAcquire(1, static_cast<int>(until.remainingTime()));
-}
-
-bool NetworkWatchThread::StartStatus()
-{
-	const QString program = qEnvironmentVariable("ProgramFiles") + QStringLiteral("/Tailscale/tailscale.exe");
-	if(!QFile::exists(program))
-	{
-		RouteFound({}, QStringLiteral("no tailscale.exe"));
-		return false;
-	}
-	status = std::make_unique<QProcess>();
-	status->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
-		args->flags |= CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
-	});
-	status->setStandardInputFile(QProcess::nullDevice());
-	status->setStandardErrorFile(QProcess::nullDevice());
-	status->start(program, { QStringLiteral("status"), QStringLiteral("--json") });
-	status_deadline.setRemainingTime(route_timeout_ms);
-	return true;
-}
-
-void NetworkWatchThread::CheckStatus()
-{
-	if(status->state() != QProcess::NotRunning)
-	{
-		if(!status_deadline.hasExpired())
-			return;
-	}
-	// Not "no error": waiting in short steps leaves Timedout behind
-	else if(status->error() != QProcess::FailedToStart && status->exitStatus() == QProcess::NormalExit && status->exitCode() == 0)
-	{
-		const TailscalePath path = TailscalePathTo(status->readAllStandardOutput(), console);
-		status.reset();
-		RouteFound(path, QStringLiteral("console not in use in its status"));
-		return;
-	}
-	StopStatus();
-	RouteFound({}, QStringLiteral("tailscale.exe did not answer"));
-}
-
-void NetworkWatchThread::RouteFound(const TailscalePath &path, const QString &why_unknown)
-{
-	QString text = path.Text();
-	if(path.kind == TailscalePath::Unknown)
-		text += QStringLiteral(" (%1)").arg(why_unknown);
-	if(text != route_logged)
-		Log(QStringLiteral("[route] tailscale %1").arg(text));
-	route_logged = text;
-
-	// Two checks in a row: right after the start the direct way may just not have been found yet
-	relay_checks = path.kind == TailscalePath::Relay ? relay_checks + 1 : 0;
-	if(relay_checks < 2 || relay_told)
-		return;
-	relay_told = true;
-	QMetaObject::invokeMethod(watch, [this, watch = watch]() {
-		if(watch->thread != this)
-			return;
-		qCInfo(chiakiGui) << "[route] telling the player about the relay";
-		emit watch->relayed();
-	}, Qt::QueuedConnection);
+	(void)wake.tryAcquire(1, static_cast<int>(std::max<qint64>(ms, 0)));
 }
 
 NetworkWatch::~NetworkWatch()
