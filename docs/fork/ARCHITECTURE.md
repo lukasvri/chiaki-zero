@@ -527,7 +527,7 @@ These library changes are also active in the Android and Switch front-ends, whic
 `AppUpdater` (`appupdater.cpp`) talks to GitHub and runs the steps; the parts that need no network are in
 `updateinstall.cpp`.
 1. Only the asset `Chiaki-Zero-Windows-x64.zip` with a `sha256:` digest can be installed from the app, and only in an
-   unzipped release whose folder can be changed. Otherwise the button opens the release page. The digest comes from
+   installed or unzipped release whose folder can be changed. Otherwise the button opens the release page. The digest comes from
    the same release, so it finds damaged downloads, not a stolen GitHub account.
 2. The zip is downloaded to `.update-staging` in the app's folder, compared with size and digest, and unpacked with
    the `tar.exe` of Windows.
@@ -547,8 +547,13 @@ These library changes are also active in the Android and Switch front-ends, whic
    download. What it finds in `previous-version.new` without a manifest is moved to `previous-version-<date>`, or
    removed if there are no files in it. `.update.lock` keeps two copies of the app from doing this at the same time.
 
-Files that are not in the package stay where they are. That includes files of an older version that a new release no
-longer has.
+`package-files.txt` in the package lists the package's own files. Files that the old list has and the new package does
+not are moved to `previous-version` too. Everything else in the folder stays where it is. Versions before the list
+existed leave such files behind.
+
+If the folder was made by the installer, the new version writes its number to the entry in Windows' "Installed apps"
+(`UpdateInstalledVersion`). The entry has to be about this folder, so a portable copy never touches it. The updater
+makes no shortcuts, so one the player did not want does not come back.
 
 **Notice at start** (`updatenotice.cpp`): 5 s after the start `UpdateNotice` calls `checkForUpdates()` and shows one
 notice per version. It never downloads.
@@ -559,6 +564,24 @@ notice per version. It never downloads.
 - It only asks while the updater is `idle`, so it never replaces the result of the player's own check. If its question
   fails, only the log and the About page say so.
 - `settings/update_check_on_start` (default on) switches it off.
+
+### 9.3 Installer
+`scripts/chiaki-zero.iss` (Inno Setup 6.7) makes `Chiaki-Zero-Setup.exe` from the same folder as the zip.
+- It installs for one user in `%LOCALAPPDATA%\Programs\Chiaki-Zero` without an administrator, because the updater has to
+  be able to change the folder. Its `AppId` is also in `updateinstall.cpp`; never change it, or old installations can't be
+  updated or removed.
+- The player chooses the Start menu and the desktop shortcut separately. Inno Setup keeps the choice in the uninstall
+  entry. Taking a tick away removes the shortcut, but only if an earlier installation made it.
+- Installing over any version works. Files that only the old list has are deleted afterwards. In a folder that is not
+  Chiaki-Zero's it refuses to replace files of the same name.
+- Uninstalling removes what is on the list, what the updater left (`previous-version*`, `.update-staging`,
+  `.update.lock`) and nothing else. The list lies in the player's folder and is not trusted: a line counts only if it is
+  a plain path inside the folder with no link on the way.
+- A running app is closed only after the player said yes in the wizard. A silent run refuses.
+- Versions 2.0.0 to 2.2.0 put the `.exe` of a release over their own `chiaki.exe` and start it. The installer notices the
+  `chiaki.exe.bak-<date>-<time>` next to it, gives itself another name, puts the old version back and goes on from there
+  (`UndoOldUpdater`). So the old copy works again before the first page is shown, also if the player cancels.
+- It is not signed, so Windows may warn.
 
 ---
 
@@ -571,6 +594,7 @@ notice per version. It never downloads.
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
 | `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, the notice about a new version, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
+| `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, uninstall, a running app and the update from 2.2.0. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
 | `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
@@ -581,12 +605,14 @@ Session logs are written as `chiaki_session_*.log` in the `log` folder of the ap
 
 ### Releases and upstream
 - `.github/workflows/release-windows.yaml` runs for a tag like `v1.2.3`. It refuses a tag that is already published
-  or belongs to another commit, tests the packaged app without the build tools in PATH, checks that the file version
-  of `chiaki.exe` is the tag (`CHIAKI_VERSION_OVERRIDE`), uploads to a draft, reads the draft back and publishes it.
-  A draft prepared by hand for the tag keeps its text; the line about updating from 2.2.0 or older is put in front.
-- Only `Chiaki-Zero-Windows-x64.zip` is published. Versions up to 2.2.0 put a bare `chiaki.exe` over the old one next
-  to old libraries; without an `.exe` in the release they open the download page.
-- `scripts/package-windows-x64.sh` fails when the exe, `COPYING`, `THIRD-PARTY.md` or `LICENSES/` is not in the zip.
+  or belongs to another commit, runs `test-installer.ps1`, installs the real installer, and tests the unzipped and the
+  installed app without the build tools in PATH. The file version of `chiaki.exe` has to be the tag
+  (`CHIAKI_VERSION_OVERRIDE`). Then it uploads to a draft, reads the draft back and publishes it. A draft prepared by
+  hand for the tag keeps its text; the lines about the two files and updating from 2.2.0 or older are put in front.
+- Exactly two files are published, `Chiaki-Zero-Setup.exe` and `Chiaki-Zero-Windows-x64.zip`. **Never publish another
+  `.exe`**: versions up to 2.2.0 take the first one they find, put it over their own `chiaki.exe` and start it.
+- `scripts/package-windows-x64.sh` writes `package-files.txt`, and fails when that, the exe, `COPYING`, `THIRD-PARTY.md`
+  or `LICENSES/` is not in the zip.
 - `.github/workflows/sync-upstream.yaml` only reads. Red means that chiaki-ng has commits to merge by hand.
 
 ---
@@ -635,8 +661,9 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
 - Windows (MSYS2 UCRT64): `powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 check` builds and runs all
   checks; output `build/gui/chiaki.exe`. The packages are listed in `.github/workflows/ci.yaml`.
 - QML lint: `qmllint <file>` from `gui/src/qml` (warnings about unqualified access are expected).
+- Package and installer: `scripts/package-windows-x64.sh` in the UCRT64 shell, then `ISCC.exe scripts\chiaki-zero.iss`.
 - CI: `.github/workflows/ci.yaml` builds Windows x64 (MSYS2), runs `chiaki-unit`, the app's self-test
-  and start check on the package, the node tests,
+  and start check on the package, `test-installer.ps1`, the node tests,
   `qmllint` and a qrc consistency check.
 
 ## 13. Design decisions

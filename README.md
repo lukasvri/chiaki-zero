@@ -11,7 +11,7 @@
 
 ### Play your PS5 on Windows with a sharper picture, lower lag, and zero setup headaches.
 
-**Chiaki-Zero** is a free, plug-and-play PS5 Remote Play app for Windows laptops and desktops (works on **Intel, AMD, and NVIDIA**). Just download, unzip, sign in to your PlayStation, and start playing. Every setting lives inside the app and the in-game `F1` menu, with smart recommendations tailored to your PC.
+**Chiaki-Zero** is a free, plug-and-play PS5 Remote Play app for Windows laptops and desktops (works on **Intel, AMD, and NVIDIA**). Just download, install, sign in to your PlayStation, and start playing. Every setting lives inside the app and the in-game `F1` menu, with smart recommendations tailored to your PC.
 
 ---
 
@@ -45,10 +45,15 @@ PS5 Remote Play streams at 1080p, which often looks soft or blurry on modern 144
 
 ## Get Started in 60 Seconds
 
-1. **Download [`Chiaki-Zero-Windows-x64.zip`](https://github.com/lukasvri/chiaki-zero/releases/latest)** from Releases.
-2. **Unzip anywhere** and double-click **`chiaki.exe`** (everything needed is already included).
-3. **Sign in & pick your PS5** with the guided setup.
-4. **Optional:** Open **Settings -> Stream** to apply the automatic **"This PC"** recommendations for your laptop or desktop.
+1. **Download [`Chiaki-Zero-Setup.exe`](https://github.com/lukasvri/chiaki-zero/releases/latest)** from Releases and run it. You choose whether you want a Start menu shortcut, a desktop shortcut, both or none. It installs for your Windows user only and never asks for an administrator.
+2. **Sign in & pick your PS5** with the guided setup.
+3. **Optional:** Open **Settings -> Stream** to apply the automatic **"This PC"** recommendations for your laptop or desktop.
+
+**Windows may warn you** that it does not know the file ("Windows protected your PC"), because the file is not signed. Only go on if you got it from the Releases page above: click **More info -> Run anyway**.
+
+**Prefer a portable version?** Download `Chiaki-Zero-Windows-x64.zip` from the same page, unzip it to a folder of its own and double-click **`chiaki.exe`**. Everything needed is included, and it updates itself in the same way.
+
+**Uninstall:** Windows **Settings -> Apps -> Installed apps -> Chiaki-Zero**. Your settings, consoles and sign-in are kept, and so are files you put in its folder yourself. To change the shortcuts later, run the installer again.
 
 ### Handy In-Game Shortcuts
 - **`F1`**: Open quick settings while playing (switch **ZeroWave / Classic**, adjust sharpness, sound, or controls live)
@@ -57,13 +62,15 @@ PS5 Remote Play streams at 1080p, which often looks soft or blurry on modern 144
 - **`F11`**: Toggle fullscreen
 
 ### Easy Updates
-Open **Settings -> About -> Updates** and click **Check for updates -> Install & restart**. Chiaki-Zero downloads the complete new version, checks it, replaces its own files and restarts. If the new version does not start, the old one comes back by itself. If the button says **Open download** instead, get the zip there, close Chiaki-Zero and unzip it over its folder. That is also how you update from version 2.2.0 or older.
+Open **Settings -> About -> Updates** and click **Check for updates -> Install & restart**. Chiaki-Zero downloads the complete new version, checks it, replaces its own files and restarts. If the new version does not start, the old one comes back by itself. If the button says **Open download** instead, get `Chiaki-Zero-Setup.exe` there and run it. A portable copy is updated by hand with the zip: close Chiaki-Zero and unzip it over its folder.
+
+**Updating from version 2.2.0 or older:** the update button opens the installer. It installs the new version in a place of its own and keeps your settings. Your old copy stays where it is until you delete it.
 
 Chiaki-Zero also looks for a new version when you start it, at most once a day, and tells you when there is one. For that it asks GitHub, which sees your IP address. Nothing is downloaded until you choose it. Turn it off with **Check for updates at start** in the same place.
 
 **Want your previous version back?** Close Chiaki-Zero, copy everything from the `previous-version` folder into the Chiaki-Zero folder and let Windows replace the files.
 
-**The PC was switched off during an update?** Just start Chiaki-Zero again: it puts the old version back. If it does not start, copy everything from the `previous-version.new` folder into the Chiaki-Zero folder and let Windows replace the files. If that does not help either, download the latest zip and unzip it over the folder. Your settings are not stored there, so you keep them.
+**The PC was switched off during an update?** Just start Chiaki-Zero again: it puts the old version back. If it does not start, copy everything from the `previous-version.new` folder into the Chiaki-Zero folder and let Windows replace the files. If that does not help either, run the latest `Chiaki-Zero-Setup.exe`, or unzip the latest zip over the folder of a portable copy. Your settings are not stored there, so you keep them.
 
 ---
 
