@@ -4,7 +4,7 @@
 1. Edit code in this repository (`main` branch).
 2. Run an independent code review against `REVIEW.md`.
 3. Push to `origin/main` -> GitHub Actions (`CI`) verifies QML lint, `qrc` consistency, Windows/macOS/Linux builds, and `chiaki-unit`.
-4. Tag a release (`git tag vX.Y.Z && git push origin vX.Y.Z`; a tag with any other form starts nothing) -> GitHub Actions (`Release Windows`) builds, tests and publishes `Chiaki-Zero-Windows-x64.zip` (complete portable app), and nothing else.
+4. Tag a release (`git tag vX.Y.Z && git push origin vX.Y.Z`; a tag with any other form starts nothing) -> GitHub Actions (`Release Windows`) builds, tests and publishes `Chiaki-Zero-Setup.exe` (installer) and `Chiaki-Zero-Windows-x64.zip` (complete portable app), and nothing else. Keep both: 2.0.0 to 2.2.0 update with the installer, later versions with the zip.
 5. Weekly `sync-upstream.yaml` checks `chiaki-ng/chiaki-ng` and turns red when upstream has new commits; its summary lists them for a merge by hand.
 
 ## 2. Plug-and-Play UI Goals

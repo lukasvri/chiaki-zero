@@ -228,6 +228,7 @@ jobs:
             '') gh release create "$TAG" "$SETUP" "$PACKAGE" --draft --target "$GITHUB_SHA" --title "Chiaki-Zero $TAG" --notes "$NOTES" --generate-notes ;;
             true) # left by a run that failed, or prepared by hand
               body=$(gh release view "$TAG" --json body --jq .body)
+              body=${body//$'\r'/} # GitHub adds them to a text that was edited on its page
               notes="${NOTES%$'\n'}" # without the line break YAML adds, because GitHub may have removed it
               if [[ "$body" != *"$notes"* ]]; then
                 body="$notes"$'\n\n'"$body"
