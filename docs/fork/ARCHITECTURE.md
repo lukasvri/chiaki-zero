@@ -447,6 +447,18 @@ Both are off and only start with their override; what an old store says about th
   - `lib/src/remote/holepunch.c`: asynchronous UPnP (`upnp_wait_discovery` /
     `chiaki_holepunch_upnp_finish`); `state_cond` uses broadcast. It `#define`s `CURLSSLOPT_SCHANNEL_AIA`
     if the curl headers lack it.
+- **PSN connect, waits** (`lib/src/remote/holepunch.c`, checked against a fake console in `test/holepunch.c`):
+  - After the console answered, a hole waits for 1 s without a request from it, before we send ACCEPT. Upstream waits
+    that second again after ACCEPT. Here the second wait only answers what came meanwhile, and lasts 1 s only if
+    something did. Tries (20, 0.5 s apart) and time limits are upstream's: a slow network loses nothing.
+  - `chiaki_rudp_select_recv` skips a hole punching packet that comes after that. Else it would cost a try.
+  - The connect no longer fetches the session state from PSN after each step; the answer was only logged.
+  - `http_begin` / `http_end`: requests to web.np.playstation.com share one curl handle and so one connection. A second
+    thread that sends at the same time gets a handle of its own.
+  - `[psn] connect timing (ms)`: one line per connect with the time of each step since the step before it, `-` when it
+    was not reached. Written when the data connection is there, or when a failed connect is cleaned up. `first_packet=0`
+    means the console was already asking before we listened. `connections` above 1 means that the server did not keep
+    the connection open or two threads sent at once. What follows (Session Id, Senkusha, stream) has lines of its own.
 - **`gui/src/main.cpp` (Windows):** `timeBeginPeriod(1)`, EcoQoS power throttling off, above-normal
   process priority; Takion and feedback threads HIGHEST, send, congestion, crypt and ctrl threads
   ABOVE_NORMAL. `quick_sem_value` is no longer reset on swapchain resize (`qmlmainwindow.cpp`).
@@ -795,6 +807,7 @@ Players share their logs, so these rules hold at every level:
 | `[pipeline]` | `pipelinestats.h` |
 | `[netquality]` | `streamconnection.c`, `congestioncontrol.c`, `ctrl.c`, `videoreceiver.c` (SPS) |
 | `[netframe]` `[qp]` `[esdump]` | `lib/src/videoreceiver.c` |
+| `[psn]` | `lib/src/remote/holepunch.c` |
 | `[reorder]` | `lib/src/takion.c`, `lib/src/takionvideoqueue.c` |
 | `[content]` | `lib/src/ffmpegdecoder.c` |
 | `Clamping reported packet loss: measured=100.0% reported_max=...` | `lib/src/congestioncontrol.c`, debug level; should no longer appear periodically after the wrap fix |
