@@ -140,9 +140,9 @@ static int CheckStart(int argc, char *argv[])
 	QGuiApplication app(argc, argv);
 	QQmlEngine engine;
 	QQmlComponent component(&engine);
-	// The modules that gui/src/qml imports
-	component.setData("import QtCore\nimport QtQuick\nimport QtQuick.Window\nimport QtQuick.Layouts\nimport QtQuick.Templates\n"
-		"import QtQuick.Controls\nimport QtQuick.Controls.impl\nimport QtQuick.Controls.Material\nimport QtQuick.Dialogs\n"
+	// The modules that gui/src/qml imports, and no others: the package has only those (test/qml/systemadvice.test.mjs)
+	component.setData("import QtQuick\nimport QtQuick.Window\nimport QtQuick.Layouts\nimport QtQuick.Templates\n"
+		"import QtQuick.Controls\nimport QtQuick.Controls.impl\nimport QtQuick.Controls.Material\n"
 		"QtObject {}", QUrl());
 	const std::unique_ptr<QObject> object(component.create());
 	if(!object)

@@ -1,7 +1,7 @@
 // Tests for gui/src/qml/ui/SystemAdvice.js (per-PC recommendations), run with plain Node:
 //   node test/qml/systemadvice.test.mjs
 // The file is a QML JavaScript library; qsTranslate and String.prototype.arg are stubbed like QML has them.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
@@ -145,6 +145,21 @@ test("Plan is empty when everything already matches", () => {
     const current = { pictureFilters: true, rendererBackend: 0, decoder: "auto", useZeroCopy: true,
                       matchRefresh: true, homeProfile: "recommended", awayProfile: "recommended" };
     assert.deepEqual(A.plan(desktop, current), []);
+});
+
+// The package only gets the QML modules that gui/src/qml imports. One too many in --check-start makes every update
+// fail its start check, and one too few lets a broken package through.
+test("The start check asks for exactly the modules that the pages import", () => {
+    const qmlDir = join(here, "../../gui/src/qml");
+    const own = "org.streetpea.chiaking"; // registered by the app itself
+    const modules = (text) => new Set([...text.matchAll(/^\s*import +([A-Za-z][\w.]*)/gm)].map((m) => m[1]));
+    const used = new Set(readdirSync(qmlDir, { recursive: true }).filter((f) => f.endsWith(".qml"))
+        .flatMap((f) => [...modules(readFileSync(join(qmlDir, f), "utf8"))]).filter((m) => m !== own));
+    const main = readFileSync(join(here, "../../gui/src/main.cpp"), "utf8");
+    const check = main.match(/component\.setData\(([\s\S]*?), QUrl\(\)\)/)[1].replace(/"\s*"/g, "").replaceAll("\\n", "\n")
+        .replace(/^"/, "");
+    assert.ok(used.size > 3);
+    assert.deepEqual([...modules(check)].sort(), [...used].sort());
 });
 
 if (failed) {
