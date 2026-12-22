@@ -551,7 +551,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **PS4 streams** always ask for 60 fps and the bitrate of the resolution; only the resolution is a setting.
 - **Wi-Fi warning:** `settings/wifi_dropped_notif_percent` is 0 (off) or on; any other stored value counts as 3 %.
 - **Looking for consoles** is always on. `QmlBackend::applyDiscoveryState` pauses it while a stream is connected or
-  connecting through PSN, and in the test store.
+  connecting through PSN, and in the test store. The home screen only says so while its list is empty: with a console
+  in the list the same pings just keep Ready / Rest mode up to date.
 - **Tips** at the start of a stream (menu key, mouse) are shown for the first five streams (`Settings::TakeStreamHint`).
 - **Live vs reconnect:** picture, volume, output device and keyboard/mouse settings apply live. The other
   audio settings, codec, bitrate, resolution and fps need "Reconnect to apply". `QmlBackend::isLiveSetting`
