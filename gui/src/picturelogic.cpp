@@ -12,6 +12,7 @@
 #include <libplacebo/dummy.h>
 #include <libplacebo/shaders/custom.h>
 
+#include <algorithm>
 #include <cstdio>
 
 bool RefreshFits(unsigned int hz, unsigned int fps)
@@ -413,9 +414,38 @@ static bool RestartEnvironmentSelfTest()
 	return ok;
 }
 
+int64_t OverlayWaitUs(int64_t now_us, int64_t last_frame_us, int64_t last_picture_us, bool menu_open)
+{
+	if (!last_frame_us || now_us - last_frame_us > 250000)
+		return 0; // no video, or it stands still: the overlay moves on its own
+	const int64_t longest = menu_open ? 20000 : 50000;
+	return std::max<int64_t>(0, std::max(last_frame_us, last_picture_us) + longest - now_us);
+}
+
+static bool OverlayWaitSelfTest()
+{
+	const struct { const char *name; int64_t now, frame, picture; bool menu; int64_t want; } cases[] = {
+		{ "no video yet", 5000000, 0, 4999000, false, 0 },
+		{ "just after a video frame", 5000000, 4995000, 4995000, false, 45000 },
+		{ "just after a video frame, menu open", 5000000, 4995000, 4995000, true, 15000 },
+		{ "50 ms without a video frame", 5000000, 4950000, 4950000, false, 0 },
+		{ "drawn without one a moment ago", 5000000, 4940000, 4990000, false, 40000 },
+		{ "the video stands still", 5000000, 4700000, 4999000, false, 0 },
+	};
+	bool all = true;
+	for (const auto &c : cases) {
+		const int64_t got = OverlayWaitUs(c.now, c.frame, c.picture, c.menu);
+		const bool ok = got == c.want;
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Picture selftest overlay waits, %s: %s (%d ms)", c.name, ok ? "PASS" : "FAIL", static_cast<int>(got / 1000));
+	}
+	return all;
+}
+
 bool PictureSelfTest()
 {
 	bool all = true;
+	all &= OverlayWaitSelfTest();
 	all &= RefreshSelfTest();
 	all &= QuickHoldSelfTest();
 	all &= VulkanStartupSelfTest();

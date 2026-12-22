@@ -1567,14 +1567,11 @@ void QmlBackend::setupFramePacer(unsigned int stream_fps)
     if (pacing_wanted) {
         // Even on-screen cadence (see framepacer.h).
         QmlMainWindow *target = window;
-        // The jitter measurement (Auto hold) expects frames at the rate the pacer receives them: 60 Hz with
-        // Smooth 30->60, otherwise the stream rate. With the 60 Hz grid a 30 fps stream measured a fake
-        // 0 / 16.7 ms lateness pattern, so Auto always sat at its 4 ms cap (2026-12-06 log: pacer_hold_ms 4.1).
-        // The release clock stays at 16667 us: a 33 ms clock smooths cadence but added 2-8 ms average hold on
-        // bursty paths in simulation (20 ms catch-up step), and latency matters more here.
+        // The pacer has to know the rate at which it gets frames: 60 Hz with Smooth 30->60, otherwise the stream
+        // rate. With the 60 Hz grid every other frame of a 30 fps stream would count as 16.7 ms late.
         const unsigned int pacer_fps = stream_fps;
         const int64_t pacer_grid_us = smooth_frames_wanted || pacer_fps == 0 ? 16667 : 1000000 / pacer_fps;
-        qCInfo(chiakiGui) << "Frame pacing: jitter grid" << pacer_grid_us << "us, clock 16667 us";
+        qCInfo(chiakiGui) << "Frame pacing: jitter grid" << pacer_grid_us << "us";
         frame_pacer = std::make_unique<FramePacer>(
             [target](FramePacer::Item &item) {
                 ChiakiFfmpegFrame f = item.frame;

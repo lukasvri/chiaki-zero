@@ -87,18 +87,28 @@ console --UDP/Takion--> lib/src/takion.c
   `TakeStats`, `Loop`.
 - **Order.** All frames of a session go through `Deliver`, also those decoded with a replaced reference after
   packet loss. A frame that skips the pacer would be shown before an older one that still waits in it.
-- **Behaviour.** Holds about one frame and releases on a 16667 us clock. The adaptive hold is the p95
-  minus the mean of the lateness, plus slack, clamped to 1.5..4 ms. Smooth 30->60 forces a hold of at
-  least 4 ms.
-- **Jitter grid.** `grid_interval_us = 1e6 / stream_fps` (33333 us at 30 fps). The release clock stays at
-  16667 us on purpose: a 33 ms clock added 2-8 ms in simulations of bursty network paths.
+- **Behaviour** (`FramePacerSchedule`, no thread or clock of its own). Frames are numbered, lost ones included. The
+  frame of the last 20 that came through the network fastest tells when each frame was sent. Every frame is shown
+  a fixed time (the hold) after that; one that comes later is shown at once.
+  - The hold covers 90 % of the lateness of the last 240 frames plus 0.6 ms. It is at most 16.7 ms (12 ms at 30 fps), and
+    never so long that frames wait more than 7 ms on average. It grows at once and shrinks by 0.25 ms per 30 frames.
+  - Of several frames that are due, only the newest is shown. When the next one is overdue as well, the pacer waits up
+    to 2 ms for it. At least 10 ms between two frames, at most two waiting.
+  - Smooth 30->60 forces a hold of at least 4 ms.
+- **Before 2026-12-23** the clock restarted at the first late frame, so frames were shown at the time that one came plus
+  the hold. `CHIAKI_EXP_PACER_LEGACY=1` brings that back. Simulated with arrivals like those in four session logs over
+  the internet (5 x 60 s each, old -> new): average wait 7.6..8.6 -> 7.6..8.6 ms, longest wait 27 -> 20 ms, spread of the
+  time between frames 9.6..14.9 -> 8.2..13.4 ms, gaps over 40 ms 12.7..27.0 -> 9.4..22.2 per 5 s. The cost: 4 to 5 more
+  frames of 300 are left out, because a newer one is due already. On other uneven networks frames wait up to 2 ms
+  longer, on a calm one 0.5 ms shorter, and at 30 fps 0.5 ms longer.
+- **Grid.** `grid_interval_us = 1e6 / stream_fps` (33333 us at 30 fps), the time between two frames of the console.
 - **Built in** `QmlBackend::createSession`; `chiaki_exp_reload()` is called just before.
 - **Logs:**
-  - `Frame pacing: jitter grid <N> us, clock 16667 us`. It is logged before the session log is
+  - `Frame pacing: jitter grid <N> us`. It is logged before the session log is
     attached, so it only appears on stderr (`QT_FORCE_STDERR_LOGGING=1`).
   - `[latency] ... pacer_hold_ms= pacer_target_ms= pacer_drops=`.
 - **No setting.** It is always on with the adaptive hold; `frame_pacing` and `pacer_hold_us` in an old store are
-  ignored. Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`.
+  ignored. Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`, `CHIAKI_EXP_PACER_LEGACY`.
 
 ### 1.3 Render chain (`QmlMainWindow::render()`)
 
@@ -161,6 +171,14 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
   streams.
 - **SDR passthrough:** for SDR on an sRGB swapchain the target transfer is set to BT.1886 (identity).
   Off by default; `CHIAKI_EXP_SDR_PASSTHROUGH=1` turns it on.
+- **One picture per video frame.** Every picture costs the whole filter chain (about 7.5 ms on an integrated GPU), and a
+  video frame that comes meanwhile waits for it. So while video runs, a change of the menu, a message or the statistics
+  is drawn with the next video frame (`OverlayWaitUs` in `picturelogic.cpp`). It gets a picture of its own when no
+  frame has come for 50 ms (20 ms while the menu or a dialog is open), and at once when the video has stood still for
+  250 ms. `CHIAKI_EXP_OVERLAY_NOW=1` draws every change at once, as before 2026-12-23.
+- **Waiting in `swap_call`** (p95 about 7 ms in logs) is libplacebo waiting while two pictures are unfinished on the GPU
+  (`swapchain_depth` 2), so for the picture before. It happens when two pictures follow each other closely. Nothing is
+  queued for the screen: `start_frame_block` stays at 0.01 ms.
 - **Present throttle:** off while the frame pacer runs a session (every OS); `CHIAKI_EXP_THROTTLE=1` keeps it on.
 - **HDR:** the target's primaries, transfer and contrast come from the screen. Only the peak can be chosen, as "HDR
   brightness" (`settings/display_target_peak`, 0 = Auto). A stored value that is not in the list is kept and shown.
@@ -196,6 +214,7 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
 - `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
   every 5 s.
 - `[pipeline]`: every 5 s from `gui/include/pipelinestats.h` (avg/p95/max per stage and `gpu_render`);
+  `frame_to_swap` is the time from a video frame leaving the pacer until its picture is handed to the screen;
   also feeds the F2 overlay.
 
 ### 1.7 Renderer start and recovery (`gui/src/qmlmainwindow.cpp`)
@@ -509,6 +528,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_EXP_DUMP_ES` | `1` = dump the elementary stream to the temp directory | off | `lib/src/videoreceiver.c` |
 | `CHIAKI_EXP_PACING` | frame pacer on (non-zero) or off | on | `Settings::GetEffectiveFramePacing` |
 | `CHIAKI_EXP_PACER_HOLD_US` | fixed jitter hold, 0..20000 us | 0 (adaptive) | `GetEffectivePacerHoldUs`, `framepacer.cpp` |
+| `CHIAKI_EXP_PACER_LEGACY` | `1` = the pacer's rules before 2026-12-23 (section 1.2) | off | `framepacer.cpp` |
+| `CHIAKI_EXP_OVERLAY_NOW` | `1` = menu and statistics changes get a picture of their own while video runs (section 1.3); read when the window opens | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_UPSCALER` | libplacebo filter name while Picture filters is on; antiring is then 0.35 for spline16 and 0.6 for others | lanczos | `GetEffectiveUpscaler` |
 | `CHIAKI_EXP_CHROMA_LANCZOS` | `1` = the luma scaler also for chroma; disables CfL | off | `GetEffectiveChromaLanczos` |
 | `CHIAKI_EXP_DEBAND` | `1` on, other values off | on | `GetEffectiveDeband` |
@@ -685,9 +706,10 @@ is starting. The app restarts without the `stream` command it may have been star
 |---|---|---|
 | `CHIAKI_TEST_STORE=1` | Starts the real app with a store of its own (organisation `ChiakiSelfTest`), so settings, logs and caches are never the player's. It is emptied at every start; `CHIAKI_TEST_SETTINGS=<file.ini>` fills it (`[settings]` and the key names of the real store). No console search and no update check. **Always set it when you start the app for a check** | `InTestStore`, `PrepareTestStore` in `settings.cpp`, `main.cpp` |
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row. Together with `CHIAKI_TEST_STORE=1` the app then ends by itself with exit code 0 or 1; `scripts/dev.ps1 test` runs that as `settings-pages`, which also fails on QML errors in the log. It opens a window for a few seconds and needs a GPU, so CI does not run it. With the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
+| `CHIAKI_RENDER_SELFTEST=1` with `CHIAKI_TEST_STORE=1` | Shows grey video frames with uneven gaps for 11 s, changes the overlay meanwhile, and counts the pictures drawn: one per video frame, and the overlay must still be seen. Ends with exit code 0 or 1. `scripts/dev.ps1 test` runs it as `render-count`, last and alone; it opens a window and needs a GPU, so CI does not run it | `startRenderSelfTest` in `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
@@ -775,5 +797,8 @@ Measured and rejected in this fork, so please discuss before re-proposing:
   small network, which sees nine measurements, does gain). A neural net of 2,564 weights was 0.4 dB better than a kernel
   with one table on five clips it had not seen. The present filter gains 0.3 dB on twelve such clips, and the net took
   17 to 24 % more GPU time than the 12 passes.
+- For the frame pacer (simulated 2026-12-23, section 1.2 has the network traces): a hold of up to 20 or 24 ms (24 ms: 57 to
+  76 % fewer gaps over 40 ms, but 4 to 5 ms more delay), three frames waiting (2 to 3 ms more delay, no fewer gaps), one
+  frame waiting (many more left out), and restarting the old clock at once after a gap (2 to 3 ms more delay, less even).
 - Requesting resolutions above 1080p from the console (refused in testing).
 - Requesting bitrates above 120 Mbit/s (the console's real output is variable and far below the target).

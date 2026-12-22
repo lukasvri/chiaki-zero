@@ -248,7 +248,8 @@ private:
 
     void init(Settings *settings, bool exit_app_on_stream_exit = false);
     pl_gpu placeboGpu() const;
-    void update();
+    void startRenderSelfTest();
+    void update(bool for_frame = false);
     void scheduleUpdate(bool force = false);
     void scheduleUpdate(bool force, UpdateRequestReason reason);
     void scheduleBufferedUpdate();
@@ -397,6 +398,7 @@ private:
     const struct pl_filter_config *frame_mixer = nullptr; // with the frame queue only, set once in init()
     QMutex direct_frame_mutex;
     AVFrame *direct_pending_frame = nullptr;
+    qint64 direct_pending_frame_us = 0;
     struct pl_frame direct_frame = {};
     QAtomicInteger<int> direct_frame_reset = 0;
     uint64_t ts_start = 0;
@@ -465,6 +467,7 @@ private:
     QMutex placebo_swapchain_mutex;
     bool render_scheduled = false;
     bool render_pending = false;
+    bool render_pending_for_frame = false; // and only for a new video frame
     QAtomicInteger<int> render_pending_during_cycle = 0;
     QAtomicInteger<int> last_update_request_reason = 0;
     QAtomicInteger<int> queue_stored_frame_pending = 0;
@@ -571,6 +574,10 @@ private:
     qint64 swapchain_start_failure_first_us = 0;
     QAtomicInteger<int> buffered_timer_fired = 0;
     qint64 last_update_us = 0;
+    // GUI thread only, see OverlayWaitUs
+    qint64 last_video_frame_us = 0;
+    QTimer *overlay_update_timer = nullptr; // runs while a change of the overlay waits for a video frame
+    bool overlay_update_now = false; // CHIAKI_EXP_OVERLAY_NOW
     qint64 next_buffered_update_us = 0;
     qint64 last_buffered_interval_us = 0;
     QString renderer_fallback_reason;
