@@ -1,11 +1,12 @@
 name: Release Chiaki-Zero (Windows)
 
-# Builds the complete portable Chiaki-Zero Windows package, tests it, and publishes it as a GitHub Release.
+# Builds the complete Chiaki-Zero Windows package as an installer and as a zip, tests both, and publishes them as a
+# GitHub Release.
 # The release stays a draft until the package is complete, and a published one is never changed: the app offers
 # it to players the moment it is public.
 #
-# Only the zip is published, never the bare chiaki.exe. Versions up to v2.2.0 install any .exe they find over
-# the old one, while the libraries next to it change with every build. Without an .exe they open the download page.
+# Exactly these two files are published, never the bare chiaki.exe. The app updates itself from the zip. Versions up to
+# v2.2.0 put any .exe they find over their own chiaki.exe and start it, and only the installer can handle that.
 
 on:
   push:
@@ -33,6 +34,7 @@ jobs:
       # The scripts use this variable, because text from outside inside ${{ }} would run as part of the script
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
       PACKAGE: Chiaki-Zero-Windows-x64.zip
+      SETUP: Chiaki-Zero-Setup.exe
     defaults:
       run:
         shell: msys2 {0}
@@ -150,33 +152,65 @@ jobs:
       - name: Package complete portable Windows app
         run: bash scripts/package-windows-x64.sh
 
-      - name: Test the packaged app
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q scripts\chiaki-zero.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Test what the installer does to a PC
+        shell: powershell
+        run: scripts\test-installer.ps1
+
+      # The two files that are published, not test versions of them
+      - name: Test the packaged and the installed app
         shell: pwsh
         run: |
           node test/qml/systemadvice.test.mjs
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          $expected = $env:TAG.Substring(1) + '.0'
+          $setup = Get-Item $env:SETUP
+          if ("$($setup.VersionInfo.FileVersion)".Trim() -ne $expected) {
+            Write-Output "::error::The installer has version $($setup.VersionInfo.FileVersion), expected $expected"
+            exit 1
+          }
+          $install = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log' -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            Get-Content setup.log
+            Write-Output "::error::The installer ended with exit code $($install.ExitCode)"
+            exit 1
+          }
+          Expand-Archive $env:PACKAGE unzipped
           # Without the build tools in PATH, so that a library missing from the package is noticed
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          $exe = Get-Item 'Chiaki-Zero-Windows-x64\chiaki.exe'
-          $test = Start-Process $exe.FullName -ArgumentList '--test-stream-profiles' -NoNewWindow -Wait -PassThru
-          if ($test.ExitCode -ne 0) {
-            Write-Output "::error::The packaged chiaki.exe failed its self-test with exit code $($test.ExitCode)"
-            exit 1
-          }
-          # The in-app updater runs the same check on a player's PC and refuses the package if the version is not the tag
-          $start = Start-Process $exe.FullName -ArgumentList '--check-start' -PassThru -NoNewWindow -RedirectStandardOutput version.txt -RedirectStandardError start.err
-          $null = $start.Handle
-          if (-not $start.WaitForExit(60000)) { $start.Kill(); Write-Output "::error::chiaki.exe --check-start did not end"; exit 1 }
-          Get-Content start.err
-          $version = "$(Get-Content version.txt)".Trim()
-          if ($start.ExitCode -ne 0 -or "v$version" -ne $env:TAG) {
-            Write-Output "::error::chiaki.exe --check-start ended with $($start.ExitCode) and version '$version', expected $env:TAG"
-            exit 1
-          }
-          $expected = $env:TAG.Substring(1) + '.0'
-          if ($exe.VersionInfo.FileVersion -ne $expected) {
-            Write-Output "::error::chiaki.exe has version $($exe.VersionInfo.FileVersion), expected $expected"
-            exit 1
+          foreach ($folder in "$PWD\unzipped\Chiaki-Zero-Windows-x64", "$env:LOCALAPPDATA\Programs\Chiaki-Zero") {
+            Write-Output "Testing $folder"
+            foreach ($file in Get-Content Chiaki-Zero-Windows-x64\package-files.txt) {
+              if ((Get-FileHash "$folder\$file").Hash -ne (Get-FileHash "Chiaki-Zero-Windows-x64\$file").Hash) {
+                Write-Output "::error::$file is missing or different in $folder"
+                exit 1
+              }
+            }
+            $exe = Get-Item "$folder\chiaki.exe"
+            $test = Start-Process $exe.FullName -ArgumentList '--test-stream-profiles' -NoNewWindow -Wait -PassThru
+            if ($test.ExitCode -ne 0) {
+              Write-Output "::error::chiaki.exe failed its self-test with exit code $($test.ExitCode)"
+              exit 1
+            }
+            # The in-app updater runs the same check on a player's PC and refuses the package if the version is not the tag
+            $start = Start-Process $exe.FullName -ArgumentList '--check-start' -PassThru -NoNewWindow -RedirectStandardOutput version.txt -RedirectStandardError start.err
+            $null = $start.Handle
+            if (-not $start.WaitForExit(60000)) { $start.Kill(); Write-Output "::error::chiaki.exe --check-start did not end"; exit 1 }
+            Get-Content start.err
+            $version = "$(Get-Content version.txt)".Trim()
+            if ($start.ExitCode -ne 0 -or "v$version" -ne $env:TAG) {
+              Write-Output "::error::chiaki.exe --check-start ended with $($start.ExitCode) and version '$version', expected $env:TAG"
+              exit 1
+            }
+            if ($exe.VersionInfo.FileVersion -ne $expected) {
+              Write-Output "::error::chiaki.exe has version $($exe.VersionInfo.FileVersion), expected $expected"
+              exit 1
+            }
           }
 
       - name: Publish GitHub Release
@@ -184,12 +218,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
-            **Updating from 2.2.0 or older needs one full download:** get `Chiaki-Zero-Windows-x64.zip` below and unzip it to a new folder. Your settings and consoles are kept.
+            **Which file?** `Chiaki-Zero-Setup.exe` installs Chiaki-Zero. `Chiaki-Zero-Windows-x64.zip` is the portable version: unzip it and start `chiaki.exe`.
+
+            **Updating from 2.2.0 or older:** the update button opens the installer. Your settings and consoles are kept.
         run: |
           set -euo pipefail
           draft=$(gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.tagName == env.TAG) | .isDraft')
           case "$draft" in
-            '') gh release create "$TAG" "$PACKAGE" --draft --target "$GITHUB_SHA" --title "Chiaki-Zero $TAG" --notes "$NOTES" --generate-notes ;;
+            '') gh release create "$TAG" "$SETUP" "$PACKAGE" --draft --target "$GITHUB_SHA" --title "Chiaki-Zero $TAG" --notes "$NOTES" --generate-notes ;;
             true) # left by a run that failed, or prepared by hand
               body=$(gh release view "$TAG" --json body --jq .body)
               notes="${NOTES%$'\n'}" # without the line break YAML adds, because GitHub may have removed it
@@ -197,11 +233,11 @@ jobs:
                 body="$notes"$'\n\n'"$body"
               fi
               gh release edit "$TAG" --target "$GITHUB_SHA" --notes "$body"
-              gh release upload "$TAG" "$PACKAGE" --clobber ;;
+              gh release upload "$TAG" "$SETUP" "$PACKAGE" --clobber ;;
             *) echo "::error::$TAG was published in the meantime"; exit 1 ;;
           esac
-          expected="true $PACKAGE:$(stat -c %s "$PACKAGE")"
-          actual=$(gh release view "$TAG" --json isDraft,assets --jq '"\(.isDraft) \([.assets[] | "\(.name):\(.size)"] | join(" "))"')
+          expected="true $SETUP:$(stat -c %s "$SETUP") $PACKAGE:$(stat -c %s "$PACKAGE")"
+          actual=$(gh release view "$TAG" --json isDraft,assets --jq '"\(.isDraft) \([.assets | sort_by(.name)[] | "\(.name):\(.size)"] | join(" "))"')
           if [ "$actual" != "$expected" ]; then
             echo "::error::The draft has '$actual', expected '$expected'. It was not published."
             exit 1

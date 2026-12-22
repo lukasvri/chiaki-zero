@@ -1,7 +1,6 @@
 name: CI
 
-# Build and test gate for this fork. Packaging (installer, dmg, AppImage arm64) is left to
-# build-pr.yaml, which can be started by hand (workflow_dispatch) in this fork.
+# Build and test gate for this fork, with the Windows package and its installer.
 
 on:
   push:
@@ -194,10 +193,29 @@ jobs:
           $version = "$(Get-Content version.txt)".Trim()
           Write-Host "starts, version $version"
 
+      - name: Test the installer
+        shell: powershell
+        run: scripts\test-installer.ps1
+
+      # Compressed like a release, so that a pull request shows the real size and a file that can be tried
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q scripts\chiaki-zero.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - uses: actions/upload-artifact@v7
         with:
           name: Chiaki-Zero-Windows-x64
           path: Chiaki-Zero-Windows-x64.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Chiaki-Zero-Setup
+          path: Chiaki-Zero-Setup.exe
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
