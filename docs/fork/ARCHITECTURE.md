@@ -307,6 +307,8 @@ The renderer re-applies the preset after a profile switch or import.
     later if some old packets still arrive after the outage, because the 500 ms count from the last of them.
   - Side effects: "attempting FEC" lines can appear without real loss, and reordering more than 2 ms late
     counts as loss.
+  - Each gap waits 16 ms from when the first packet behind it arrived, so the waits of several gaps run at the same
+    time. The queue has 1024 places: with fewer, packets that had arrived were pushed out.
   - Tests: `test/takionvideoqueue.c`, suite `/chiaki/takion_video_queue` in `chiaki-unit`.
   - Not yet verified under real packet loss.
 - **`lib/src/frameprocessor.c`:** units that arrive after an FEC rebuild are only counted; missing-unit

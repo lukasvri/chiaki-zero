@@ -28,6 +28,7 @@ typedef struct
 	uint8_t *buf;
 	size_t buf_size;
 	ChiakiTakionAVPacket packet;
+	int64_t arrived_us;
 	bool dispatched; // already handed to cb ahead of order; the entry only keeps its slot
 } VideoQueueEntry;
 
@@ -111,6 +112,23 @@ static void dispatch(ChiakiTakionVideoQueue *q, VideoQueueEntry *e, int64_t now_
 	e->buf = NULL;
 	p->data = NULL;
 	e->dispatched = true;
+}
+
+// When the gap at the head became visible: the arrival of the first packet behind it. A gap that had to wait behind
+// another one has used up that time already, so several gaps in a row don't add up to a long delay.
+static int64_t head_gap_seen_us(ChiakiTakionVideoQueue *q, int64_t now_us)
+{
+	for(uint64_t i = 0; i < q->queue.count; i++)
+	{
+		uint64_t seq;
+		void *user;
+		if(chiaki_reorder_queue_peek(&q->queue, i, &seq, &user))
+		{
+			int64_t arrived_us = ((VideoQueueEntry *)user)->arrived_us;
+			return arrived_us ? arrived_us : 1; // 0 = no gap
+		}
+	}
+	return now_us;
 }
 
 // Rule A: the head is a gap. Hand over queued packets of the gap's own frame (units are placed by unit_index).
@@ -359,9 +377,8 @@ CHIAKI_EXPORT void chiaki_takion_video_queue_flush(ChiakiTakionVideoQueue *q, in
 		// Head slot is missing (packet lost or not yet arrived)
 		if(q->head_wait_start_us == 0)
 		{
-			q->head_wait_start_us = now_us;
+			q->head_wait_start_us = head_gap_seen_us(q, now_us);
 			q->head_wait_seq_num = queue->begin;
-			break;
 		}
 
 		if(now_us - q->head_wait_start_us <= VIDEO_QUEUE_REORDER_TIMEOUT_US)
@@ -448,6 +465,7 @@ CHIAKI_EXPORT void chiaki_takion_video_queue_push(ChiakiTakionVideoQueue *q, Chi
 	e->buf = buf;
 	e->buf_size = buf_size;
 	e->packet = *packet;
+	e->arrived_us = now_us;
 	e->dispatched = false;
 
 	chiaki_reorder_queue_push(&q->queue, packet->packet_index, e);

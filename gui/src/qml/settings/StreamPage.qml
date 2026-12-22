@@ -386,7 +386,7 @@ SettingsPage {
                 AppButton {
                     visible: AbrText.hasStored(Chiaki.settings, page.loc)
                     kind: "tertiary"
-                    text: qsTr("Forget")
+                    text: AbrText.forgetText(Chiaki.settings, page.loc)
                     onClicked: Chiaki.settings.forgetAdaptiveBitrate(page.loc)
                 }
                 C.CheckBox {

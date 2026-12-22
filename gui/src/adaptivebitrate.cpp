@@ -383,6 +383,10 @@ void AbrSampler::tick(quint64 rx, quint64 lost, int fec, double mbps)
 
 void AbrSampler::interrupted()
 {
+	// The last kDropLast samples belong to the outage, also those from the start of the stream. Called every tick
+	// while reconnecting, so only once.
+	if(!early_done)
+		early.resize(qMax<qsizetype>(0, early.size() - (kDropLast - tail.size())));
 	tail.clear();
 	have_base = false;
 	seen = 0;
@@ -461,6 +465,29 @@ bool AbrSelfTest()
 		all &= Report("f", d.kind == AbrDecision::NoChange && d.rate_episodes == 0
 			&& (d.reason == QLatin1String("loss not linked to bitrate") || d.reason == QLatin1String("isolated bursts ignored")),
 			Describe(d));
+	}
+	{
+		// v: the connection is lost at second 11, after 4 bad seconds, and comes back clean: the outage does not count
+		AbrSampler sampler;
+		quint64 rx = 0, lost = 0;
+		for(int i = 0; i <= 11; i++)
+		{
+			rx += 1000;
+			lost += i > 7 ? 200 : 0;
+			sampler.tick(rx, lost, 0, 18.0);
+		}
+		for(int i = 0; i < 3; i++)
+			sampler.interrupted();
+		rx = 0;
+		for(int i = 0; i <= 40; i++)
+			sampler.tick(rx += 1000, 0, 0, 18.0);
+		AbrInputs in;
+		in.s = sampler.counted;
+		in.early = sampler.early;
+		in.cap_kbps = 50000;
+		in.used_kbps = 20000;
+		const AbrDecision d = AbrEvaluate(in);
+		all &= Report("v", !in.early.isEmpty() && d.kind == AbrDecision::NoChange, Describe(d));
 	}
 	{
 		// g: stored state validity at session start

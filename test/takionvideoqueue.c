@@ -689,6 +689,33 @@ static MunitResult test_two_holes(const MunitParameter params[], void *user)
 	return MUNIT_OK;
 }
 
+static void mod_many_holes(Sim *s)
+{
+	for(int u = 5; u < 60; u += 10)
+		lose(s, 1, u);
+}
+
+// Six separate packets of one frame are lost, more than its 4 FEC units can replace. Their waits run at the same
+// time, not one after another: the frames behind it must not come later than they arrive.
+static MunitResult test_many_holes(const MunitParameter params[], void *user)
+{
+	static const Cfg cfg = { .S = 60, .R = 4, .pi0 = 100, .fi0 = 1, .interval = 16667, .spacing = 50, .frames = 5 };
+	for(int legacy = 0; legacy < 2; legacy++)
+	{
+		Sim *s = run(&cfg, mod_many_holes, legacy, 300000);
+		munit_assert_uint64(s->q.dropped, ==, 0);
+		munit_assert_int(find_ev(s, 2)->result, ==, RES_FAIL);
+		for(int frame = 3; frame <= 5; frame++)
+		{
+			FlushEv *e = find_ev(s, frame);
+			munit_assert_int(e->result, ==, RES_OK);
+			munit_assert_int64(e->t, <=, 1000 + (frame - 1) * cfg.interval + 63 * cfg.spacing);
+		}
+		sim_free(s);
+	}
+	return MUNIT_OK;
+}
+
 static MunitResult test_duplicate(const MunitParameter params[], void *user)
 {
 	Cfg c3 = cfg_default;
@@ -1032,6 +1059,7 @@ MunitTest tests_takion_video_queue[] = {
 	TEST("/seq_wrap", test_seq_wrap),
 	TEST("/queue_overflow", test_queue_overflow),
 	TEST("/two_holes", test_two_holes),
+	TEST("/many_holes", test_many_holes),
 	TEST("/duplicate", test_duplicate),
 	TEST("/burst_across_frames", test_burst_across_frames),
 	TEST("/outage", test_outage),

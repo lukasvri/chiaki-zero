@@ -939,7 +939,7 @@ FocusScope {
                             }
                             ActionButton {
                                 visible: streamTab.ps5 && AbrText.hasStored(Chiaki.settings, streamTab.loc)
-                                text: qsTr("Forget the lowered bitrate")
+                                text: AbrText.forgetText(Chiaki.settings, streamTab.loc)
                                 onClicked: Chiaki.settings.forgetAdaptiveBitrate(streamTab.loc)
                             }
                         }

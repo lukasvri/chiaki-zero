@@ -3125,6 +3125,14 @@ QmlBackend::DisplayServer QmlBackend::displayServerVia(const QString &id, const 
                 : (server.discovered ? server.discovery_host.host_name : server.registered_host.GetServerNickname());
             if (!server.IsPS5() && settings->GetPS4RegisteredHostsRegistered() != 1)
                 return {};
+            // Two consoles with the same name: don't guess which one is meant.
+            int linked = 0, devices = 0;
+            for (const auto &host : settings->GetRegisteredHosts())
+                linked += host.GetServerNickname() == name;
+            for (const auto &device : psn_devices_raw)
+                devices += device.toMap().value("name").toString() == name;
+            if (linked > 1 || devices > 1)
+                return {};
             int matches = 0;
             for (const auto &host : psn_hosts) {
                 if (host.GetName() != name)
@@ -3133,7 +3141,7 @@ QmlBackend::DisplayServer QmlBackend::displayServerVia(const QString &id, const 
                 server.psn_host = host;
             }
             if (matches != 1)
-                return {}; // two consoles with the same name: don't guess
+                return {};
             server.duid = server.psn_host.GetDuid();
             server.psn_only = true;
             server.discovered = false;
@@ -3188,7 +3196,11 @@ QVariantMap QmlBackend::connectRoutes(const QString &id) const
         m["psn"] = displayServerVia(id, QStringLiteral("psn")).valid ? QStringLiteral("ready") : QStringLiteral("missing");
     const DisplayServer direct = displayServerVia(id, QStringLiteral("address"));
     if (direct.valid && !direct.GetHostAddr().isEmpty())
-        m["address"] = Settings::RouteKind(direct.GetHostAddr(), Settings::RouteSource(direct.GetHostAddr()));
+    {
+        const QString kind = Settings::RouteKind(direct.GetHostAddr(), Settings::RouteSource(direct.GetHostAddr()));
+        // A private address may belong to another network, unless the console answers there.
+        m["address"] = kind == QLatin1String("lan") && !direct.discovered ? QStringLiteral("saved") : kind;
+    }
     bool on = false;
     const auto addresses = QNetworkInterface::allAddresses();
     for (const auto &address : addresses)
@@ -3212,6 +3224,18 @@ void QmlBackend::connectToHostVia(const QString &id, const QString &route)
         return;
     }
     const DisplayServer card = displayServerById(id);
+    if (route == QLatin1String("address") && card.registered && id == last_connect_id && !last_connect_address.isEmpty()) {
+        // Try again right after a lost stream: the search has not found the console again yet, but its address is known.
+        DisplayServer again;
+        again.valid = true;
+        again.registered = true;
+        again.registered_host = card.registered_host;
+        again.manual_host = ManualHost(-1, last_connect_address, true, card.registered_host.GetServerMAC());
+        again.id = id;
+        again.route = route;
+        connectToServer(again, QString());
+        return;
+    }
     const QString name = card.valid ? displayNameOf(card) : tr("The console");
     qCWarning(chiakiGui).noquote() << "connectToHostVia: no way to" << id << "over" << route;
     if (route == QLatin1String("psn"))
@@ -3261,6 +3285,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
     psn_reconnect_tries = 0;
     last_connect_id = server.id;
     last_connect_route = server.route;
+    last_connect_address = server.psn_only ? QString() : server.GetHostAddr();
     current_host_id = server.id;
     current_host_ps5 = server.IsPS5();
     current_host_name = displayNameOf(server);

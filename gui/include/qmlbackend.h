@@ -554,6 +554,7 @@ private:
     int countdown_left = 0;
     QString last_connect_id;                    // retryLastConnect()
     QString last_connect_route;                 // the route chosen for it (DisplayServer::route)
+    QString last_connect_address;               // empty over PSN
     QString current_host_id, current_host_name; // the console the current connect / session is for
     bool current_host_ps5 = true;
     bool reconnecting_session = false;

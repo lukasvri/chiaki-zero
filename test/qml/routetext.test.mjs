@@ -15,14 +15,15 @@ const cases = [
     ["not linked", null, []],
     ["unknown console", { psn: "", address: "", tailscale: "on" }, []],
     ["answers over Tailscale", { psn: "ready", address: "tailscale", tailscale: "on" }, [PSN, "Play over Tailscale"]],
-    ["at home", { psn: "ready", address: "lan", tailscale: "on" }, [PSN, "Play over the local network"]],
-    ["public address", { psn: "ready", address: "internet", tailscale: "" }, [PSN, "Play over the saved address"]],
+    ["at home", { psn: "ready", address: "lan", tailscale: "on" }, [PSN, "Play over local network"]],
+    ["public address", { psn: "ready", address: "internet", tailscale: "" }, [PSN, "Play over saved address"]],
     ["only PSN, Tailscale on", { psn: "ready", address: "", tailscale: "on" }, [PSN, "Add Tailscale address…"]],
     ["only PSN, Tailscale off", { psn: "ready", address: "", tailscale: "off" }, [PSN, "Open Tailscale…"]],
-    ["saved home address, Tailscale off", { psn: "ready", address: "lan", tailscale: "off" }, [PSN, "Play over the local network", "Open Tailscale…"]],
+    ["saved home address, Tailscale off", { psn: "ready", address: "saved", tailscale: "off" }, [PSN, "Play over saved address", "Open Tailscale…"]],
+    ["saved Tailscale address, Tailscale off", { psn: "ready", address: "tailscale", tailscale: "off" }, [PSN, "Play over Tailscale", "Open Tailscale…"]],
     ["no Tailscale on the PC", { psn: "ready", address: "", tailscale: "" }, [PSN]],
     ["signed out", { psn: "signIn", address: "tailscale", tailscale: "on" }, ["Sign in to play over PSN…", "Play over Tailscale"]],
-    ["not on the account: the click explains it", { psn: "missing", address: "lan", tailscale: "" }, [PSN, "Play over the local network"]]
+    ["not on the account: the click explains it", { psn: "missing", address: "lan", tailscale: "" }, [PSN, "Play over local network"]]
 ];
 let failed = 0;
 for (const [name, routes, want] of cases) {

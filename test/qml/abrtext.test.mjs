@@ -20,7 +20,7 @@ if (!String.prototype.arg) {
     };
 }
 const Qt = { formatDate: (d) => d.toISOString().slice(0, 10) };
-const A = new Function("qsTranslate", "Qt", src + "\nreturn { status, shortStatus, hasStored, startKbps };")((_ctx, s) => s, Qt);
+const A = new Function("qsTranslate", "Qt", src + "\nreturn { status, shortStatus, hasStored, startKbps, forgetText };")((_ctx, s) => s, Qt);
 
 let failed = 0;
 function test(name, fn) {
@@ -74,6 +74,10 @@ test("a value that no longer counts starts over", () => {
         assert.match(A.status(s, "away"), /20 Mbps/);
         assert.match(A.shortStatus(s, "away"), /asking 20 of/);
     }
+});
+test("the button that forgets the value says where the next stream starts", () => {
+    assert.equal(A.forgetText(away({ kbps: 43940, reason: "raised after a clean stream" }), "away"), "Start over at 20 Mbps");
+    assert.equal(A.forgetText(home, "home"), "Start over at 120 Mbps");
 });
 test("Home starts at the maximum", () => {
     assert.match(A.status(home, "home"), /asks for the maximum 120 Mbps/);

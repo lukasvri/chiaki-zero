@@ -64,7 +64,12 @@ function storedUsable(i) {
     return true;
 }
 
-// True when a lowered value is stored for this place (valid or not): "Forget" makes sense.
+// The button that forgets the stored value says what the next stream asks for then.
+function forgetText(settings, loc) {
+    return settings ? qsTranslate("AbrText", "Start over at %1 Mbps").arg(mbps(startKbps(loc, info(settings, loc).cap))) : "";
+}
+
+// True when a value below the maximum is stored for this place (valid or not): starting over makes sense.
 function hasStored(settings, loc) {
     if (!settings)
         return false;

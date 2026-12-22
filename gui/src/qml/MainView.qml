@@ -834,8 +834,10 @@ Pane {
         }
         AppMenuItem {
             text: RouteText.psnText(cardMenu.routes)
-            visible: text !== ""
-            height: visible ? implicitHeight : 0
+            readonly property bool shown: text !== ""
+            visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
+            height: shown ? implicitHeight : 0
             onTriggered: {
                 if (cardMenu.routes.psn === "signIn")
                     root.showSignIn("settings");
@@ -845,14 +847,18 @@ Pane {
         }
         AppMenuItem {
             text: RouteText.addressText(cardMenu.routes)
-            visible: text !== ""
-            height: visible ? implicitHeight : 0
+            readonly property bool shown: text !== ""
+            visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
+            height: shown ? implicitHeight : 0
             onTriggered: Chiaki.connectToHostVia(cardMenu.host.hostId, "address")
         }
         AppMenuItem {
             text: RouteText.tailscaleText(cardMenu.routes)
-            visible: text !== ""
-            height: visible ? implicitHeight : 0
+            readonly property bool shown: text !== ""
+            visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
+            height: shown ? implicitHeight : 0
             onTriggered: {
                 if (cardMenu.routes.tailscale === "off")
                     Chiaki.openTailscale();
@@ -863,6 +869,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canWake
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: qsTr("Wake up")
             onTriggered: home.wakeAction(cardMenu.host)
@@ -870,6 +877,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.registered
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: cardMenu.hasHost && cardMenu.host.consolePinSet ? qsTr("Change login passcode…") : qsTr("Login passcode…")
             onTriggered: root.showConsolePin(cardMenu.host.hostId)
@@ -881,6 +889,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: home.steamShortcutAvailable
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: qsTr("Create Steam shortcut…")
             onTriggered: root.showSteamShortcutDialog(false)
@@ -892,6 +901,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canHide && !cardMenu.host.canDelete
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: qsTr("Hide console…")
             onTriggered: home.removeAction(cardMenu.host)
@@ -899,6 +909,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canDelete
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             danger: true
             text: cardMenu.hasHost && cardMenu.host.registered ? qsTr("Delete console…") : qsTr("Remove saved address…")
