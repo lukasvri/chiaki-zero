@@ -28,7 +28,7 @@ function entry(key, loc) {
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
     case "upscaling":
         return { title: qsTranslate("SettingText", "Upscaling"),
-                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to fit your screen. Fast: lightest and coolest. Balanced: sharp ZeroWave-43 picture with low GPU load (recommended). Best: extra fine texture detail on 1440p and 4K screens for slightly more GPU use."),
+                 help: qsTranslate("SettingText", "How the 1080p stream is enlarged to fit your screen. Fast: lightest and coolest. Balanced: sharp ZeroWave-43 picture with low GPU load (recommended). Best: a sharper base filter for slightly more GPU use, almost the same picture with ZeroWave at 50 % sharpness."),
                  recommended: qsTranslate("SettingText", "Balanced") };
     // Fast, Balanced and Best. The default lives only in gui/src/settings.cpp (kUpscaleSharpnessDefault);
     // the UI shows it via Chiaki.settings.upscaleSharpnessDefault, so there is no "recommended" text here.
@@ -41,7 +41,7 @@ function entry(key, loc) {
                  recommended: qsTranslate("SettingText", "On") };
     case "scalingFilter":
         return { title: qsTranslate("SettingText", "Scaling style"),
-                 help: qsTranslate("SettingText", "Smooth is light and clean (recommended). Crisp brings out the finest 1440p details. Soft smooths angled lines at higher GPU cost."),
+                 help: qsTranslate("SettingText", "Smooth is light and clean (recommended). Crisp is sharper. Soft smooths angled lines at higher GPU cost. With ZeroWave at 50 % sharpness you will hardly see a difference."),
                  recommended: qsTranslate("SettingText", "Smooth") };
     case "vsync":
         return { title: qsTranslate("SettingText", "VSync"),

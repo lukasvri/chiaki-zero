@@ -91,7 +91,7 @@ SettingsPage {
                 switch (Chiaki.settings.videoPreset) {
                 case 0: return qsTr("Fast: lightest on your GPU and battery. Keeps laptops cool and quiet with a slightly softer picture.");
                 case 3: return qsTr("Balanced: sharp 1440p picture with ZeroWave-43, clean colours, and smooth dark skies while staying cool and quiet.");
-                case 4: return qsTr("Best: uses a sharper base filter before ZeroWave-43 for maximum fine detail (grass, textures, text) on 1440p and 4K screens, at slightly higher GPU load.");
+                case 4: return qsTr("Best: a sharper base filter under the detail filter, at slightly higher GPU load. With ZeroWave at 50 % sharpness it looks almost the same as Balanced.");
                 case 5: return qsTr("Custom: full manual renderer controls for advanced users.");
                 default: return SettingText.help("upscaling");
                 }
@@ -249,7 +249,7 @@ SettingsPage {
                 visible: [3, 4].indexOf(Chiaki.settings.videoPreset) >= 0 && Chiaki.settings.upscaleSharpness > 0
                 title: qsTr("Detail filter")
                 help: Chiaki.settings.sharpenMode === "zerowave"
-                    ? qsTr("ZeroWave: restores real 1440p texture detail while keeping PS5 menus and text clean (recommended).")
+                    ? qsTr("ZeroWave: rebuilds the enlarged picture with a filter made from game video. Closer to a real 1440p picture than Classic in our tests (recommended).")
                     : qsTr("Classic: lighter edge sharpening with minimal GPU load.")
                 applies: "live"
                 overrideKey: "CHIAKI_EXP_SHARPEN_MODE"

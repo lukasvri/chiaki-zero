@@ -32,6 +32,8 @@ Third-party parts are listed in `THIRD-PARTY.md`.
 - Render presets Fast / Balanced / Best / Custom, sharpness slider, picture modes.
 - New shaders: RCAS with edge gate and overshoot clamp (from AMD FSR 1, MIT) and chroma-from-luma
   chroma upscaling (based on Artoriuz's CfL_Prediction, MIT).
+- New shader ZeroWave-43 (MIT, own work), the default detail filter: a direction-aware upscaling kernel fitted on
+  game video, with its own path for HDR10. `scripts/zerowave/` fits and measures it.
 - Deband in Balanced; BT.1886 target for SDR streams (switchable).
 - Windows: display refresh-rate matching during a stream; sleep block during a session.
 

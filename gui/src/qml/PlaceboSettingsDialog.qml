@@ -214,7 +214,7 @@ DialogView {
                         Layout.maximumWidth: Math.round(900 * Theme.s)
                         wrapMode: Text.WordWrap
                         color: Theme.accent
-                        text: qsTr("These settings are used only with the Custom picture profile. For normal play, Balanced or Best with ZeroWave gives sharper 1440p detail with lower GPU load.")
+                        text: qsTr("These settings are used only with the Custom picture profile. For normal play, use Balanced with ZeroWave.")
                     }
 
                     Label {

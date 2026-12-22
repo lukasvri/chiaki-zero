@@ -87,7 +87,7 @@ function upscaling(sys) {
                  reason: qsTranslate("SystemAdvice", "Steam Deck: the screen is smaller than the 1080p stream, so Fast looks the same and saves battery.") };
     if (s.displayHeight >= 2160 && dedicatedGpu(s))
         return { value: 4, text: qsTranslate("SystemAdvice", "Best"),
-                 reason: qsTranslate("SystemAdvice", "A 4K display doubles the stream's size; %1 has the headroom for the sharpest filter.").arg(vendorName(s.gpuVendor)) };
+                 reason: qsTranslate("SystemAdvice", "A 4K display doubles the stream's size; %1 has the headroom for the sharper base filter.").arg(vendorName(s.gpuVendor)) };
     if (s.displayHeight > 1080)
         return { value: 3, text: qsTranslate("SystemAdvice", "Balanced"),
                  reason: qsTranslate("SystemAdvice", "Enlarges the 1080p stream to your %1 display with sharper edges, light enough for integrated GPUs.").arg(s.displayWidth + "×" + s.displayHeight) };

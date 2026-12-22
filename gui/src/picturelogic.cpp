@@ -8,6 +8,11 @@
 #include <QCoreApplication>
 #include <QFile>
 
+#include <libplacebo/dummy.h>
+#include <libplacebo/shaders/custom.h>
+
+#include <cstdio>
+
 bool RefreshFits(unsigned int hz, unsigned int fps)
 {
 	return fps > 0 && hz > 1 && (hz % fps == 0 || (hz + 1) % fps == 0);
@@ -268,6 +273,25 @@ static bool VideoPathSelfTest()
 	return all;
 }
 
+// Whether libplacebo accepts a shader file. Its dummy GPU needs no graphics driver. It knows only texture formats that are
+// uploaded as they are: "rgba16f" is missing, for which Vulkan would first have to compile a compute shader.
+static bool ShaderParses(const QString &shader)
+{
+	struct pl_log_params log_params = {};
+	log_params.log_cb = pl_log_simple;
+	log_params.log_priv = stderr;
+	log_params.log_level = PL_LOG_WARN;
+	pl_log log = pl_log_create(PL_API_VER, &log_params);
+	pl_gpu gpu = pl_gpu_dummy_create(log, nullptr);
+	const QByteArray text = shader.toUtf8();
+	const struct pl_hook *hook = gpu ? pl_mpv_user_shader_parse(gpu, text.constData(), static_cast<size_t>(text.size())) : nullptr;
+	const bool ok = hook != nullptr;
+	pl_mpv_user_shader_destroy(&hook);
+	pl_gpu_dummy_destroy(&gpu);
+	pl_log_destroy(&log);
+	return ok;
+}
+
 static bool DetailFilterSelfTest()
 {
 	using D = DetailFilter;
@@ -326,9 +350,31 @@ static bool DetailFilterSelfTest()
 	const QString native = ZeroWaveNativeShader(zerowave);
 	const bool shader_ok = native.count(QLatin1String("//!HOOK ")) == 1 && native.contains(QLatin1String("//!HOOK OUTPUT\n"))
 		&& !native.contains(QLatin1String("//!WHEN")) && native.count(QLatin1String("#define SHARPNESS ")) == 1
+		&& !native.contains(QLatin1String("//!TEXTURE"))
 		&& zerowave.contains(native.mid(native.indexOf(QLatin1String("//!DESC")))) && ZeroWaveNativeShader(QString()).isEmpty();
 	CHIAKI_LOGI(NULL, "Picture selftest detail filter, 1:1 shader is one output pass: %s", shader_ok ? "PASS" : "FAIL");
-	return all && label_ok && shader_ok;
+
+	// DetailFilterFor repeats this rule: the last pass runs when the picture is not enlarged, the others when it is
+	const QStringList passes = zerowave.split(QStringLiteral("//!HOOK ")).mid(1);
+	const QString enlarged = QStringLiteral("//!WHEN OUTPUT.w MAIN.w > OUTPUT.h MAIN.h > *");
+	bool when_ok = passes.size() >= 2;
+	for (qsizetype i = 0; i < passes.size(); i++)
+		when_ok = when_ok && passes[i].contains(enlarged + (i + 1 < passes.size() ? QStringLiteral("\n") : QStringLiteral(" !\n")));
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, ZeroWave passes run at the right size: %s", when_ok ? "PASS" : "FAIL");
+
+	// Zoomed in, the picture on screen starts between two source pixels. Without the offset the kernel puts the brightness
+	// up to a pixel beside the colours.
+	const bool zoom_ok = zerowave.contains(QLatin1String("HOOKED_pos * input_size + tex_offset"));
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, ZeroWave follows the zoom: %s", zoom_ok ? "PASS" : "FAIL");
+
+	// 0.0 is the slider at 100 %, where the render code can use the file as it is
+	const qsizetype strengths = zerowave.count(QLatin1String("#define SHARPNESS "));
+	const bool strength_ok = strengths >= 2 && zerowave.count(QLatin1String("#define SHARPNESS 0.0\n")) == strengths;
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, ZeroWave file has full strength: %s", strength_ok ? "PASS" : "FAIL");
+
+	const bool parse_ok = ShaderParses(zerowave) && ShaderParses(native);
+	CHIAKI_LOGI(NULL, "Picture selftest detail filter, libplacebo parses ZeroWave: %s", parse_ok ? "PASS" : "FAIL");
+	return all && label_ok && shader_ok && when_ok && zoom_ok && strength_ok && parse_ok;
 }
 
 static bool RestartEnvironmentSelfTest()

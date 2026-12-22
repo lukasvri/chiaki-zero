@@ -2601,9 +2601,9 @@ static int sharpenModeToIdx(const QString &mode)
     return 0;
 }
 
-// Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the Balanced
-// sharpness slider's substituted RCAS.glsl text parses at its end points and the middle. CPU-only parse:
-// RCAS has no //!TEXTURE or //!BUFFER, so no GPU objects are created and nothing is compiled.
+// Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the shader text of a
+// detail filter with the slider's value in it parses at the end points and the middle. Nothing is compiled. The
+// only GPU objects are the two small weight textures of ZeroWave-43, created and destroyed with each hook.
 static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default_rcas, DetailFilter filter)
 {
     bool all_ok = gpu != nullptr && default_rcas != nullptr;
@@ -8538,10 +8538,12 @@ void QmlMainWindow::render()
     if (sw_frame.color_repr.alpha == PL_ALPHA_NONE)
         params.background_transparency = 0.0;
 
-    // Balanced sharpness slider: rebuild the Balanced-only RCAS hook here, on the render thread between frames,
-    // when the (debounced) percent changed. CPU-only parse (~3 KB text, no GPU objects); the first frame using a
-    // new value compiles one shader (pl_cache keeps it across runs). 100 % uses the original rcas_hook, so the
-    // default is byte-identical to the old behaviour. Fast, Balanced and Best all use the slider.
+    // Sharpness slider (Fast, Balanced and Best): rebuild the detail hook here, on the render thread between frames,
+    // when the (debounced) percent changed. Until the first rebuild rcas_hook is used, which is the filter at 100 %.
+    // Cost: parsing the text, for ZeroWave-43 also uploading its two 1 KB weight textures (0.04 ms with Vulkan and 0.08 ms
+    // with OpenGL on an RTX 3070), and compiling one shader in the first frame with a new value (pl_cache keeps it
+    // across runs). The old hook may go while the GPU still draws with it: libplacebo (Vulkan) and the driver (OpenGL)
+    // keep its textures until then, and with OpenGL libplacebo makes the context current by itself.
     // Which filter it is depends on the preset and on whether the picture is enlarged, so it can change while the
     // window is resized. Picture modes 1 and 2 use no filter.
     const bool preset_uses_slider = presetUsesSlider(video_preset);

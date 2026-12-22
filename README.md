@@ -20,7 +20,7 @@
 | What matters when playing | **Chiaki-Zero** | Standard `chiaki-ng` | **PXPlay (PC)** |
 |---|---|---|---|
 | **Price** | **Free** (open source) | Free (open source) | Paid (€12.99 one-time) |
-| **Picture sharpness on 1440p / 4K screens** | **Best** (built-in **ZeroWave-43** keeps games sharp and menus clean) | Basic scaling | Good (FSR 1.0) |
+| **Picture sharpness on 1440p / 4K screens** | **ZeroWave-43**, an upscaling filter made from real game video | Basic scaling | FSR 1.0 |
 | **Ease of use** | **Plug & play** with simple choices + automatic "This PC" tips | Technical menus and jargon | Clean, manual tweaks |
 | **Input lag & smoothness** | **Ultra-low delay**, smooth 60 fps pacing, auto 120 Hz screen match | Occasional micro-stutter on 144 Hz screens | Smooth pacing |
 | **Sound sync** | **Tightly synced** with video, no sudden cutouts | Can lag slightly behind video | Good |
@@ -33,13 +33,13 @@
 
 ## See the Difference: ZeroWave-43
 
-PS5 Remote Play streams at 1080p, which often looks soft or blurry on modern 1440p and 4K monitors. **ZeroWave-43** restores fine textures like grass, foliage, and sharp edges in real time while keeping PS5 text, menus, and dark night skies clean and natural.
+PS5 Remote Play streams at 1080p, which often looks soft on 1440p and 4K monitors. **ZeroWave-43** enlarges the picture in real time with a filter made from real game video. In our test with clips from ten games and two films, the result was closer to the full-size original than with standard scaling: about 2 to 9 points higher on VMAF NEG, a measure of picture quality from 0 to 100 ([how we tested](scripts/zerowave/README.md)). It cannot bring back detail that is not in the 1080p stream.
 
 <p align="center">
-  <img src="docs/assets/zerowave43-comparison.png" alt="4x zoomed comparison: Native 1440p vs Standard Scaling vs ZeroWave-43" width="100%" />
+  <img src="docs/assets/zerowave43-comparison.png" alt="4x zoomed comparison: original, standard scaling, ZeroWave-43" width="100%" />
 </p>
 
-*Left: Native 1440p · Middle: Standard scaling (blurry edges and menus) · Right: **ZeroWave-43** from a 1080p stream.*
+*Left: original · Middle: standard scaling · Right: **ZeroWave-43**, both from a picture made smaller by as much as 1080p is smaller than 1440p, and compressed like a 50 Mbps stream. Zoomed in 4 times. Picture: [Big Buck Bunny](https://peach.blender.org), © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ---
 

@@ -12,7 +12,7 @@ On other systems the upstream code path is used unless stated otherwise.
 
 | Area | New files | Heavily changed upstream files |
 |---|---|---|
-| Render / picture | `gui/res/shaders/ZeroWave43.glsl`, `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl`, `gui/src/picturelogic.cpp` (testable decisions: detail filter, video path text, refresh rate, Vulkan start) | `gui/src/qmlmainwindow.cpp` (render chain, presets, picture modes, log lines), `gui/include/qmlmainwindow.h` |
+| Render / picture | `gui/res/shaders/ZeroWave43.glsl`, `gui/res/shaders/RCAS.glsl`, `gui/res/shaders/CfL.glsl`, `gui/src/picturelogic.cpp` (testable decisions: detail filter, video path text, refresh rate, Vulkan start), `scripts/zerowave/` (makes and measures the numbers in ZeroWave-43) | `gui/src/qmlmainwindow.cpp` (render chain, presets, picture modes, log lines), `gui/include/qmlmainwindow.h` |
 | Decode / zero-copy | `gui/src/d3d11vkbridge.cpp`, `gui/include/d3d11vkbridge.h` | `gui/src/qmlbackend.cpp` (decoder choice), `lib/src/ffmpegdecoder.c` |
 | Pacing / stats | `gui/src/framepacer.cpp`, `gui/include/framepacer.h`, `gui/include/pipelinestats.h` | `gui/src/qmlbackend.cpp` |
 | Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
@@ -109,11 +109,13 @@ console --UDP/Takion--> lib/src/takion.c
 
 The costs are from the time when RCAS was the only detail filter. The cost of ZeroWave-43, the default filter of
 Balanced and Best, has not been measured on an integrated GPU. `CHIAKI_EXP_GPU_PASSES=1` logs it on a live stream.
+On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 ms), measured offline with
+`scripts/zerowave/compare.py gpu` while other programs used the PC too.
 
 - **Detail filter** (`DetailFilterFor` in `gui/src/picturelogic.cpp`, setting `settings/sharpen_mode`:
   `zerowave` (default) or `rcas`, shown as "Classic"). `render()` rebuilds the hook when the choice changes:
   - Fast, or Classic: RCAS. Sharpness 0 %: no filter.
-  - The picture is enlarged in both directions: the whole of `ZeroWave43.glsl` (12 passes).
+  - The picture is enlarged in both directions: the whole of `ZeroWave43.glsl` (3 passes: luma, edge direction, kernel).
   - Not enlarged (1080p window or smaller): only the last pass of that file has work to do, shown as "ZeroWave 1:1
     detail". For an SDR stream whose transfer curve differs from the screen's, that pass is cut out by
     `ZeroWaveNativeShader` and runs alone: 3 GPU passes instead of 6 at 1:1, and the same picture to within
@@ -121,6 +123,21 @@ Balanced and Best, has not been measured on an integrated GPU. `CHIAKI_EXP_GPU_P
   - Otherwise (HDR, the same curve on both sides as with `CHIAKI_EXP_SDR_PASSTHROUGH=1`, or stretched in one
     direction only) the whole file stays. Its LINEAR stage also clips colours below black and makes libplacebo scale
     HDR in linear light. Without it coloured edges differ by up to 18 of 1023 steps, and stretched HDR far more.
+- **ZeroWave-43** (`gui/res/shaders/ZeroWave43.glsl`, MIT). Its header explains the passes. What matters elsewhere:
+  - The kernel makes the brightness of every pixel from the stream's own pixels. The preset's scaler still makes the
+    colours, which the filter then sharpens a little. At 50 % sharpness its brightness is not used at all, so Balanced
+    and Best then give nearly the same picture. At other strengths it is mixed in.
+  - HDR10 (PQ) has its own path in the shader (`ZW_PQ`): any hook on LINEAR makes libplacebo scale HDR in linear light,
+    which rings and shifts colours. There the filter makes the colours and the plain brightness from the stream itself, in PQ.
+  - Its two weight tables are `//!TEXTURE`s, so parsing the file creates two textures of 1 KB on the GPU, and every
+    rebuild of the hook makes new ones. The 1:1 pass on its own has none. The format has to stay `rgba16hf`: for `rgba16f`
+    libplacebo compiles a compute shader on Vulkan first, and the first hook took 265 ms on an RTX 3070. With `rgba16hf`
+    it takes 1 ms, and each later one 0.04 ms (measured with one table).
+  - The hook may be destroyed while the GPU still draws with it: libplacebo counts the references of a texture on
+    Vulkan. `~QmlMainWindow` destroys the hooks before the GPU device. An offscreen test with 200 rebuilds between
+    unfinished frames gave no errors with Vulkan (also with its validation layer) and OpenGL.
+  - The tables, and the small network that mixes them for each pixel, are fitted by `scripts/zerowave/fit.py`. Results
+    and limits are in `scripts/zerowave/README.md`.
 - **Scaler cache.** Balanced and Best read atomics filled by `refreshBalancedScalerCache()` on the GUI
   thread (`balanced_upscaler_cfg`, `balanced_chroma_lanczos`, `balanced_deband`,
   `balanced_sharpness_pct`). Slider changes are debounced by 250 ms.
@@ -616,7 +633,7 @@ is starting. The app restarts without the `stream` command it may have been star
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row; with the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, log sanitizer, player texts and errors, device choice, the notice about a new version, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
@@ -698,5 +715,11 @@ Measured and rejected in this fork, so please discuss before re-proposing:
 - Neural or AI upscalers (several ms of added latency for a difference that was not visible in blind
   tests), temporal upscaling and home-made frame generation, FSR 1 / FSRCNNX and the libplacebo
   `high_quality` preset as the default chain.
+- For ZeroWave-43 (`scripts/zerowave/README.md` has the numbers): the earlier back-projection and edge-shock passes (12
+  passes, slower and further from the original than the fitted kernel), a kernel fitted only on sharply scaled pictures
+  (better on those, clearly worse on soft ones), and adapting the kernel to one measure of local sharpness (no gain; the
+  small network, which sees nine measurements, does gain). A neural net of 2,564 weights was 0.4 dB better than a kernel
+  with one table on five clips it had not seen. The present filter gains 0.3 dB on twelve such clips, and the net took
+  17 to 24 % more GPU time than the 12 passes.
 - Requesting resolutions above 1080p from the console (refused in testing).
 - Requesting bitrates above 120 Mbit/s (the console's real output is variable and far below the target).

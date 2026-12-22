@@ -1077,7 +1077,7 @@ FocusScope {
                                 switch (Chiaki.settings.videoPreset) {
                                 case 0: return qsTr("Fast: lightest on your GPU and battery, slightly softer picture");
                                 case 3: return qsTr("Balanced: sharp ZeroWave-43 picture, clean colours, cool and quiet (recommended)");
-                                case 4: return qsTr("Best: sharper base filter + ZeroWave-43 for maximum fine detail, slightly more GPU load");
+                                case 4: return qsTr("Best: sharper base filter, slightly more GPU load. Almost the same as Balanced with ZeroWave at 50 % sharpness");
                                 case 5: return qsTr("Custom: your manual renderer settings");
                                 case 1: return qsTr("Currently: Standard (older choice)");
                                 case 2: return qsTr("Currently: High quality (older choice)");
@@ -1178,7 +1178,7 @@ FocusScope {
                                 wide: true
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
                                 help: Chiaki.settings.sharpenMode === "zerowave"
-                                    ? qsTr("ZeroWave: best 1440p detail and clean PS5 menus")
+                                    ? qsTr("ZeroWave: closer to a real 1440p picture in our tests")
                                     : qsTr("Classic: lighter edge sharpening")
                                 overrideKey: "CHIAKI_EXP_SHARPEN_MODE"
                                 value: Chiaki.settings.sharpenMode
@@ -1198,7 +1198,7 @@ FocusScope {
                                 title: qsTr("Scaling style")
                                 wide: true
                                 opacity: Chiaki.window.pictureMode === 0 ? 1 : 0.5
-                                help: qsTr("Smooth (light), Crisp (sharpest 1440p), or Soft (diagonals)")
+                                help: qsTr("Smooth (light), Crisp or Soft (diagonals). Hardly matters with ZeroWave at 50 % sharpness")
                                 overrideKey: "CHIAKI_EXP_UPSCALER"
                                 value: Chiaki.settings.balancedUpscaler
                                 defaultValue: "spline16"

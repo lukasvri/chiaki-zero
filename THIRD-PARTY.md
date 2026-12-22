@@ -30,12 +30,16 @@ Original work of this fork, under the project licence: `gui/res/dualsense-outlin
 single-colour UI icons (`chevron-*`, `close`, `check`, `reset`, `more-horiz`, `play`, `plus`, `refresh`)
 and the generated background images `gui/src/qml/ui/bg_dither*.png`.
 
+`docs/assets/zerowave43-comparison.png` (README only) shows parts of a frame of Big Buck Bunny, © 2008 Blender
+Foundation, <https://peach.blender.org>, CC BY 3.0; scaled, compressed and enlarged for the comparison.
+
 ## Shaders
 
 | File | Source | Licence |
 |---|---|---|
 | `gui/res/shaders/RCAS.glsl` | RCAS pass of AMD FidelityFX FSR v1.0.2 (`FsrRcasF`), Copyright (c) 2021 Advanced Micro Devices, Inc.; modified for this fork (edge gate, overshoot clamp) | MIT (`LICENSES/MIT.txt`, full notice in the file) |
 | `gui/res/shaders/CfL.glsl` | Based on `CfL_Prediction.glsl` by Artoriuz, Copyright (c) 2023 João Chrisóstomo, <https://github.com/Artoriuz/glsl-chroma-from-luma-prediction>; simplified for this fork | MIT (`LICENSES/MIT.txt`, full notice in the file) |
+| `gui/res/shaders/ZeroWave43.glsl` | Original work of this fork. Its numbers are fitted on public game and camera clips from <https://media.xiph.org/video/derf/>, which are not included | MIT (`LICENSES/MIT.txt`) |
 | `gui/res/shaders/FSR.glsl` (upstream) | AMD FidelityFX FSR v1.0.2, mpv port by agyild | MIT (notice in the file) |
 | `gui/res/shaders/FSRCNNX_x2_*.glsl` (upstream) | FSRCNNX by igv | LGPL-3.0-or-later (notice in the files) |
 
