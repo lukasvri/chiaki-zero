@@ -578,6 +578,47 @@ static MunitResult test_psn_requests_at_once(const MunitParameter params[], void
 	return MUNIT_OK;
 }
 
+static void cancel_log_cb(ChiakiLogLevel level, const char *msg, void *user)
+{
+	(void)level;
+	Session *session = *(Session **)user;
+	if(session && strstr(msg, "Found notification of type"))
+		session->main_should_stop = true;
+}
+
+static void *trylock_thread_func(void *user)
+{
+	ChiakiMutex *mutex = user;
+	if(chiaki_mutex_trylock(mutex) != CHIAKI_ERR_SUCCESS)
+		return NULL;
+	chiaki_mutex_unlock(mutex);
+	return mutex;
+}
+
+// Canceled just when the console joins: another thread, which cleans up, must still get the lock.
+static MunitResult test_start_canceled(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	Session *session = NULL;
+	ChiakiLog log;
+	chiaki_log_init(&log, CHIAKI_LOG_ALL, cancel_log_cb, &session);
+	FakeConsole console;
+	fake_console_init(&console, &log);
+	session = console.session;
+	session->state = SESSION_STATE_CREATED;
+	const uint8_t device[32] = { 0 };
+	psn_notify(session, NOTIFICATION_TYPE_MEMBER_CREATED, "/body/data/members/0/deviceUniqueId",
+			"0000000000000000000000000000000000000000000000000000000000000000");
+	munit_assert_int(chiaki_holepunch_session_start(session, device, CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5), ==, CHIAKI_ERR_CANCELED);
+	ChiakiThread thread;
+	void *locked = NULL;
+	munit_assert_int(chiaki_thread_create(&thread, trylock_thread_func, &session->state_mutex), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_thread_join(&thread, &locked);
+	munit_assert_not_null(locked);
+	fake_console_fini(&console);
+	return MUNIT_OK;
+}
+
 /** Takes the only "[psn] connect timing" line out of the log. */
 static void timing_line(CollectedLog *log, char *line, size_t line_size)
 {
@@ -655,6 +696,7 @@ MunitTest tests_holepunch[] = {
 	{ "/punch_hole_silent_console", test_punch_hole_silent_console, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests", test_psn_requests, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests_at_once", test_psn_requests_at_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/start_canceled", test_start_canceled, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timing_line", test_timing_line, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/offer_without_request", test_offer_without_request, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/long_candidate_address", test_long_candidate_address, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

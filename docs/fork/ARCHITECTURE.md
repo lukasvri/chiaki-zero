@@ -451,7 +451,10 @@ Both are off and only start with their override; what an old store says about th
   - After the console answered, a hole waits for 1 s without a request from it, before we send ACCEPT. Upstream waits
     that second again after ACCEPT. Here the second wait only answers what came meanwhile, and lasts 1 s only if
     something did. Tries (20, 0.5 s apart) and time limits are upstream's: a slow network loses nothing.
-  - `chiaki_rudp_select_recv` skips a hole punching packet that comes after that. Else it would cost a try.
+    What follows starts a second earlier, so it waits a second longer: registration sends RUDP INIT 4 times, not 3, and
+    the Session Id has 6 s after the data hole, not 5.
+  - `chiaki_rudp_select_recv` skips a hole punching packet that comes after that, else it would cost a try.
+    `chiaki_rudp_recv_only` (ctrl thread) gives an empty message for it, else its bytes could end the session.
   - The connect no longer fetches the session state from PSN after each step; the answer was only logged.
   - `http_begin` / `http_end`: requests to web.np.playstation.com share one curl handle and so one connection. A second
     thread that sends at the same time gets a handle of its own.

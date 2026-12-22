@@ -281,7 +281,8 @@ static void *regist_thread_func(void *user)
 	{
 		CHIAKI_LOGI(regist->log, "REGIST - Starting RUDP session");
 		RudpMessage message;
-		err = chiaki_rudp_send_recv(regist->info.rudp, &message, NULL, 0, 0, INIT_REQUEST, INIT_RESPONSE, 8, 3);
+		// One try more than elsewhere: this starts right after the hole is accepted, which used to wait for a second first
+		err = chiaki_rudp_send_recv(regist->info.rudp, &message, NULL, 0, 0, INIT_REQUEST, INIT_RESPONSE, 8, 4);
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(regist->log, "REGIST - Failed to init rudp");

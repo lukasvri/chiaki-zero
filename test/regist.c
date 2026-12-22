@@ -5,6 +5,7 @@
 #include <chiaki/rpcrypt.h>
 #include <chiaki/regist.h>
 #include <chiaki/thread.h>
+#include <chiaki/time.h>
 
 #include "test_log.h"
 
@@ -255,7 +256,49 @@ static MunitResult test_log_has_no_secrets(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+// The RUDP session starts right after both sides accepted the hole. A console that is slow to listen has 4 s for that.
+static MunitResult test_psn_slow_console(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	chiaki_socket_t socks[2];
+	struct sockaddr_in addrs[2];
+	for(size_t i = 0; i < 2; i++)
+	{
+		socks[i] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+		munit_assert_false(CHIAKI_SOCKET_IS_INVALID(socks[i]));
+		memset(&addrs[i], 0, sizeof(addrs[i]));
+		addrs[i].sin_family = AF_INET;
+		addrs[i].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		munit_assert_int(bind(socks[i], (struct sockaddr *)&addrs[i], sizeof(addrs[i])), ==, 0);
+		socklen_t size = sizeof(addrs[i]);
+		munit_assert_int(getsockname(socks[i], (struct sockaddr *)&addrs[i], &size), ==, 0);
+	}
+	munit_assert_int(connect(socks[0], (struct sockaddr *)&addrs[1], sizeof(addrs[1])), ==, 0);
+
+	ChiakiHolepunchRegistInfo holepunch_info;
+	memset(&holepunch_info, 0, sizeof(holepunch_info));
+	strcpy(holepunch_info.regist_local_ip, "127.0.0.1");
+	ChiakiRegistInfo info;
+	memset(&info, 0, sizeof(info));
+	info.target = CHIAKI_TARGET_PS5_1;
+	info.holepunch_info = &holepunch_info;
+	info.rudp = chiaki_rudp_init(&socks[0], get_test_log());
+	munit_assert_not_null(info.rudp);
+	RegistResult result;
+	memset(&result, 0, sizeof(result));
+	ChiakiRegist regist;
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	munit_assert_int(chiaki_regist_start(&regist, get_test_log(), &info, regist_cb, &result), ==, CHIAKI_ERR_SUCCESS);
+	chiaki_regist_fini(&regist); // waits for the end
+	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, >=, 3900);
+	munit_assert_int(result.type, ==, CHIAKI_REGIST_EVENT_TYPE_FINISHED_FAILED);
+	chiaki_rudp_fini(info.rudp); // also closes its socket
+	CHIAKI_SOCKET_CLOSE(socks[1]);
+	return MUNIT_OK;
+}
+
 MunitTest tests_regist[] = {
+	{ "/psn_slow_console", test_psn_slow_console, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{
 		"/aeropause_ps4_pre10",
 		test_aeropause_ps4_pre10,

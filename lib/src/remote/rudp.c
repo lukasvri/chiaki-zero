@@ -466,6 +466,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_recv_only(RudpInstance *rudp, size_t b
 {
     uint8_t buf[buf_size];
 	CHIAKI_SSIZET_TYPE received_sz = recv(rudp->sock, (CHIAKI_SOCKET_BUF_TYPE) buf, buf_size, 0);
+	if(is_hole_punch_packet(buf, received_sz)) // its bytes could be read as an acknowledgement or a finish message
+	{
+		memset(message, 0, sizeof(*message));
+		return CHIAKI_ERR_SUCCESS;
+	}
 	if(received_sz <= 8)
 	{
 		if(received_sz < 0)

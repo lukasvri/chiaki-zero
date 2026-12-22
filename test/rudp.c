@@ -216,7 +216,28 @@ static MunitResult test_late_hole_punch_packet(const MunitParameter params[], vo
 	return MUNIT_OK;
 }
 
+// The ctrl thread can meet such a packet too. Read as a RUDP message, its bytes could acknowledge or even end something.
+static MunitResult test_late_hole_punch_packet_ctrl(const MunitParameter params[], void *data)
+{
+	(void)params;
+	RudpFixture *f = data;
+	struct sockaddr_in client;
+	socklen_t client_size = sizeof(client);
+	munit_assert_int(getsockname(((RudpInstance *)f->rudp)->sock, (struct sockaddr *)&client, &client_size), ==, 0);
+	const uint8_t late[88] = { 0x06, 0, 0, 0, 1, 2, 0xC0 }; // 0xC0 is where RUDP has the type of a finish message
+	munit_assert_int(sendto(f->console, (CHIAKI_SOCKET_BUF_TYPE)late, sizeof(late), 0, (struct sockaddr *)&client, client_size), >, 0);
+	RudpMessage message;
+	memset(&message, 0xff, sizeof(message));
+	munit_assert_int(chiaki_rudp_recv_only(f->rudp, 1500, &message), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_uint8(message.subtype, ==, 0);
+	munit_assert_size(message.data_size, ==, 0);
+	munit_assert_null(message.data);
+	munit_assert_null(message.subMessage);
+	return MUNIT_OK;
+}
+
 MunitTest tests_rudp[] = {
+	{ "/late_hole_punch_packet_ctrl", test_late_hole_punch_packet_ctrl, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/late_hole_punch_packet", test_late_hole_punch_packet, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_queue_full", test_send_queue_full, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_failed", test_send_failed, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },

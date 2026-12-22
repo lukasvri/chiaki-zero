@@ -679,7 +679,8 @@ static void *session_thread_func(void *arg)
 		event_finish.type = CHIAKI_EVENT_HOLEPUNCH;
 		event_finish.data_holepunch.finished = true;
 		chiaki_session_send_event(session, &event_finish);
-		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_TIMEOUT_MS, session_check_state_pred_ctrl_start, session);
+		// The second more is the one that punching the hole used to wait at its end
+		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_TIMEOUT_MS + 1000, session_check_state_pred_ctrl_start, session);
 		CHECK_STOP(quit_ctrl);
 	}
 
