@@ -12,10 +12,9 @@
 #include <QVector>
 
 static void LogCb(ChiakiLogLevel level, const char *msg, void *user);
-static QString SanitizeLogMessage(const QString &msg);
 
-SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize)
-	: session(session), log_filename(filename), shutdown(false), sanitize(sanitize)
+SessionLog::SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename)
+	: session(session), log_filename(filename), shutdown(false)
 {
 	chiaki_log_init(&log, level_mask, LogCb, this);
 	writer_thread = std::thread([this]() { WriterLoop(); });
@@ -48,8 +47,7 @@ void SessionLog::PrepareShutdown()
 
 void SessionLog::WriteEntry(QFile *file, const LogEntry &entry)
 {
-	const QString raw = QString::fromUtf8(entry.message);
-	const QString sanitized_msg = sanitize ? SanitizeLogMessage(raw) : raw;
+	const QString sanitized_msg = SanitizeLogMessage(QString::fromUtf8(entry.message));
 	const QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
 	chiaki_log_cb_print(entry.level, sanitized_utf8.constData(), nullptr);
 
@@ -120,7 +118,7 @@ void SessionLog::Log(ChiakiLogLevel level, const char *msg)
 		queue_cv.notify_one();
 		return;
 	}
-	const QString sanitized_msg = sanitize ? SanitizeLogMessage(QString::fromUtf8(msg)) : QString::fromUtf8(msg);
+	const QString sanitized_msg = SanitizeLogMessage(QString::fromUtf8(msg));
 	const QByteArray sanitized_utf8 = sanitized_msg.toUtf8();
 	chiaki_log_cb_print(level, sanitized_utf8.constData(), nullptr);
 }
@@ -172,6 +170,13 @@ static const QRegularExpression &sanitize_uuid_re()
 		R"(\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b)");
 	return *re;
 }
+// The id of a console is its MAC address, too short for sanitize_long_hex_re
+static const QRegularExpression &sanitize_console_id_re()
+{
+	static const auto *re = new QRegularExpression(
+		R"((\b(?:id|mac)[\s:]+)[0-9A-F]{12}\b)", QRegularExpression::CaseInsensitiveOption);
+	return *re;
+}
 static const QRegularExpression &sanitize_long_hex_re()
 {
 	static const auto *re = new QRegularExpression(
@@ -197,7 +202,7 @@ static const QRegularExpression &sanitize_session_id_eq_re()
 	return *re;
 }
 
-static QString SanitizeLogMessage(const QString &msg)
+QString SanitizeLogMessage(const QString &msg)
 {
 	QString sanitized = msg;
 
@@ -210,10 +215,38 @@ static QString SanitizeLogMessage(const QString &msg)
 	sanitized.replace(sanitize_session_id_token_re(), QStringLiteral("\\1<redacted>"));
 	sanitized.replace(sanitize_uuid_re(), QStringLiteral("<redacted-uuid>"));
 
-	// Catch unlabeled long hex identifiers, which commonly occur in console IDs and device UIDs.
+	sanitized.replace(sanitize_console_id_re(), QStringLiteral("\\1<redacted>"));
+
+	// Catch unlabeled long hex identifiers, such as device UIDs.
 	sanitized.replace(sanitize_long_hex_re(), QStringLiteral("<redacted-hex>"));
 
 	return sanitized;
+}
+
+bool SessionLogSelfTest()
+{
+	bool all = true;
+	const auto check = [&all](const char *line, const char *hidden, const char *kept) {
+		const QString sanitized = SanitizeLogMessage(QString::fromLatin1(line));
+		if(!sanitized.contains(QLatin1String(kept)) || (hidden[0] && sanitized.contains(QLatin1String(hidden))))
+		{
+			CHIAKI_LOGE(nullptr, "Session log selftest: \"%s\" became \"%s\"", line, sanitized.toUtf8().constData());
+			all = false;
+		}
+	};
+	check("Regist connected to 192.168.1.20, sending request", "192.168.1.20", "sending request");
+	check("Trying to request session from fe80::1234:5678:9abc:def0:9295", "5678", "Trying to request session");
+	check("Discovery Service detected new host with id 0123456789AB", "0123456789AB", "detected new host");
+	check("no console with id mac:0123456789ab", "0123456789ab", "no console");
+	check("Device 0123456789ABCDEF0123456789ABCDEF found", "0123456789ABCDEF", "found");
+	// The app reads why linking failed from these lines (RegistReasonFromLog)
+	check("Regist failed to getaddrinfo on 192.168.1.20", "192.168.1.20", "failed to getaddrinfo");
+	check("Regist timed out waiting for search response", "", "timed out waiting for search response");
+	check("Regist connect failed, error: 10061. Trying next address...", "", "Regist connect failed");
+	check("Regist received HTTP code 403", "", "HTTP code 403");
+	check("Reported Application Reason: 0x80108b09 (Regist failed, probably invalid PIN)", "", "probably invalid PIN");
+	CHIAKI_LOGI(nullptr, "Session log selftest: %s", all ? "all PASS" : "FAILURES");
+	return all;
 }
 
 #define KEEP_LOG_FILES_COUNT 5

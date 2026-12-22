@@ -160,7 +160,7 @@ ControllerManager *ControllerManager::GetInstance()
 
 ControllerManager::ControllerManager(QObject *parent)
 	: QObject(parent), creating_controller_mapping(false),
-	joystick_allow_background_events(true), dualsense_intensity(0x00), is_app_active(true)
+	dualsense_intensity(0x00)
 {
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	SDL_SetMainReady();
@@ -192,11 +192,6 @@ ControllerManager::~ControllerManager()
 #endif
 }
 
-void ControllerManager::SetAllowJoystickBackgroundEvents(bool enabled)
-{
-	this->joystick_allow_background_events = enabled;
-}
-
 void ControllerManager::CheckMoved()
 {
 	if(this->moved)
@@ -204,11 +199,6 @@ void ControllerManager::CheckMoved()
 		this->moved = false;
 		emit ControllerMoved();
 	}
-}
-
-void ControllerManager::SetIsAppActive(bool active)
-{
-	this->is_app_active = active;
 }
 
 void ControllerManager::SetStreamActive(bool active)
@@ -352,6 +342,11 @@ void ControllerManager::HandleEvents()
 					emit AudioOutputDeviceAdded(name ? QString::fromUtf8(name) : QString());
 				}
 				break;
+			case SDL_AUDIODEVICEREMOVED:
+				// which is 0 for a device this app does not have open
+				if(!event.adevice.iscapture && event.adevice.which)
+					emit AudioOutputDeviceRemoved(event.adevice.which);
+				break;
 			case SDL_JOYAXISMOTION:
 			case SDL_JOYBUTTONDOWN:
 			case SDL_JOYBUTTONUP:
@@ -365,8 +360,7 @@ void ControllerManager::HandleEvents()
 			case SDL_CONTROLLERTOUCHPADMOTION:
 			case SDL_CONTROLLERTOUCHPADUP:
 #endif
-				if(joystick_allow_background_events || is_app_active)
-					ControllerEvent(event);
+				ControllerEvent(event);
 				break;
 		}
 	}
@@ -473,7 +467,7 @@ void ControllerManager::ControllerClosed(Controller *controller)
 }
 
 Controller::Controller(int device_id, ControllerManager *manager)
-: QObject(manager), ref(0), last_motion_timestamp(0), micbutton_push(false), is_dualsense(false),
+: QObject(manager), ref(0), last_motion_timestamp(0), is_dualsense(false),
   is_dualsense_edge(false), has_led(false), firmware_version(0), updating_mapping_button(false), is_handheld(false),
   is_steam_virtual(false), is_steam_virtual_unmasked(false), enable_analog_stick_mapping(false)
 {
@@ -686,8 +680,10 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 			ps_btn = CHIAKI_CONTROLLER_BUTTON_PS;
 			break;
 		case SDL_CONTROLLER_BUTTON_MISC1:
-			micbutton_push = true;
-			break;
+			// Not a button of the console's controller: it only toggles the microphone here, on its own release
+			if(event.type == SDL_CONTROLLERBUTTONUP)
+				emit MicButtonPush();
+			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE1:
 			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE2:
@@ -705,21 +701,9 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 			return false;
 		}
 	if(event.type == SDL_CONTROLLERBUTTONDOWN)
-	{
-		if(!micbutton_push)
-			state.buttons |= ps_btn;
-	}
+		state.buttons |= ps_btn;
 	else
-	{
-		if(micbutton_push)
-		{
-			micbutton_push = false;
-			emit MicButtonPush();
-			return false;
-		}
-		else
-			state.buttons &= ~ps_btn;
-	}
+		state.buttons &= ~ps_btn;
 	return true;
 }
 

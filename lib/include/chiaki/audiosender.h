@@ -6,7 +6,6 @@
 #include "common.h"
 #include "log.h"
 #include "audio.h"
-#include "takion.h"
 #include "thread.h"
 #include "session.h"
 
@@ -20,7 +19,7 @@ typedef struct chiaki_audio_sender_t
 	ChiakiLog *log;
 	ChiakiMutex mutex;
 	bool ps5;
-	ChiakiTakion *takion;
+	ChiakiStreamConnection *stream_connection;
 	uint16_t buf_size_per_unit;
 	uint16_t buf_stride_per_unit;
 	uint8_t *frame_buf;

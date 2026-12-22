@@ -50,11 +50,11 @@ DialogView {
         { id: "stream", label: qsTr("Stream"), icon: "stream", file: "StreamPage.qml",
           subtitle: qsTr("Quality for Home and Away") },
         { id: "picture", label: qsTr("Picture & display"), icon: "picture", file: "PicturePage.qml",
-          subtitle: qsTr("Upscaling, window, refresh rate") },
+          subtitle: qsTr("Filters, window, refresh rate") },
         { id: "sound", label: qsTr("Sound"), icon: "sound", file: "SoundPage.qml",
           subtitle: qsTr("Volume, devices and microphone") },
         { id: "controller", label: qsTr("Controller"), icon: "controller", file: "ControllerPage.qml",
-          subtitle: qsTr("Rumble, haptics and buttons") },
+          subtitle: qsTr("Vibration, touchpad and buttons") },
         { id: "keyboardMouse", label: qsTr("Keyboard & mouse"), icon: "keyboard", file: "KeyboardMousePage.qml",
           subtitle: qsTr("Play with keyboard and mouse") },
         { id: "consoles", label: qsTr("Consoles"), icon: "consoles", file: "ConsolesPage.qml",
@@ -251,7 +251,7 @@ DialogView {
     }
 
     // CHIAKI_SETTINGS_SELFTEST=1: load every page, unfold and find every search-index row, log the
-    // result and close Settings again.
+    // result and close Settings again (in the test store: end the app, exit code 1 if a row is missing).
     function runSelfTest() {
         const missing = [];
         let found = 0;
@@ -284,6 +284,7 @@ DialogView {
         else
             for (const m of missing)
                 console.warn("Settings selftest: missing row " + m);
+        Chiaki.finishSelfTest(missing.length === 0);
         openPage("stream", false);
         Qt.callLater(dialog.close);
     }
@@ -296,7 +297,7 @@ DialogView {
         Connections {
             target: dialog.StackView
             function onActivated() {
-                // Back from a sub-dialog (DisplaySettings, ProfileDialog, ...) or opened: pick up
+                // Back from a sub-dialog (ProfileDialog, ...) or opened: pick up
                 // edits to chiaki_exp.txt.
                 Chiaki.settings.reloadExperimentOverrides();
                 if (dialog.focusPageWhenActive) {
@@ -323,7 +324,8 @@ DialogView {
                 hiddenRowNote.visible = false;
                 const row = page && typeof page.findRow === "function" ? page.findRow(page, rowId) : null;
                 if (row && !dialog.rowShown(row, page)) {
-                    // The row exists but is hidden here (other GPU, OS, renderer or mode): say so.
+                    // The row exists but is hidden here (other OS, codec or mode): say so.
+                    hiddenRowNote.rowId = rowId;
                     hiddenRowNote.title = row.title || "";
                     hiddenRowNote.visible = true;
                     dialog.enterPage();
@@ -706,10 +708,13 @@ DialogView {
                 Label {
                     id: hiddenRowNote
                     property string title
+                    property string rowId
                     Layout.fillWidth: true
                     visible: false
-                    text: qsTr("“%1” is not shown on %2 or with the current settings (for example it needs another GPU, operating system, renderer or a PS4).")
-                          .arg(title).arg(Chiaki.caps.deviceNoun)
+                    text: rowId === "hdrBrightness"
+                          ? qsTr("“%1” is only shown when Home or Away uses H.265 HDR. Choose it in Settings > Stream > Show advanced settings > Video codec.").arg(title)
+                          : qsTr("“%1” is not shown on %2 or with the current settings (for example it needs another operating system, keyboard and mouse play turned on, or a PS4).")
+                                .arg(title).arg(Chiaki.caps.deviceNoun)
                     font.pixelSize: Theme.fontBody
                     color: Theme.warning
                     wrapMode: Text.WordWrap

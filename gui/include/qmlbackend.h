@@ -8,8 +8,10 @@
 #include "intelvpp.h"
 #include "frameinterp.h"
 #include "framepacer.h"
+#include "picturelogic.h"
 #include "adaptivebitrate.h"
 #include "appupdater.h"
+#include "updatenotice.h"
 
 #include <QObject>
 #include <memory>
@@ -35,23 +37,6 @@ class SystemdInhibit;
 #elif defined(Q_OS_WINDOWS)
     class WindowsWakeSleep;
 #endif
-
-// Adaptive bitrate sampler: one tick per second (QmlBackend::abr_timer, from the first decoded frame). Each tick
-// turns the session's packet totals into one sample; the first 15 samples (startup, IDR, display mode switch),
-// the last 5 before quit and seconds without any packets are not counted. A total that goes down (the stream
-// connection restarted) only sets a new baseline.
-struct AbrSampler
-{
-    static constexpr int kSkipFirst = 15;
-    static constexpr int kDropLast = 5;
-    QVector<AbrSample> counted;
-    QVector<AbrSample> tail;
-    quint64 last_rx = 0, last_lost = 0;
-    bool have_base = false;
-    int seen = 0;
-    void reset();
-    void tick(quint64 rx, quint64 lost, int fec, double mbps);
-};
 
 class QmlRegist : public QObject
 {
@@ -116,7 +101,6 @@ class QmlBackend : public QObject
     Q_PROPERTY(AppUpdater* updater READ qmlUpdater CONSTANT)
     Q_PROPERTY(StreamSession* session READ qmlSession NOTIFY sessionChanged)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
-    Q_PROPERTY(bool discoveryEnabled READ discoveryEnabled WRITE setDiscoveryEnabled NOTIFY discoveryEnabledChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList hiddenHosts READ hiddenHosts NOTIFY hiddenHostsChanged)
     Q_PROPERTY(bool autoConnect READ autoConnect NOTIFY autoConnectChanged)
@@ -129,7 +113,7 @@ class QmlBackend : public QObject
     Q_PROPERTY(bool enableAnalogStickMapping READ enableAnalogStickMapping WRITE setEnableAnalogStickMapping NOTIFY enableAnalogStickMappingChanged)
     Q_PROPERTY(QVariantMap streamStats READ streamStats NOTIFY streamStatsChanged)
     // ---- UI overhaul (U3); semantics in scratchpad u3_api.md ----
-    Q_PROPERTY(bool discoveryActive READ discoveryActive NOTIFY discoveryEnabledChanged)
+    Q_PROPERTY(bool discoveryActive READ discoveryActive NOTIFY discoveryActiveChanged)
     Q_PROPERTY(int hiddenHostCount READ hiddenHostCount NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList psnDevices READ psnDevices NOTIFY psnDevicesChanged)
     Q_PROPERTY(bool psnDevicesLoading READ psnDevicesLoading NOTIFY psnDevicesChanged)
@@ -179,10 +163,7 @@ public:
     StreamSession *qmlSession() const;
     QList<QmlController*> qmlControllers() const;
 
-    // User's choice (settings/auto_discovery); the QML switch reads/writes this.
-    bool discoveryEnabled() const;
-    void setDiscoveryEnabled(bool enabled);
-    // Discovery actually running now (choice, or forced on by wake / auto-connect / holds; off while streaming).
+    // Whether the app looks for consoles on the local network now: always, except while streaming.
     bool discoveryActive() const;
     void refreshAuth(bool from_ui = false);
 
@@ -249,10 +230,6 @@ public:
 
     bool closeRequested();
 
-    void setAllowJoystickBackgroundEvents();
-
-    void setIsAppActive();
-
     void profileChanged();
     bool prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_opengl_renderer);
     // Frame thread: D3D11 -> Vulkan zero-copy for a d3d11va frame (incl. the startup self-check). true when
@@ -288,18 +265,24 @@ public:
     Q_INVOKABLE void stopAutoConnect();
     Q_INVOKABLE void setConsolePin(int index, QString console_pin);
     Q_INVOKABLE QString openPsnLink();
-    Q_INVOKABLE QString openPlaceboOptionsLink();
     Q_INVOKABLE void initPsnAuth(const QUrl &url, const QJSValue &callback);
     Q_INVOKABLE void psnCancel(bool stop_thread);
     Q_INVOKABLE void refreshPsnToken(bool fromUi = false);
 
     // ---- UI overhaul (U3) ----
     Q_INVOKABLE void connectToHostId(const QString &id);
+    // The ways to reach a linked console: { psn, address, tailscale }, see ui/RouteText.js
+    Q_INVOKABLE QVariantMap connectRoutes(const QString &id) const;
+    // Like connectToHostId, but over the chosen route: "psn" or "address"
+    Q_INVOKABLE void connectToHostVia(const QString &id, const QString &route);
+    Q_INVOKABLE void openTailscale();
     Q_INVOKABLE bool wakeUpHostId(const QString &id);
     Q_INVOKABLE bool deleteHostId(const QString &id);
     Q_INVOKABLE bool hideHostId(const QString &id);
     Q_INVOKABLE bool setConsolePinId(const QString &id, const QString &pin);
-    Q_INVOKABLE void holdDiscovery(const QString &reason, bool on);
+    // Ends the app with exit code 0 or 1 in the test store (CHIAKI_TEST_STORE), so a script gets the result;
+    // does nothing with the player's own settings.
+    Q_INVOKABLE void finishSelfTest(bool ok);
     Q_INVOKABLE void refreshPsnDevices();
     Q_INVOKABLE void retryLastConnect();
     Q_INVOKABLE void cancelConnect();
@@ -348,7 +331,7 @@ signals:
     void controllerMappingAlteredChanged();
     void controllerMappingSteamControllerSelected();
     void enableAnalogStickMappingChanged();
-    void discoveryEnabledChanged();
+    void discoveryActiveChanged();
     void hostsChanged();
     void hiddenHostsChanged();
     void psnTokenChanged();
@@ -399,6 +382,7 @@ private:
         bool psn_only = false;
         bool display = true;
         QString id;
+        QString route; // chosen by the player: "psn" or "address", empty = automatic
 
         QString GetHostAddr() const { return discovered ? discovery_host.host_addr : manual_host.GetHost(); }
         bool IsPS5() const { return discovered ? discovery_host.ps5 :
@@ -416,6 +400,8 @@ private:
     QList<DisplayServer> buildDisplayServers(QVariantList *entries) const;
     DisplayServer displayServerAt(int index) const;
     DisplayServer displayServerById(const QString &id) const;
+    DisplayServer displayServerVia(const QString &id, const QString &route) const;
+    QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
     void setupPsnTimers();
@@ -451,12 +437,16 @@ private:
     void updateStreamShortcut();
     QString getExecutable();
     void teardownSession();
+    bool streamRunningOrStarting() const;
 
     Settings *settings = {};
     QmlSettings *settings_qml = {};
     AppUpdater *updater = {};
+    UpdateNotice *update_notice = {};
     QmlMainWindow *window = {};
-    bool original_view_last = false; // decoder side: Smooth / Intel VPP skipped while Original view is on
+    enum class FrameFilter { None, Smooth, IntelVpp };
+    FrameFilter frame_filter = FrameFilter::None; // what the last frame came out of, frame thread only
+    bool filters_off_last = false; // decoder side: Smooth / Intel VPP skipped while the picture filters are off
     StreamSession *session = {};
     QThread *frame_thread = {};
     QTimer *psn_reconnect_timer = {};
@@ -514,6 +504,7 @@ private:
     QAtomicInteger<int> zc_new_session = 0;     // main thread -> frame thread: a new session started
     std::shared_ptr<D3D11VkBridge> zc_bridge;
     bool zc_path_logged = false;
+    QString zc_cpu_reason;                      // why the last d3d11 frame did not go over the bridge
     QString zc_off_reason;                      // why zc_bridge_wanted is 0 (set with it)
 #endif
     QMutex hw_transfer_state_mutex;
@@ -547,12 +538,12 @@ private:
     bool psn_devices_loading = false;
     QDateTime psn_devices_updated_at;
     bool psn_hosts_refresh_again = false;       // a refresh was requested while one was running
-    QSet<QString> discovery_holds;              // holdDiscovery() reasons
-    QString lan_check_id;                        // connectToServer: PSN card being looked for on the LAN (search off)
     QVariantMap connect_progress;
     QTimer *countdown_timer = {};               // 1 s ticks for connectProgress.secondsLeft
     int countdown_left = 0;
     QString last_connect_id;                    // retryLastConnect()
+    QString last_connect_route;                 // the route chosen for it (DisplayServer::route)
+    QString last_connect_address;               // empty over PSN
     QString current_host_id, current_host_name; // the console the current connect / session is for
     bool current_host_ps5 = true;
     bool reconnecting_session = false;
@@ -581,6 +572,7 @@ private:
     QString play_after_id;                      // connect to this host once it is resolvable
     QTimer *play_after_timer = {};
     QString last_video_pipeline, video_path_detail;
+    VideoPathState video_path; // plan of this session, main thread; the counters are added per window
     QVariantMap session_start_settings;
     int fec_failures = 0;
     bool last_input_from_controller = false;

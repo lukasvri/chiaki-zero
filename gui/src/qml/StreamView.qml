@@ -9,10 +9,12 @@ import org.streetpea.chiaking
 import "controls" as C
 import "ui"
 import "stream"
+import "stream/ConnectionState.js" as ConnectionState
 
 // The stream screen: loading / error / "can't display" states, the in-stream side panel (F1,
 // Ctrl+O, the controller chord, the top hover bar), the QML stats overlay (F2), start-of-stream
-// hints, the network warning chip, PS5 text entry and the disconnect / console PIN dialogs.
+// hints, the network warning chip, the lost connection notices, PS5 text entry and the disconnect /
+// console PIN dialogs.
 Item {
     id: view
 
@@ -30,9 +32,18 @@ Item {
     readonly property bool dialogOpen: sessionStopDialog.opened || separateSessionStopWindow.visible
                                        || sessionPinDialog.opened || separateSessionPinWindow.visible
     readonly property bool streaming: Chiaki.session !== null && !sessionLoading && !sessionError
-                                      && !(Chiaki.settings.audioVideoDisabled & 0x02)
     // reconnectSession(): the stream view stays while the old session ends and the new one starts
     readonly property bool reconnecting: Chiaki.reconnecting
+    readonly property string connectionStage: Chiaki.session && !sessionError
+                                              ? ConnectionState.stage(Chiaki.session.secondsWithoutData,
+                                                                      Chiaki.session.reconnecting) : ""
+    // The dialogs and the settings pages over the stream need the input more than the overlay does
+    readonly property bool connectionOverlayWanted: (connectionStage === "lost" || connectionStage === "reconnecting")
+                                                    && !sessionStopDialogActive
+                                                    && !sessionPinDialogActive && !separateSessionStopWindow.visible
+                                                    && !separateSessionPinWindow.visible && !overlayHost.anyOpen
+    property bool connectionOverlayGrabbed: false
+    onConnectionOverlayWantedChanged: updateConnectionOverlay()
     property bool hintsShown: false
     // The side panel exists once per stream view (inline on Vulkan, a separate window on OpenGL) and is
     // created after the loading transition (or by the first menu request), never while it is unused.
@@ -89,7 +100,7 @@ Item {
     function releaseInput() {
         Chiaki.window.releaseInput();
         let item = restoreFocusItems.pop();
-        if (item && item.visible)
+        if (item && item.visible && item.enabled)
             item.forceActiveFocus(Qt.TabFocusReason);
     }
 
@@ -107,7 +118,8 @@ Item {
             sessionStopDialogActive ||
             separateSessionStopWindow.visible ||
             sessionPinDialogActive ||
-            separateSessionPinWindow.visible
+            separateSessionPinWindow.visible ||
+            connectionOverlayGrabbed
         );
     }
 
@@ -124,14 +136,6 @@ Item {
     function openMenu() {
         if (!menuController.open)
             menuController.toggle();
-    }
-    function openPlaceboSettings() {
-        menuController.close();
-        root.openPlaceboSettings();
-    }
-    function openDisplaySettings() {
-        menuController.close();
-        root.openDisplaySettings();
     }
     function openKeyBindings() {
         menuController.close();
@@ -163,9 +167,35 @@ Item {
         toast.show([qsTr("Statistics off"), qsTr("Statistics: compact"), qsTr("Statistics: detailed")][next], 1500,
                    "qrc:/icons/stats.svg");
     }
+    // Nothing reaches the console, so there is no point in asking about rest mode
+    function leaveLostStream() {
+        disconnect(false);
+    }
+    function updateConnectionOverlay() {
+        if (connectionOverlayWanted === connectionOverlayGrabbed)
+            return;
+        connectionOverlayGrabbed = connectionOverlayWanted;
+        if (connectionOverlayWanted) {
+            menuController.close();
+            grabInput(null);
+            // Once the button is on screen; an item that is not visible cannot take the focus
+            Qt.callLater(() => {
+                if (connectionOverlayGrabbed)
+                    (useSeparateMenuWindow ? connectionContentWindow : connectionContentOverlay).show();
+            });
+        } else {
+            releaseInput();
+        }
+        updateOverlayInteractionActive();
+        Chiaki.window.requestOverlayUpdate();
+    }
     function askDisconnect() {
         if (dialogOpen)
             return;
+        if (connectionStage) {
+            leaveLostStream();
+            return;
+        }
         menuController.close();
         if (useSeparateMenuWindow)
             separateSessionStopWindow.visible = true;
@@ -180,21 +210,26 @@ Item {
         root.showMainView();
         Chiaki.retryLastConnect();
     }
+    function menuKeys() {
+        const keys = ["F1", view.mod + "+O"];
+        const combo = Chiaki.settings.stringForStreamMenuShortcut();
+        if (Chiaki.controllers.length && combo)
+            keys.push(combo);
+        return keys.join(" / ");
+    }
     function showStartHints() {
-        if (hintsShown || !Chiaki.settings.showStreamHints || !Chiaki.session)
+        if (hintsShown || !Chiaki.session)
             return;
         hintsShown = true;
-        const menuKeys = ["F1", view.mod + "+O"];
-        if (Chiaki.controllers.length)
-            menuKeys.push(Chiaki.settings.stringForStreamMenuShortcut());
-        let text = qsTr("Menu: %1").arg(menuKeys.join(" / "));
+        if (!Chiaki.settings.takeStreamHint())
+            return;
+        let text = qsTr("Menu: %1").arg(menuKeys());
         // The left Ctrl + left Alt release combo only works where key ids are normalised (caps.kbmPlay).
         if (Chiaki.session.mouseAimAvailable && Chiaki.caps.kbmPlay)
             text += "  ·  " + qsTr("Mouse: click to aim, left Ctrl + left Alt releases");
-        if (Chiaki.settings.dpadTouchEnabled)
-            text += "<br>" + qsTr("D-pad touch: %1").arg(Chiaki.settings.stringForDpadShortcut());
-        if (Chiaki.settings.audioVideoDisabled & 0x01)
-            text += "<br>" + qsTr("Audio is disabled in the settings");
+        const dpadCombo = Chiaki.settings.stringForDpadShortcut();
+        if (dpadCombo)
+            text += "<br>" + qsTr("D-pad touch: %1").arg(dpadCombo);
         toast.show(text, 5000, "qrc:/icons/info.svg");
     }
 
@@ -203,7 +238,7 @@ Item {
         sessionError = false;
         errorTitleLabel.text = "";
         errorTextLabel.text = "";
-        sessionLoading = !(Chiaki.window.loadingTransitionComplete || (Chiaki.settings.audioVideoDisabled & 0x02));
+        sessionLoading = !Chiaki.window.loadingTransitionComplete;
     }
     StackView.onDeactivated: Chiaki.window.keepVideo = false
 
@@ -279,7 +314,7 @@ Item {
         id: loadingView
         anchors.fill: parent
         color: "black"
-        opacity: sessionError || sessionLoading || (Chiaki.settings.audioVideoDisabled & 0x02) ? 1.0 : 0.0
+        opacity: sessionError || sessionLoading ? 1.0 : 0.0
         visible: opacity
 
         Behavior on opacity { NumberAnimation { duration: 250 } }
@@ -311,25 +346,6 @@ Item {
                         return qsTr("Connecting to %1…").arg(Chiaki.settings.streamerMode ? qsTr("your PlayStation") : Chiaki.session.host);
                     return qsTr("Starting the stream…");
                 }
-            }
-
-            Label {
-                id: audioVideoDisabledTitleLabel
-                Layout.alignment: Qt.AlignHCenter
-                text: (Chiaki.settings.audioVideoDisabled & 0x01) ? qsTr("Audio and Video Disabled") : qsTr("Video Disabled")
-                font.pixelSize: Theme.fontHeadline
-                color: Theme.text
-                visible: !sessionLoading && !sessionError && (Chiaki.settings.audioVideoDisabled & 0x02)
-            }
-
-            Label {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                font.pixelSize: Theme.fontLabel
-                color: Theme.textSubtle
-                text: (Chiaki.settings.audioVideoDisabled & 0x01) ? qsTr("You have disabled audio and video in your settings.\nTo re-enable change Audio/Video to Audio and Video Enabled in the General tab of the settings.") : qsTr("You have disabled video in your settings.\nTo re-enable change Audio/Video to Audio and Video Enabled in the General tab of the settings.")
-                visible: audioVideoDisabledTitleLabel.visible
             }
 
             // ---- error ----
@@ -393,7 +409,19 @@ Item {
     function focusErrorButtons() {
         if (!errorTitleLabel.visible)
             return;
+        // What lies over the stream has no use any more and would hide the buttons
+        const fromOtherWindow = separateSessionStopWindow.visible || separateSessionPinWindow.visible;
         menuController.close();
+        sessionStopDialog.close();
+        sessionPinDialog.close();
+        separateSessionStopWindow.visible = false;
+        separateSessionPinWindow.visible = false;
+        if (fromOtherWindow && hostWindow)
+            hostWindow.requestActivate();
+        overlayHost.closeTop();
+        // A dialog gives the input back after its closing animation, and calls this again then
+        if (sessionStopDialogActive || sessionPinDialogActive)
+            return;
         // The error screen needs the keyboard / controller (the session may still be ending).
         if (Chiaki.session)
             view.grabInput(tryAgainButton);
@@ -405,8 +433,10 @@ Item {
     ColumnLayout {
         id: cantDisplayMessage
         anchors.centerIn: parent
-        opacity: Chiaki.window.hasVideo && Chiaki.session && Chiaki.session.cantDisplay ? 1.0 : 0.0
+        readonly property bool wanted: Chiaki.window.hasVideo && Chiaki.session !== null && Chiaki.session.cantDisplay
+        opacity: wanted ? 1.0 : 0.0
         visible: opacity
+        enabled: wanted // a hidden button would keep the focus, and with it the next press meant for the game
         spacing: Theme.space6
 
         Behavior on opacity { NumberAnimation { duration: 250 } }
@@ -461,7 +491,8 @@ Item {
             margins: Theme.space6
         }
         readonly property real lossPct: Chiaki.session && isFinite(Chiaki.session.averagePacketLoss) ? Chiaki.session.averagePacketLoss * 100 : 0
-        readonly property bool bad: Chiaki.session ? Chiaki.session.averagePacketLoss > (Chiaki.settings.wifiDroppedNotif * 0.01) : false
+        readonly property bool bad: Chiaki.session && Chiaki.settings.wifiDroppedNotif > 0 // 0 = off
+                                    ? Chiaki.session.averagePacketLoss > (Chiaki.settings.wifiDroppedNotif * 0.01) : false
         implicitWidth: chipRow.implicitWidth + 2 * Theme.space3
         implicitHeight: chipRow.implicitHeight + 2 * Theme.space2
         radius: height / 2
@@ -577,7 +608,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         allowed: view.streaming && Chiaki.window.hasVideo && !view.useSeparateMenuWindow && !view.menuOpen
                  && !view.dialogOpen && !ps5Text.active && !overlayHost.anyOpen
+                 && !view.connectionOverlayWanted
                  && Chiaki.session && !Chiaki.session.mouseCaptured
+        forced: view.connectionStage === "silent"
         onMenuClicked: view.openMenu()
         onStatsClicked: view.cycleStats()
         onFullscreenClicked: Chiaki.window.toggleFullscreen()
@@ -589,6 +622,100 @@ Item {
         anchors.fill: parent
         onGrabRequested: (item) => view.grabInput(item)
         onReleaseRequested: view.releaseInput()
+    }
+
+    // ---------------- no data from the console ----------------
+    // Always shown, whatever the setting for the network warning says: the picture stands still.
+    // The top bar comes down with it (Disconnect); the menu works from the keyboard and the controller.
+    // A settings page keeps the input and holds the overlay for a lost connection back: then this says it, over the page.
+    readonly property bool silentNoticeWanted: connectionStage === "silent" || (connectionStage !== "" && overlayHost.anyOpen)
+    component SilentText: Row {
+        spacing: Theme.space2
+        Image {
+            anchors.verticalCenter: parent.verticalCenter
+            source: "qrc:/icons/warning.svg"
+            width: Theme.iconM
+            height: Theme.iconM
+            sourceSize: Qt.size(width, height)
+        }
+        Label {
+            anchors.verticalCenter: parent.verticalCenter
+            text: view.connectionStage === "reconnecting" ? qsTr("Connection lost. Reconnecting…")
+                  : view.connectionStage === "lost" ? qsTr("Connection lost") : qsTr("No data from the console")
+            font.pixelSize: Theme.fontBody
+            font.weight: Theme.weightSemibold
+            color: Theme.text
+        }
+    }
+
+    Rectangle {
+        id: silentNotice
+        parent: overlayHost.anyOpen ? overlayHost : view // Main.qml draws overlayHost over this view
+        z: overlayHost.anyOpen ? 1 : 0
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: overlayHost.anyOpen ? Theme.space3 : topBar.y + topBar.height + Theme.space3
+        implicitWidth: silentRow.implicitWidth + 2 * Theme.space4
+        implicitHeight: silentRow.implicitHeight + 2 * Theme.space2
+        radius: height / 2
+        color: Theme.alpha(Theme.surface2, 0.92)
+        border.width: 1
+        border.color: Theme.danger
+        opacity: view.silentNoticeWanted ? 1.0 : 0.0
+        visible: opacity > 0 && !view.useSeparateMenuWindow
+        Behavior on opacity { NumberAnimation { duration: Theme.animMed } }
+
+        Row {
+            id: silentRow
+            anchors.centerIn: parent
+            spacing: Theme.space3
+            SilentText { anchors.verticalCenter: parent.verticalCenter }
+            Label {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !overlayHost.anyOpen
+                text: qsTr("Menu: %1").arg(view.menuKeys())
+                font.pixelSize: Theme.fontBody
+                color: Theme.textSubtle
+            }
+        }
+    }
+
+    // OpenGL: a small window that never takes the focus from the stream
+    Window {
+        id: silentNoticeWindow
+        visible: view.useSeparateMenuWindow && view.silentNoticeWanted && !view.dialogOpen
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+        color: "transparent"
+        transientParent: view.hostWindow
+        width: Math.round(silentWindowRow.implicitWidth + 2 * Theme.space4)
+        height: Math.round(silentWindowRow.implicitHeight + 2 * Theme.space2)
+        onVisibleChanged: {
+            if (!visible)
+                return;
+            const top = view.mapToGlobal(0, 0);
+            x = Math.round(top.x + (view.width - width) / 2);
+            y = Math.round(top.y + Theme.space6);
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusL
+            color: Theme.surface3
+            border.color: Theme.danger
+            border.width: 1
+        }
+
+        Row {
+            id: silentWindowRow
+            anchors.centerIn: parent
+            spacing: Theme.space3
+            SilentText { anchors.verticalCenter: parent.verticalCenter }
+            AppButton {
+                anchors.verticalCenter: parent.verticalCenter
+                kind: "secondary"
+                text: qsTr("Disconnect")
+                onClicked: view.leaveLostStream()
+            }
+        }
     }
 
     // ---------------- side panel ----------------
@@ -672,12 +799,124 @@ Item {
             separateMenuWindow.updateOrigin();
     }
 
+    // ---------------- lost connection ----------------
+    // Over the last picture. Goes away by itself when data comes again.
+    component ConnectionContent: ColumnLayout {
+        id: connectionContent
+        readonly property bool reconnecting: view.connectionStage === "reconnecting"
+        property double shownAt: 0
+        spacing: Theme.space3
+
+        function show() {
+            shownAt = Date.now();
+            leaveButton.forceActiveFocus(Qt.TabFocusReason);
+        }
+
+        Label {
+            Layout.alignment: Qt.AlignHCenter
+            text: qsTr("Connection lost")
+            font.bold: true
+            font.pixelSize: Theme.fontHeadline
+            color: Theme.text
+        }
+        Label {
+            Layout.alignment: Qt.AlignHCenter
+            Layout.maximumWidth: 460 * Theme.s
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+            text: connectionContent.reconnecting
+                  ? qsTr("Reconnecting… The stream goes on by itself when the console answers.")
+                  : qsTr("Nothing is coming from the console. The stream goes on by itself if the connection comes back.")
+            font.pixelSize: Theme.fontLabel
+            color: Theme.textSubtle
+        }
+        AppButton {
+            id: leaveButton
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Theme.space3
+            Layout.preferredWidth: 200 * Theme.s
+            kind: "primary"
+            glyph: Chiaki.controllers.length ? "confirm" : ""
+            text: connectionContent.reconnecting ? qsTr("Cancel") : qsTr("Disconnect")
+            onClicked: {
+                // The overlay comes by surprise: a press that was meant for the game must not end the stream
+                if (Date.now() - connectionContent.shownAt >= 1000)
+                    view.leaveLostStream();
+            }
+            Keys.onEscapePressed: clicked()
+        }
+    }
+
+    Rectangle {
+        id: connectionOverlay
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.55)
+        readonly property bool wanted: view.connectionOverlayWanted && !view.useSeparateMenuWindow
+        opacity: wanted ? 1.0 : 0.0
+        visible: wanted || opacity > 0
+        enabled: wanted // see cantDisplayMessage
+        Behavior on opacity { NumberAnimation { duration: 250 } }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: connectionContentOverlay.implicitWidth + 2 * Theme.space8
+            height: connectionContentOverlay.implicitHeight + 2 * Theme.space6
+            radius: Theme.radiusL
+            color: Theme.panelBg
+            border.width: 1
+            border.color: Theme.cardBorder
+
+            ConnectionContent {
+                id: connectionContentOverlay
+                anchors.centerIn: parent
+            }
+        }
+    }
+
+    Window {
+        id: connectionWindow
+        visible: view.connectionOverlayWanted && view.useSeparateMenuWindow
+        flags: Qt.Dialog | Qt.FramelessWindowHint
+        color: "transparent"
+        transientParent: view.hostWindow
+        modality: Qt.ApplicationModal
+        x: separateDialogX
+        y: separateDialogY
+        width: Math.round(connectionContentWindow.implicitWidth + 2 * Theme.space6)
+        height: Math.round(connectionContentWindow.implicitHeight + 2 * Theme.space6)
+        onVisibleChanged: {
+            if (!visible)
+                return;
+            view.updateSeparateDialogGeometry(width, height);
+            requestActivate();
+        }
+        // Alt+F4 here means leaving; closing the window itself would break the binding of visible
+        onClosing: (close) => {
+            close.accepted = false;
+            view.leaveLostStream();
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: Theme.radiusL
+            color: Theme.surface3
+            border.color: Theme.cardBorder
+            border.width: 1
+        }
+
+        ConnectionContent {
+            id: connectionContentWindow
+            anchors.fill: parent
+            anchors.margins: Theme.space6
+        }
+    }
+
     // ---------------- disconnect dialog ----------------
     // Content shared by the in-scene popup and the OpenGL window. action: 1 rest mode, 2 disconnect.
     component StopDialogContent: ColumnLayout {
         id: stopContent
         // Initial focus: rest mode, as before (Cross / Enter puts the PS5 to rest).
-        property alias firstButton: restButton
+        readonly property Item firstButton: restButton.enabled ? restButton : plainButton
         signal chosen(int action)
         signal canceled()
         spacing: Theme.space3
@@ -694,7 +933,8 @@ Item {
             Layout.maximumWidth: 520 * Theme.s
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Put the PS5 in rest mode as well?")
+            text: restButton.enabled ? qsTr("Put the PS5 in rest mode as well?")
+                                     : qsTr("The console can't be reached right now, so it can't be put in rest mode.")
             font.pixelSize: Theme.fontLabel
             color: Theme.textSubtle
         }
@@ -710,6 +950,8 @@ Item {
                 kind: "danger"
                 icon.source: "qrc:/icons/power-rest.svg"
                 text: qsTr("Disconnect and put PS5 in rest mode")
+                enabled: view.connectionStage === ""
+                onEnabledChanged: if (!enabled && focus && visible) plainButton.forceActiveFocus(Qt.TabFocusReason)
                 onClicked: stopContent.chosen(1)
             }
             AppButton {
@@ -754,6 +996,7 @@ Item {
             view.releaseInput();
             sessionStopDialogActive = false;
             view.updateOverlayInteractionActive();
+            view.focusErrorButtons();
             if (closeAction)
                 Chiaki.stopSession(closeAction == 1);
         }
@@ -897,6 +1140,7 @@ Item {
             view.releaseInput();
             sessionPinDialogActive = false;
             view.updateOverlayInteractionActive();
+            view.focusErrorButtons();
         }
 
         PinDialogContent {
@@ -988,7 +1232,7 @@ Item {
                 sessionError = false;
                 errorTitleLabel.text = "";
                 errorTextLabel.text = "";
-                sessionLoading = !(Chiaki.window.loadingTransitionComplete || (Chiaki.settings.audioVideoDisabled & 0x02));
+                sessionLoading = !Chiaki.window.loadingTransitionComplete;
             }
         }
 
@@ -1038,12 +1282,12 @@ Item {
                 Chiaki.window.requestOverlayUpdate();
                 view.showStartHints();
             } else if (Chiaki.session) {
-                sessionLoading = !(Chiaki.settings.audioVideoDisabled & 0x02);
+                sessionLoading = true;
             }
         }
 
         function onMenuRequested() {
-            if (view.dialogOpen || ps5Text.active || overlayHost.anyOpen)
+            if (view.dialogOpen || ps5Text.active || overlayHost.anyOpen || view.connectionOverlayGrabbed)
                 return;
             menuController.toggle();
             Chiaki.window.requestOverlayUpdate();
@@ -1066,11 +1310,6 @@ Item {
     Connections {
         target: Chiaki.session
         ignoreUnknownSignals: true
-
-        function onConnectedChanged() {
-            if (Chiaki.settings.audioVideoDisabled & 0x02)
-                sessionLoading = false;
-        }
 
         function onMouseCapturedChanged() {
             if (Chiaki.session && Chiaki.session.mouseCaptured && !view.menuOpen)

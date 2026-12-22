@@ -34,7 +34,9 @@
 #include "exception.h"
 #include "sessionlog.h"
 #include "controllermanager.h"
+#include "deviceplan.h"
 #include "settings.h"
+#include "vibration.h"
 #include "dualsensebthaptics.h"
 #include "kbminput.h"
 
@@ -65,7 +67,7 @@ class RawMouse;
 class ChiakiException: public Exception
 {
 	public:
-		explicit ChiakiException(const QString &msg) : Exception(msg) {};
+		explicit ChiakiException(const QString &msg, Kind kind = Kind::Other) : Exception(msg, kind) {};
 };
 
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
@@ -84,9 +86,8 @@ struct StreamInputSettings
 {
 	KbmConfig kbm;
 	bool mouse_touch_enabled = true;
-	float haptic_override = 1.0f;
-	RumbleHapticsIntensity rumble_haptics_intensity = RumbleHapticsIntensity::Off;
-	float bt_haptics_gain = 1.0f;
+	int vibration_percent = Vibration::kDefaultPercent;
+	float bt_haptics_gain = 1.0f; // experiment: on top of the strength, Bluetooth haptics only
 	uint32_t haptic_gate = 3000;
 	bool rumble_events = true;
 	bool touchpad_clicks_only = true;
@@ -107,7 +108,6 @@ struct StreamInputSettings
 		QString audio_out_device;
 		QString audio_in_device;
 		uint32_t log_level_mask;
-		bool log_sanitize = true;
 		QString log_file;
 		ChiakiTarget target;
 		QString host;
@@ -116,7 +116,6 @@ struct StreamInputSettings
 		QByteArray morning;
 		QString initial_login_pin;
 		ChiakiConnectVideoProfile video_profile;
-		double packet_loss_max;
 		unsigned int audio_buffer_size;
 		int audio_volume;
 		bool fullscreen;
@@ -127,15 +126,10 @@ struct StreamInputSettings
 		bool mouse_touch_enabled;
 		bool enable_dualsense;
 		bool auto_regist;
-		float haptic_override;
-		ChiakiDisableAudioVideo audio_video_disabled;
-		RumbleHapticsIntensity rumble_haptics_intensity;
 		bool buttons_by_pos;
 		bool enable_idr_on_fec_failure;
 		bool start_mic_unmuted;
 		bool port_guessing_enabled;
-		int port_guess_count;
-		int port_guess_socket_count;
 #if CHIAKI_GUI_ENABLE_STEAMDECK_NATIVE
 		bool vertical_sdeck;
 		bool enable_steamdeck_haptics;
@@ -153,7 +147,6 @@ struct StreamInputSettings
 		// Fork switches read through Settings::GetEffective* (decision A5)
 		bool bt_haptics_enabled = true;
 		bool audio_low_latency = true;
-		uint16_t dpad_touch_increment;
 		uint dpad_touch_shortcut1;
 		uint dpad_touch_shortcut2;
 		uint dpad_touch_shortcut3;
@@ -195,8 +188,12 @@ class StreamSession : public QObject
 	Q_OBJECT
 	Q_PROPERTY(QString host READ GetHost CONSTANT)
 	Q_PROPERTY(bool connected READ GetConnected NOTIFY ConnectedChanged)
+	// The connection was lost and this session connects again by itself. Not connected meanwhile.
+	Q_PROPERTY(bool reconnecting READ IsReconnecting NOTIFY ReconnectingChanged)
 	Q_PROPERTY(double measuredBitrate READ GetMeasuredBitrate NOTIFY MeasuredBitrateChanged)
 	Q_PROPERTY(double averagePacketLoss READ GetAveragePacketLoss NOTIFY AveragePacketLossChanged)
+	// For how long nothing has come from the console; 0 when all is well or no stream runs
+	Q_PROPERTY(int secondsWithoutData READ GetSecondsWithoutData NOTIFY SecondsWithoutDataChanged)
 	Q_PROPERTY(double rttMs READ GetRttMs NOTIFY MeasuredBitrateChanged)
 	Q_PROPERTY(bool muted READ GetMuted WRITE SetMuted NOTIFY MutedChanged)
 	Q_PROPERTY(bool cantDisplay READ GetCantDisplay NOTIFY CantDisplayChanged)
@@ -222,12 +219,9 @@ class StreamSession : public QObject
 		ChiakiSession session;
 		ChiakiOpusDecoder opus_decoder;
 		ChiakiOpusEncoder opus_encoder;
-		bool connected;
-		bool muted;
-		bool mic_connected;
+		bool connected; // changes on the GUI thread only
+		MicState mic;
 		bool port_guessing_enabled;
-		int port_guess_count;
-		int port_guess_socket_count;
 #ifdef Q_OS_MACOS
 		bool mic_authorization;
 #endif
@@ -237,13 +231,17 @@ class StreamSession : public QObject
 		int audio_volume;
 		double measured_bitrate = 0;
 		double average_packet_loss = 0;
+		int seconds_without_data = 0;
+		void UpdateSecondsWithoutData();
 		int32_t frames_lost = 0;
 		int32_t pending_frames_lost = 0;
-		double packet_loss_max = 0;
 		QList<double> packet_loss_history;
 		QAtomicInteger<quint64> decoder_flush_generation{0};
 		bool cant_display = false;
-		int haptics_handheld;
+		// Written by UpdateGamepads (GUI thread), read by PushHapticsFrame (network thread), which must not
+		// touch the controllers themselves
+		std::atomic<int> haptics_handheld;
+		std::atomic<bool> rumble_from_haptics_target{false}; // a controller here can rumble instead of playing haptics
 		float rumble_multiplier;
 		int ps5_rumble_intensity;
 		int ps5_trigger_intensity;
@@ -276,6 +274,10 @@ class StreamSession : public QObject
 		bool rumble_haptics_connected;
 		bool rumble_haptics_on;
 		float rumble_haptics_level = 0.0f;
+		std::atomic<int> vibration_percent{Vibration::kDefaultPercent};
+		// Last rumble event of the game as it came (GUI thread)
+		uint8_t game_rumble_left = 0, game_rumble_right = 0;
+		void SendGameRumble();
 		// Haptics -> rumble: level below the gate is treated as silence (background texture a real
 		// DualSense barely shows, but rumble motors turn into buzzing). Stats are logged every 5 s.
 		std::atomic<uint32_t> haptic_gate{3000};
@@ -291,9 +293,7 @@ class StreamSession : public QObject
 		QMap<int, uint8_t> touch_tracker;
 		int8_t mouse_touch_id;
 		ChiakiControllerState dpad_touch_state;
-		uint16_t dpad_touch_increment;
 		float trigger_override;
-		std::atomic<float> haptic_override{1.0f};
 		bool keyboard_controller_enabled;
 		bool mouse_touch_enabled;
 		bool dpad_regular;
@@ -306,7 +306,6 @@ class StreamSession : public QObject
 		QPair<uint16_t, uint16_t> dpad_touch_value;
 		QTimer *dpad_touch_timer, *dpad_touch_stop_timer;
 		QElapsedTimer double_tap_timer;
-		std::atomic<RumbleHapticsIntensity> rumble_haptics_intensity{RumbleHapticsIntensity::Off};
 		bool start_mic_unmuted;
 		bool session_started;
 
@@ -316,9 +315,20 @@ class StreamSession : public QObject
 		ChiakiPiDecoder *pi_decoder;
 #endif
 
-		QString audio_out_device_name;
+		QString audio_out_device_name; // the wanted one, empty for the system default
+		bool audio_out_on_fallback = false; // the wanted one was not there, the default is open
+		unsigned int audio_out_channels = 0; // from the audio header, 0 before the first one
+		QTimer *audio_out_reopen_timer = nullptr; // after the open device was removed
+		QTimer *audio_out_retry_timer = nullptr;  // after a device appeared
+		int audio_out_retry_attempt = 0;
 		QString audio_in_device_name;
 		SDL_AudioDeviceID audio_out;
+		// Set last by OpenAudioOut (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
+		std::atomic<bool> audio_out_ready{false};
+		// Held by the GUI thread while it opens or closes audio_out and by PushAudioFrame while it uses it.
+		// PushAudioFrame only tries it, so the network thread never waits; the drain thread must not take it,
+		// because it is joined while the GUI thread holds it.
+		QMutex audio_out_mutex;
 		SDL_AudioDeviceID audio_in;
 		size_t audio_out_sample_size;
 		QMutex audio_out_ring_mutex;
@@ -390,13 +400,17 @@ class StreamSession : public QObject
 		QQueue<QByteArray> echo_to_cancel;
 #endif
 		SDL_AudioDeviceID haptics_output;
+		// Held while the GUI thread changes haptics_output and while PushHapticsFrame (network thread) uses it.
+		// The network thread only tries it. Opening and closing the device happen outside it.
+		QMutex haptics_output_mutex;
 		// A connected controller restarts the retries; older ones stop
 		quint64 haptics_retry_generation = 0;
 		size_t haptics_retry_attempt = 0;
 		SDL_AudioCVT haptics_cvt;
 		uint8_t *haptics_resampler_buf;
 		// DualSense over Bluetooth: haptics streamed in HID report 0x32 (dualsensebthaptics.h)
-		DualSenseBtHaptics *bt_haptics = nullptr;
+		// Created on the GUI thread, pushed to by the network thread, deleted after that has ended.
+		std::atomic<DualSenseBtHaptics *> bt_haptics{nullptr};
 		int bt_haptics_controller = -1;
 		std::atomic<float> bt_haptics_gain{1.0f};
 		bool bt_haptics_enabled = true;
@@ -414,6 +428,28 @@ class StreamSession : public QObject
 		bool mic_ring_overflow_logged = false;
 		QAtomicInteger<bool> mic_active = true;
 		QElapsedTimer connect_timer;
+		// All of the following: GUI thread only
+		ChiakiReconnectWindow reconnect_window = {};
+		bool reconnecting = false;
+		// In memory only, for as long as this session exists: a PIN that let the player in is not asked for again
+		// when the connection was lost.
+		QString login_pin_sent, login_pin;
+		void HandleConnected();
+		void HandleQuit(ChiakiQuitReason reason, const QString &reason_str);
+		void HandleLoginPinRequest(bool incorrect);
+		void ReleaseAfterLoss();
+		void ClearControllerEffects();
+		void ClosePs5Keyboard();
+		bool OpenMic();
+		void ApplyMic(const MicMessages &messages);
+		// New attempt after a failed one or a lost connection
+		QTimer *retry_timer = nullptr;
+		bool stop_requested = false;
+		ChiakiQuitReason retry_reason = CHIAKI_QUIT_REASON_NONE;
+		QString retry_reason_str;
+		void ScheduleRetry(ChiakiQuitReason reason, const QString &reason_str);
+		void Retry();
+		void FinishQuit(ChiakiQuitReason reason, const QString &reason_str);
 
 		// Keyboard & mouse play (kbminput.h). The mouse capture (pointer lock) is owned here.
 		KbmInput *kbm = nullptr;
@@ -430,6 +466,12 @@ class StreamSession : public QObject
 		void BuildAndSendState(bool from_dpad_timer);
 		void UpdateAudioStats();
 
+		// Opens the wanted output device, or the default if it is not there, and closes the one before.
+		// Changes nothing about the microphone.
+		void OpenAudioOut();
+		void WaitAudioOut();
+		void RetryAudioOut();
+		AudioOutState GetAudioOutState() const { return { audio_out_device_name, audio_out, audio_out_on_fallback }; }
 		void StartAudioOutDrainThread();
 		void StopAudioOutDrainThread();
 		void AudioOutDrainThreadMain();
@@ -472,6 +514,7 @@ class StreamSession : public QObject
 
 		bool IsConnected()	{ return connected; }
 		bool IsConnecting()	{ return connect_timer.isValid(); }
+		bool IsReconnecting()	{ return reconnecting; }
 
 		void Start();
 		void Stop();
@@ -484,6 +527,7 @@ class StreamSession : public QObject
 		bool GetConnected() { return connected; }
 		double GetMeasuredBitrate()	{ return measured_bitrate; }
 		double GetAveragePacketLoss()	{ return average_packet_loss; }
+		int GetSecondsWithoutData()	{ return seconds_without_data; }
 		double GetRttMs()	{ return session.rtt_us / 1000.0; }
 		// Adaptive bitrate inputs: measured (unclamped) received / lost units since the stream connection
 		// started, and FEC failures counted once per frame since the last call.
@@ -491,9 +535,10 @@ class StreamSession : public QObject
 		uint32_t TakeFecFailures() { return fec_failures_unique.exchange(0); }
 		quint64 DecoderFlushGeneration() const { return decoder_flush_generation.loadRelaxed(); }
 		int GetFramesLost()		{ return frames_lost; }
-		bool GetMuted()	{ return muted; }
-		void SetMuted(bool enable)	{ if (enable != muted) ToggleMute(); }
+		bool GetMuted()	{ return mic.muted; }
+		void SetMuted(bool enable)	{ if (enable != mic.muted) ToggleMute(); }
 		void SetAudioVolume(int volume) { audio_volume = volume; }
+		void SetAudioOutDevice(const QString &name);
 		bool GetCantDisplay()	{ return cant_display; }
 		ChiakiErrorCode ConnectPsnConnection(QString duid, bool ps5);
 		void CancelPsnConnection(bool stop_thread);
@@ -529,7 +574,7 @@ class StreamSession : public QObject
 		QVariantMap GetAudioStats() const { return audio_stats; }
 		// Re-read the input / haptics settings of the current profile (Chiaki.settings) and apply them
 		// now: keyboardEnabled, mouseTouchEnabled, kbmBindingsJson / kbmPreset, the mouse* settings,
-		// kbmWalkScale, rumbleHapticsIntensity, hapticOverride, btHapticsGain, hapticGate, rumbleEvents.
+		// touchpadClicksOnly, vibrationStrength.
 		Q_INVOKABLE void reloadInputSettings();
 		void ReloadInputSettings(Settings *settings);
 
@@ -562,8 +607,10 @@ class StreamSession : public QObject
 		void AutoRegistSucceeded(const ChiakiRegisteredHost &host);
 		void NicknameReceived(QString nickname);
 		void ConnectedChanged();
+		void ReconnectingChanged();
 		void MeasuredBitrateChanged();
 		void AveragePacketLossChanged();
+		void SecondsWithoutDataChanged();
 		void FramesLostChanged();
 		void MutedChanged();
 		void CantDisplayChanged(bool cant_display);

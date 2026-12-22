@@ -322,6 +322,20 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_discovery_thread_stop(ChiakiDiscoveryThread
 	return CHIAKI_ERR_SUCCESS;
 }
 
+/**
+ * Whether the last recvfrom failed because of one packet and the next one can still succeed. Windows reports
+ * a ping that a console refused (ICMP port unreachable) and a packet longer than the buffer this way.
+ */
+static bool discovery_recv_error_is_transient(void)
+{
+#ifdef _WIN32
+	int err = WSAGetLastError();
+	return err == WSAECONNRESET || err == WSAENETRESET || err == WSAEMSGSIZE || err == WSAEWOULDBLOCK || err == WSAEINTR;
+#else
+	return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNREFUSED;
+#endif
+}
+
 static void *discovery_thread_func(void *user)
 {
 	ChiakiDiscoveryThread *thread = user;
@@ -346,6 +360,8 @@ static void *discovery_thread_func(void *user)
 		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&client_addr, &client_addr_size);
 		if(n < 0)
 		{
+			if(discovery_recv_error_is_transient())
+				continue;
 			CHIAKI_LOGE(discovery->log, "Discovery thread failed to read from socket");
 			break;
 		}
@@ -401,6 +417,8 @@ static void *discovery_thread_func_oneshot(void *user)
 		CHIAKI_SSIZET_TYPE n = recvfrom(discovery->socket, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&client_addr, &client_addr_size);
 		if(n < 0)
 		{
+			if(discovery_recv_error_is_transient())
+				continue;
 			CHIAKI_LOGE(discovery->log, "Discovery thread failed to read from socket");
 			break;
 		}

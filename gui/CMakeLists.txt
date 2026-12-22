@@ -38,12 +38,19 @@ set(SOURCE_FILES
 	src/kbmbindings.cpp
 	include/kbminput.h
 	src/kbminput.cpp
+	include/vibration.h
 	include/sessionlog.h
 	src/sessionlog.cpp
 	include/settings.h
 	src/settings.cpp
 	include/host.h
 	src/host.cpp
+	include/deviceplan.h
+	src/deviceplan.cpp
+	include/playererror.h
+	src/playererror.cpp
+	include/playertext.h
+	src/playertext.cpp
 	res/resources.qrc
 	include/controllermanager.h
 	src/controllermanager.cpp
@@ -62,6 +69,12 @@ set(SOURCE_FILES
 	src/adaptivebitrate.cpp
 	include/appupdater.h
 	src/appupdater.cpp
+	include/updateinstall.h
+	src/updateinstall.cpp
+	include/updatenotice.h
+	src/updatenotice.cpp
+	include/restartenv.h
+	src/restartenv.cpp
 	include/qmlcontroller.h
 	src/qmlcontroller.cpp
 	include/qmlsettings.h
@@ -74,6 +87,8 @@ set(SOURCE_FILES
 	src/d3d11vkbridge.cpp # D3D11->Vulkan zero-copy (Windows; no-op stubs elsewhere)
 	include/framepacer.h
 	src/framepacer.cpp # portable (std::thread + monotonic clock)
+	include/picturelogic.h
+	src/picturelogic.cpp
 	include/systeminfo.h
 	src/systeminfo.cpp # GPU, display and link of this PC for the Settings recommendations
 	include/displayrefresh.h

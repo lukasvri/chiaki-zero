@@ -504,7 +504,15 @@ CHIAKI_EXPORT void chiaki_video_receiver_av_packet(ChiakiVideoReceiver *video_re
 		netframe_start();
 		err = chiaki_frame_processor_alloc_frame(&video_receiver->frame_processor, packet);
 		if(err != CHIAKI_ERR_SUCCESS)
+		{
 			CHIAKI_LOGW(video_receiver->log, "Video receiver could not allocate frame for packet.");
+			video_receiver->frame_index_prev = frame_index; // nothing to flush
+			chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
+			video_receiver->frames_lost++;
+			video_receiver->frames_lost_total++;
+			chiaki_mutex_unlock(&video_receiver->frames_lost_mutex);
+			return;
+		}
 	}
 
 	err = chiaki_frame_processor_put_unit(&video_receiver->frame_processor, packet);
@@ -536,10 +544,12 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 		{
 			ChiakiSeqNum16 next_frame_expected = (ChiakiSeqNum16)(video_receiver->frame_index_prev_complete + 1);
 			send_corrupt_once(video_receiver, next_frame_expected, (ChiakiSeqNum16)video_receiver->frame_index_cur);
-			if(video_receiver->session->connect_info.enable_idr_on_fec_failure)
+			const bool idr_mode = video_receiver->session->connect_info.enable_idr_on_fec_failure;
+			bool idr_request_sent = false;
+			if(idr_mode)
 			{
 				bool waiting_for_idr = chiaki_video_receiver_get_waiting_for_idr(video_receiver);
-				bool idr_request_sent = waiting_for_idr;
+				idr_request_sent = waiting_for_idr;
 				if(!waiting_for_idr)
 				{
 					ChiakiErrorCode err = stream_connection_send_idr_request(&video_receiver->session->stream_connection);
@@ -559,12 +569,14 @@ static ChiakiErrorCode chiaki_video_receiver_flush_frame(ChiakiVideoReceiver *vi
 					CHIAKI_LOGW(video_receiver->log, "Video FEC failure, already waiting for requested IDR");
 					video_receiver_retry_idr_request(video_receiver);
 				}
-				ChiakiEvent event = { 0 };
-				event.type = CHIAKI_EVENT_VIDEO_FEC_FAILURE;
-				event.video_fec_failure.frame_index = video_receiver->frame_index_cur;
-				event.video_fec_failure.idr_request_sent = idr_request_sent;
-				chiaki_session_send_event(video_receiver->session, &event);
 			}
+			// In both modes: the app counts these for the adaptive bitrate.
+			ChiakiEvent event = { 0 };
+			event.type = CHIAKI_EVENT_VIDEO_FEC_FAILURE;
+			event.video_fec_failure.frame_index = video_receiver->frame_index_cur;
+			event.video_fec_failure.idr_mode = idr_mode;
+			event.video_fec_failure.idr_request_sent = idr_request_sent;
+			chiaki_session_send_event(video_receiver->session, &event);
 		int32_t lost = video_receiver->frame_index_cur - next_frame_expected + 1;
 		chiaki_mutex_lock(&video_receiver->frames_lost_mutex);
 		video_receiver->frames_lost += lost;

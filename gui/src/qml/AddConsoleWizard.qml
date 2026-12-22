@@ -81,6 +81,10 @@ DialogView {
             return qsTr("any console on this network");
         return streamer ? qsTr("address hidden") : address;
     }
+    // For a console that has no name yet
+    function nameForAddress(address) {
+        return streamer ? qsTr("Console (address hidden)") : address;
+    }
     function findHost(id) {
         if (!id)
             return null;
@@ -386,7 +390,6 @@ DialogView {
 
     // ------------------------------------------------------------------ lifecycle
     Component.onCompleted: {
-        Chiaki.holdDiscovery("wizard", true);
         refreshLists();
         let t = null;
         if (presetHostId) {
@@ -420,7 +423,7 @@ DialogView {
             const address = presetAddress || "255.255.255.255";
             const h = findHostByAddress(address);
             t = { hostId: h ? h.id : "", address: address,
-                  name: h ? h.name : (address === "255.255.255.255" ? qsTr("Console on this network") : address),
+                  name: h ? h.name : (address === "255.255.255.255" ? qsTr("Console on this network") : nameForAddress(address)),
                   ps5: h ? h.ps5 : presetPs5, ps5Known: !!h || address !== "255.255.255.255",
                   duid: h ? (h.duid || "") : "", mac: h ? (h.mac || "") : "" };
         }
@@ -436,7 +439,6 @@ DialogView {
     Component.onDestruction: {
         if (linking && Chiaki.registrationActive)
             Chiaki.cancelRegistration();
-        Chiaki.holdDiscovery("wizard", false);
     }
     StackView.onActivated: Qt.callLater(focusStep)
 
@@ -1309,7 +1311,7 @@ DialogView {
                                     const r = probeCard.r;
                                     if (r.found && !r.registered) {
                                         const h = wizard.findHostByAddress(r.address);
-                                        wizard.goLink({ hostId: h ? h.id : "", address: r.address, name: r.name || r.address,
+                                        wizard.goLink({ hostId: h ? h.id : "", address: r.address, name: r.name || wizard.nameForAddress(r.address),
                                                         ps5: r.ps5, ps5Known: true, duid: h ? (h.duid || "") : "", mac: r.mac || "" });
                                         return;
                                     }
@@ -1322,7 +1324,7 @@ DialogView {
                                     }
                                     // Not answering: saved; link it (PSN when possible, else with a code).
                                     const h = wizard.findHost(id);
-                                    wizard.goLink({ hostId: id, address: r.address, name: r.address, ps5: true, ps5Known: false,
+                                    wizard.goLink({ hostId: id, address: r.address, name: wizard.nameForAddress(r.address), ps5: true, ps5Known: false,
                                                     duid: h ? (h.duid || "") : "", mac: "" });
                                 }
                             }
@@ -1818,7 +1820,7 @@ DialogView {
 
                     Expander {
                         id: detailsExpander
-                        visible: wizard.logLines.length > 0
+                        visible: !wizard.streamer && wizard.logLines.length > 0 // the lines hold addresses
                         title: qsTr("Show details")
 
                         Rectangle {

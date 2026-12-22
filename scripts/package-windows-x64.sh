@@ -8,6 +8,7 @@ cp build/gui/chiaki.exe "$STAGE/"
 # This shared library is built in-tree, outside the UCRT64 dependency search path.
 cp build/third-party/cpp-steam-tools/libcpp-steam-tools.dll "$STAGE/"
 cp README.md COPYING CHANGES-FORK.md THIRD-PARTY.md del-ps5-via-tailscale.ps1 "$STAGE/"
+cp -r LICENSES "$STAGE/"
 
 # Deploy Qt6 + QML runtime plugins
 windeployqt6 --release --no-translations --no-compiler-runtime --qmldir gui/src/qml "$STAGE/chiaki.exe"
@@ -35,7 +36,19 @@ for extra in /ucrt64/bin/SDL3.dll /ucrt64/bin/SDL2.dll /ucrt64/bin/libplacebo-*.
   fi
 done
 
+# The package's own files. The updater, the installer and the uninstaller read it, so that they can tell them from files
+# the player put in the folder.
+list=$(cd "$STAGE" && { find . -type f | sed 's|^\./||'; echo package-files.txt; } | LC_ALL=C sort)
+if grep -n '[^ -~]' <<< "$list"; then echo "File names in the package have to be ASCII" >&2; exit 1; fi
+printf '%s\n' "$list" > "$STAGE/package-files.txt"
+
 zip -r -9 "${STAGE}.zip" "$STAGE"
-# Check the actual archive, including placement next to the executable.
-unzip -tq "${STAGE}.zip" "$STAGE/chiaki.exe" "$STAGE/libcpp-steam-tools.dll"
+# Check the actual archive, including placement next to the executable. unzip -t alone succeeds for a file that is
+# not there. The licences require their texts to come with the program.
+unzip -tq "${STAGE}.zip"
+contents=$(unzip -Z1 "${STAGE}.zip")
+for file in chiaki.exe libcpp-steam-tools.dll COPYING THIRD-PARTY.md LICENSES/AGPL-3.0-only-OpenSSL.txt \
+  LICENSES/Apache-2.0.txt LICENSES/MIT.txt package-files.txt Qt6Core.dll CHANGES-FORK.md; do
+  grep -Fxq "$STAGE/$file" <<< "$contents" || { echo "Missing in the package: $file" >&2; exit 1; }
+done
 ls -lh "${STAGE}.zip" build/gui/chiaki.exe

@@ -14,9 +14,8 @@ import "../controls" as C
 // Settings > Stream: Home and Away each have their own stream profile, frame rate, maximum bitrate,
 // codec, resolution and adaptive bitrate. "Settings for" chooses which place the rows edit (kept in
 // the dialog as shell.editLocation). Home = the PS5 is found on your own network; Away = internet / PSN.
-// Shown by default: Settings for, Stream profile, Frame rate, Maximum bitrate, Adaptive bitrate, Choose Home or Away and When you disconnect.
-// Codec, resolution, Copy, the Wi-Fi warning, sleep and PS4
-// live in the folded ExpertSection (search unfolds it; rowIds are unchanged).
+// A player only needs the profile. What a profile sets, the Wi-Fi warning, sleep and PS4 are in the
+// folded ExpertSection (search unfolds it).
 SettingsPage {
     id: page
     property Item shell: null
@@ -25,7 +24,6 @@ SettingsPage {
     property string localLocation: Chiaki.settings.lastLocation === "home" ? "home" : "away"
     readonly property string loc: shell && shell.editLocation ? shell.editLocation : localLocation
     readonly property bool home: loc === "home"
-    readonly property string otherLoc: home ? "away" : "home"
     function setLoc(l) {
         if (shell)
             shell.editLocation = l;
@@ -46,9 +44,7 @@ SettingsPage {
     readonly property var sys: Chiaki.systemInfo
     readonly property var profileAdvice: SystemAdvice.streamProfile(sys, loc)
     readonly property var pcPlan: SystemAdvice.plan(sys, {
-        videoPreset: Chiaki.settings.videoPreset,
-        d3d11VkBridge: Chiaki.caps.d3d11Bridge ? Chiaki.settings.d3d11VkBridge : undefined,
-        vulkanDecodeMode: Chiaki.settings.intelGpu ? Chiaki.settings.vulkanDecodeMode : undefined,
+        useZeroCopy: Chiaki.settings.useZeroCopy,
         matchRefresh: Chiaki.caps.displayRefreshMatch ? Chiaki.settings.matchRefresh : undefined,
         homeProfile: StreamProfiles.isCustom(Chiaki.settings, "home") ? "custom" : StreamProfiles.base(Chiaki.settings, "home"),
         awayProfile: StreamProfiles.isCustom(Chiaki.settings, "away") ? "custom" : StreamProfiles.base(Chiaki.settings, "away")
@@ -57,14 +53,7 @@ SettingsPage {
     function applyPcPlan() {
         for (const c of page.pcPlan) {
             switch (c.key) {
-            case "videoPreset":
-                Chiaki.settings.videoPreset = c.value;
-                Chiaki.window.videoPreset = c.value === 0 ? ChiakiWindow.VideoPreset.Fast
-                    : (c.value === 4 ? ChiakiWindow.VideoPreset.HighQualityAdvancedSpatial
-                                     : ChiakiWindow.VideoPreset.HighQualitySpatial);
-                break;
-            case "d3d11VkBridge": Chiaki.settings.d3d11VkBridge = c.value; break;
-            case "vulkanDecodeMode": Chiaki.settings.vulkanDecodeMode = c.value; break;
+            case "useZeroCopy": Chiaki.settings.useZeroCopy = c.value; break;
             case "matchRefresh": Chiaki.settings.matchRefresh = c.value; break;
             case "homeProfile": StreamProfiles.apply(Chiaki.settings, c.value, "home"); break;
             case "awayProfile": StreamProfiles.apply(Chiaki.settings, c.value, "away"); break;
@@ -79,15 +68,9 @@ SettingsPage {
         }
         return false;
     }
-    readonly property bool ps4Visible: Chiaki.settings.showPs4Settings || hasPs4Host
-    readonly property bool noticeVisible: !Chiaki.settings.homeAwayNoticeShown
-        && (StreamProfiles.isCustom(Chiaki.settings, "home") || StreamProfiles.isCustom(Chiaki.settings, "away"))
 
     function setValue(what, v) {
         Chiaki.settings[keys[what]] = v;
-    }
-    function placeLong(l) {
-        return l === "home" ? qsTr("Home") : qsTr("Away");
     }
     function lastStreamText() {
         const last = Chiaki.settings.lastLocation;
@@ -120,108 +103,16 @@ SettingsPage {
 
     // ---- PS4 values for the selected place ----
     readonly property int resolutionPs4: home ? Chiaki.settings.resolutionLocalPS4 : Chiaki.settings.resolutionRemotePS4
-    readonly property int fpsPs4: home ? Chiaki.settings.fpsLocalPS4 : Chiaki.settings.fpsRemotePS4
-    readonly property int bitratePs4: home ? Chiaki.settings.bitrateLocalPS4 : Chiaki.settings.bitrateRemotePS4
     function setResolutionPs4(v) {
         if (home)
             Chiaki.settings.resolutionLocalPS4 = v;
         else
             Chiaki.settings.resolutionRemotePS4 = v;
     }
-    function setFpsPs4(v) {
-        if (home)
-            Chiaki.settings.fpsLocalPS4 = v;
-        else
-            Chiaki.settings.fpsRemotePS4 = v;
-    }
-    function setBitratePs4(kbps) {
-        if (home)
-            Chiaki.settings.bitrateLocalPS4 = kbps;
-        else
-            Chiaki.settings.bitrateRemotePS4 = kbps;
-    }
-    function bitrateText(kbps, res) {
-        return kbps > 0 ? qsTr("%1 Mbps").arg(Math.round(kbps / 1000))
-                        : qsTr("Automatic (%1 Mbps at %2)").arg(autoMbps(res)).arg(StreamProfiles.resolutionName(res));
-    }
 
-    // Slider with its value shown to the right (keyboard / D-pad: Left/Right change it).
-    component ValueSlider: RowLayout {
-        id: vs
-        property real from: 0
-        property real to: 100
-        property real stepSize: 1
-        property real value: 0
-        property string valueText: ""
-        // false when placed inside another layout (that layout sizes it through Layout.fillWidth)
-        property bool fillParent: true
-        signal moved(real value)
-        width: fillParent && parent ? parent.width : implicitWidth
-        spacing: Theme.space3
-        C.Slider {
-            Layout.fillWidth: true
-            from: vs.from
-            to: vs.to
-            stepSize: vs.stepSize
-            snapMode: Slider.SnapAlways
-            value: vs.value
-            onMoved: vs.moved(value)
-        }
-        Label {
-            Layout.preferredWidth: 96 * Theme.s
-            horizontalAlignment: Text.AlignRight
-            text: vs.valueText
-            color: vs.enabled ? Theme.text : Theme.textDisabled
-            font.pixelSize: Theme.fontBody
-            elide: Text.ElideRight
-        }
-    }
     component Toggle: C.CheckBox {
         anchors.right: parent ? parent.right : undefined
         text: checked ? qsTr("On") : qsTr("Off")
-    }
-
-    // ---------------- One-time notice after the Home / Away migration ----------------
-    SettingCard {
-        visible: page.noticeVisible
-        title: qsTr("Your earlier settings were kept")
-
-        SettingRow {
-            rowId: "homeAwayNotice"
-            title: qsTr("Your earlier stream settings were kept. Switch to the ready-made profile they are closest to?")
-            help: qsTr("Home: %1").arg(StreamProfiles.customText(Chiaki.settings, "home") || StreamProfiles.summary(Chiaki.settings, "home")) + "\n"
-                + qsTr("Away: %1").arg(StreamProfiles.customText(Chiaki.settings, "away") || StreamProfiles.summary(Chiaki.settings, "away"))
-            controlWidth: 0
-        }
-        Flow {
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.space3
-            Layout.bottomMargin: Theme.space2
-            spacing: Theme.space2
-            AppButton {
-                kind: "secondary"
-                visible: StreamProfiles.isCustom(Chiaki.settings, "home")
-                text: qsTr("Use %1 for Home").arg(StreamProfiles.profileLabel(StreamProfiles.base(Chiaki.settings, "home")))
-                onClicked: {
-                    StreamProfiles.apply(Chiaki.settings, StreamProfiles.base(Chiaki.settings, "home"), "home");
-                    Chiaki.settings.homeAwayNoticeShown = true;
-                }
-            }
-            AppButton {
-                kind: "secondary"
-                visible: StreamProfiles.isCustom(Chiaki.settings, "away")
-                text: qsTr("Use %1 for Away").arg(StreamProfiles.profileLabel(StreamProfiles.base(Chiaki.settings, "away")))
-                onClicked: {
-                    StreamProfiles.apply(Chiaki.settings, StreamProfiles.base(Chiaki.settings, "away"), "away");
-                    Chiaki.settings.homeAwayNoticeShown = true;
-                }
-            }
-            AppButton {
-                kind: "tertiary"
-                text: qsTr("Keep mine")
-                onClicked: Chiaki.settings.homeAwayNoticeShown = true
-            }
-        }
     }
 
     // ---------------- This PC: what was detected and one button for its recommendations ----------------
@@ -247,7 +138,7 @@ SettingsPage {
         }
     }
 
-    // ---------------- Stream (the few rows a player needs) ----------------
+    // ---------------- Stream ----------------
     SettingCard {
         title: qsTr("Stream")
         location: page.loc
@@ -319,83 +210,6 @@ SettingsPage {
                 }
             }
         }
-
-        SettingRow {
-            rowId: "fps"
-            title: SettingText.title("fps")
-            help: SettingText.help("fps")
-            location: page.loc
-            applies: "next"
-            value: page.vals.fps
-            defaultValue: page.recommended.fps
-            defaultText: page.recommended.fps + " fps"
-            recommendedValue: page.recommended.fps
-            recommendedText: qsTr("%1 fps").arg(page.recommended.fps)
-            recommendedSource: page.profileSource
-            onResetRequested: page.setValue("fps", page.recommended.fps)
-            SegmentedControl {
-                width: parent.width
-                model: [qsTr("30 fps"), qsTr("60 fps")]
-                currentIndex: page.vals.fps >= 60 ? 1 : 0
-                onActivated: (i) => page.setValue("fps", i === 1 ? 60 : 30)
-            }
-        }
-
-        SettingRow {
-            rowId: "bitrate"
-            title: SettingText.title("bitrate")
-            help: SettingText.help("bitrate")
-            note: page.bitrateNote(page.vals.kbps)
-            location: page.loc
-            applies: "next"
-            value: page.vals.kbps
-            defaultValue: page.recommended.kbps
-            defaultText: StreamProfiles.mbpsText(page.recommended.kbps)
-            recommendedValue: page.recommended.kbps
-            recommendedText: StreamProfiles.mbpsText(page.recommended.kbps)
-            recommendedSource: page.profileSource
-            controlWidth: 480 * Theme.s
-            onResetRequested: page.setValue("kbps", page.recommended.kbps)
-            SegmentedControl {
-                width: parent.width
-                model: StreamProfiles.bitrateSteps.map((k) => String(StreamProfiles.mbps(k)))
-                currentIndex: StreamProfiles.bitrateSteps.indexOf(page.vals.kbps)
-                startIndex: StreamProfiles.nearestStep(page.vals.kbps)
-                onActivated: (i) => page.setValue("kbps", StreamProfiles.bitrateSteps[i])
-            }
-        }
-
-        SettingRow {
-            rowId: "autoBitrate"
-            title: SettingText.title("autoBitrate")
-            help: SettingText.help("autoBitrate")
-            note: AbrText.status(Chiaki.settings, page.loc)
-            location: page.loc
-            applies: "next"
-            value: page.vals.abr
-            defaultValue: page.recommended.abr
-            defaultText: page.recommended.abr ? qsTr("On") : qsTr("Off")
-            recommendedValue: page.recommended.abr
-            recommendedText: page.recommended.abr ? qsTr("On") : qsTr("Off")
-            recommendedSource: page.profileSource
-            controlWidth: 360 * Theme.s
-            onResetRequested: page.setValue("abr", page.recommended.abr)
-            RowLayout {
-                anchors.right: parent.right
-                spacing: Theme.space3
-                AppButton {
-                    visible: AbrText.hasStored(Chiaki.settings, page.loc)
-                    kind: "tertiary"
-                    text: qsTr("Forget")
-                    onClicked: Chiaki.settings.forgetAdaptiveBitrate(page.loc)
-                }
-                C.CheckBox {
-                    text: checked ? qsTr("On") : qsTr("Off")
-                    checked: page.vals.abr
-                    onToggled: page.setValue("abr", checked)
-                }
-            }
-        }
     }
 
     // ---------------- General ----------------
@@ -429,14 +243,89 @@ SettingsPage {
             location: page.loc
 
             SettingRow {
+                rowId: "fps"
+                title: SettingText.title("fps")
+                help: SettingText.help("fps")
+                location: page.loc
+                applies: "next"
+                value: page.vals.fps
+                defaultValue: page.recommended.fps
+                defaultText: page.recommended.fps + " fps"
+                recommendedValue: page.recommended.fps
+                recommendedText: qsTr("%1 fps").arg(page.recommended.fps)
+                recommendedSource: page.profileSource
+                onResetRequested: page.setValue("fps", page.recommended.fps)
+                SegmentedControl {
+                    width: parent.width
+                    model: [qsTr("30 fps"), qsTr("60 fps")]
+                    currentIndex: page.vals.fps >= 60 ? 1 : 0
+                    onActivated: (i) => page.setValue("fps", i === 1 ? 60 : 30)
+                }
+            }
+
+            SettingRow {
+                rowId: "bitrate"
+                title: SettingText.title("bitrate")
+                help: SettingText.help("bitrate")
+                note: page.bitrateNote(page.vals.kbps)
+                location: page.loc
+                applies: "next"
+                value: page.vals.kbps
+                defaultValue: page.recommended.kbps
+                defaultText: StreamProfiles.mbpsText(page.recommended.kbps)
+                recommendedValue: page.recommended.kbps
+                recommendedText: StreamProfiles.mbpsText(page.recommended.kbps)
+                recommendedSource: page.profileSource
+                controlWidth: 480 * Theme.s
+                onResetRequested: page.setValue("kbps", page.recommended.kbps)
+                SegmentedControl {
+                    width: parent.width
+                    model: StreamProfiles.bitrateSteps.map((k) => String(StreamProfiles.mbps(k)))
+                    currentIndex: StreamProfiles.bitrateSteps.indexOf(page.vals.kbps)
+                    startIndex: StreamProfiles.nearestStep(page.vals.kbps)
+                    onActivated: (i) => page.setValue("kbps", StreamProfiles.bitrateSteps[i])
+                }
+            }
+
+            SettingRow {
+                rowId: "autoBitrate"
+                title: SettingText.title("autoBitrate")
+                help: SettingText.help("autoBitrate")
+                note: AbrText.status(Chiaki.settings, page.loc)
+                location: page.loc
+                applies: "next"
+                value: page.vals.abr
+                defaultValue: page.recommended.abr
+                defaultText: page.recommended.abr ? qsTr("On") : qsTr("Off")
+                recommendedValue: page.recommended.abr
+                recommendedText: page.recommended.abr ? qsTr("On") : qsTr("Off")
+                recommendedSource: page.profileSource
+                controlWidth: 360 * Theme.s
+                onResetRequested: page.setValue("abr", page.recommended.abr)
+                RowLayout {
+                    anchors.right: parent.right
+                    spacing: Theme.space3
+                    AppButton {
+                        visible: AbrText.hasStored(Chiaki.settings, page.loc)
+                        kind: "tertiary"
+                        text: AbrText.forgetText(Chiaki.settings, page.loc)
+                        onClicked: Chiaki.settings.forgetAdaptiveBitrate(page.loc)
+                    }
+                    C.CheckBox {
+                        text: checked ? qsTr("On") : qsTr("Off")
+                        checked: page.vals.abr
+                        onToggled: page.setValue("abr", checked)
+                    }
+                }
+            }
+
+            SettingRow {
                 rowId: "codec"
                 title: SettingText.title("codec")
                 help: SettingText.help("codec")
                     + (page.openGl ? " " + qsTr("HDR needs the default Vulkan graphics mode (see Advanced).") : "")
                 note: page.vals.codec === 0
-                    ? (Chiaki.caps.intelVpp
-                       ? qsTr("Older video format that needs much more internet speed for the same picture. Use only if H.265 has issues.")
-                       : qsTr("Older video format that needs much more internet speed for the same picture. Use only if H.265 has issues."))
+                    ? qsTr("Older video format that needs much more internet speed for the same picture. Use only if H.265 has issues.")
                     : (page.vals.codec === 2 ? qsTr("H.265 HDR needs an HDR display with HDR turned on in %1.").arg(Chiaki.caps.osName) : "")
                 noteColor: page.vals.codec === 0 ? Theme.warning : Theme.textSubtle
                 location: page.loc
@@ -482,25 +371,6 @@ SettingsPage {
             }
         }
 
-        // ---- Home and Away ----
-        SettingCard {
-            title: qsTr("Home and Away")
-
-            SettingRow {
-                rowId: "copyLocation"
-                title: page.home ? qsTr("Copy to Away") : qsTr("Copy to Home")
-                help: page.custom ? qsTr("Copies all five customized stream settings to %1.").arg(page.placeLong(page.otherLoc))
-                                  : qsTr("Applies the same profile with the bitrate and adaptive settings for %1.").arg(page.placeLong(page.otherLoc))
-                note: StreamProfiles.placeName(page.otherLoc) + ": " + StreamProfiles.summary(Chiaki.settings, page.otherLoc)
-                AppButton {
-                    anchors.right: parent.right
-                    kind: "secondary"
-                    text: page.home ? qsTr("Copy these settings to Away") : qsTr("Copy these settings to Home")
-                    onClicked: StreamProfiles.copy(Chiaki.settings, page.loc, page.otherLoc)
-                }
-            }
-        }
-
         // ---- Warnings and sleep ----
         SettingCard {
             title: qsTr("More")
@@ -508,21 +378,17 @@ SettingsPage {
             SettingRow {
                 rowId: "wifiDroppedNotif"
                 title: qsTr("Weak Wi-Fi warning")
-                help: qsTr("Shows a warning when this much of the stream is being lost, a sign of weak Wi-Fi.")
-                applies: "next"
-                value: Chiaki.settings.wifiDroppedNotif
-                defaultValue: 3
-                defaultText: "3 %"
-                recommendedValue: 3
-                recommendedText: "3 %"
+                help: qsTr("Shows a warning over the picture when more than 3 % of the stream is lost.")
+                applies: "live"
+                value: Chiaki.settings.wifiDroppedNotif > 0
+                defaultValue: true
+                defaultText: qsTr("On")
+                recommendedValue: true
+                recommendedText: qsTr("On")
                 onResetRequested: Chiaki.settings.wifiDroppedNotif = 3
-                ValueSlider {
-                    from: 0
-                    to: 100
-                    stepSize: 1
-                    value: Chiaki.settings.wifiDroppedNotif
-                    valueText: value > 0 ? qsTr("≥ %1 %").arg(Math.round(value)) : qsTr("Off")
-                    onMoved: (v) => Chiaki.settings.wifiDroppedNotif = Math.round(v)
+                Toggle {
+                    checked: Chiaki.settings.wifiDroppedNotif > 0
+                    onToggled: Chiaki.settings.wifiDroppedNotif = checked ? 3 : 0
                 }
             }
 
@@ -545,11 +411,11 @@ SettingsPage {
             }
         }
 
-        // PS4 (only with a PS4 registered or when asked for); follows "Settings for", no profiles.
+        // PS4 (only with a PS4 registered); follows "Settings for", no profiles.
         SettingCard {
             title: qsTr("PS4")
             location: page.loc
-            visible: page.ps4Visible
+            visible: page.hasPs4Host
 
             SettingRow {
                 rowId: "resolutionPs4"
@@ -566,55 +432,6 @@ SettingsPage {
                     model: ["360p", "540p", "720p", qsTr("1080p (PS4 Pro)")]
                     currentIndex: page.resolutionPs4 - 1
                     onActivated: (index) => page.setResolutionPs4(index + 1)
-                }
-            }
-
-            SettingRow {
-                rowId: "fpsPs4"
-                title: qsTr("PS4 frame rate")
-                location: page.loc
-                applies: "next"
-                value: page.fpsPs4
-                defaultValue: 60
-                defaultText: "60 fps"
-                onResetRequested: page.setFpsPs4(60)
-                SegmentedControl {
-                    width: parent.width
-                    model: [qsTr("30 fps"), qsTr("60 fps")]
-                    currentIndex: page.fpsPs4 >= 60 ? 1 : 0
-                    onActivated: (i) => page.setFpsPs4(i === 1 ? 60 : 30)
-                }
-            }
-
-            SettingRow {
-                rowId: "bitratePs4"
-                title: qsTr("PS4 bitrate")
-                location: page.loc
-                applies: "next"
-                value: page.bitratePs4
-                defaultValue: 0
-                defaultText: page.bitrateText(0, page.resolutionPs4)
-                controlWidth: 420 * Theme.s
-                onResetRequested: page.setBitratePs4(0)
-                RowLayout {
-                    width: parent.width
-                    spacing: Theme.space3
-                    C.CheckBox {
-                        text: qsTr("Auto")
-                        checked: page.bitratePs4 === 0
-                        onToggled: page.setBitratePs4(checked ? 0 : page.autoMbps(page.resolutionPs4) * 1000)
-                    }
-                    ValueSlider {
-                        fillParent: false
-                        Layout.fillWidth: true
-                        enabled: page.bitratePs4 > 0
-                        from: 2
-                        to: 100
-                        stepSize: 1
-                        value: page.bitratePs4 > 0 ? page.bitratePs4 / 1000 : page.autoMbps(page.resolutionPs4)
-                        valueText: qsTr("%1 Mbps").arg(Math.round(value))
-                        onMoved: (v) => page.setBitratePs4(Math.round(v) * 1000)
-                    }
                 }
             }
         }

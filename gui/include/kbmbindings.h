@@ -24,7 +24,7 @@ class QKeyEvent;
 //
 // Actions: CROSS CIRCLE SQUARE TRIANGLE DPAD_UP DPAD_DOWN DPAD_LEFT DPAD_RIGHT L1 R1 L2 R2 L3 R3
 //          OPTIONS CREATE TOUCHPAD PS MIC LS_UP LS_DOWN LS_LEFT LS_RIGHT RS_UP RS_DOWN RS_LEFT RS_RIGHT
-//          WALK (scales the left stick by kbmWalkScale while held), TOUCHPAD_DRAG (while held the
+//          WALK (halves the left stick while held), TOUCHPAD_DRAG (while held the
 //          mouse moves a finger on the touchpad), CAPTURE_TOGGLE (capture / release the mouse).
 //
 // JSON entry: {"input": "key:17", "action": "LS_UP", "mode": "hold"|"toggle"|"turbo", "value": 1.0}
@@ -59,8 +59,8 @@ namespace KbmBindings
 	// Human readable name of an input id (shown in the UI), e.g. "W", "Left Shift", "Left mouse button".
 	// Keys use the name of the physical key in the current keyboard layout (GetKeyNameText).
 	QString DisplayName(const QString &inputId);
-	// JSON array of bindings for a preset: "gaming" (default), "classic" (the old default key map),
-	// "menu". Anything else ("custom", unknown) returns the gaming preset.
+	// JSON array of bindings for a preset: "gaming" (default), "classic" (the old default key map).
+	// Anything else ("custom", unknown) returns the gaming preset.
 	QString DefaultJson(const QString &preset);
 
 	// All action ids, in UI order.
@@ -86,8 +86,8 @@ namespace KbmBindings
 	QString EffectiveJson(Settings *settings);
 
 	// Vehicle layer (sparse overrides on top of the bindings; inputs without an override fall through).
-	// Gaming / Custom: W = R2, S = L2, A / D = left stick left / right, Space = R1 (handbrake). Classic /
-	// Menu: none (the layer and its toggle key are off).
+	// Gaming / Custom: W = R2, S = L2, A / D = left stick left / right, Space = R1 (handbrake). Classic:
+	// none (the layer and its toggle key are off).
 	QString DefaultVehicleJson(const QString &preset);
 	// settings/kbm_vehicle_bindings if set ("[]" = no overrides), else DefaultVehicleJson(preset).
 	QString EffectiveVehicleJson(Settings *settings);

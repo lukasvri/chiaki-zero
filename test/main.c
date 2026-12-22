@@ -2,12 +2,15 @@
 
 #include <munit.h>
 #include <chiaki/config.h>
+#include <chiaki/common.h>
+#include <chiaki/launchspec.h>
 
 extern MunitTest tests_seq_num[];
 extern MunitTest tests_key_state[];
 extern MunitTest tests_feedback[];
 extern MunitTest tests_reorder_queue[];
 extern MunitTest tests_http[];
+extern MunitTest tests_base64[];
 extern MunitTest tests_rpcrypt[];
 extern MunitTest tests_gkcrypt[];
 extern MunitTest tests_takion[];
@@ -17,20 +20,59 @@ extern MunitTest tests_regist[];
 extern MunitTest tests_packet_stats[];
 extern MunitTest tests_launchspec[];
 extern MunitTest tests_senkusha[];
+extern MunitTest tests_frame_processor[];
+extern MunitTest tests_session[];
+extern MunitTest tests_ctrl[];
+extern MunitTest tests_rudp[];
+extern MunitTest tests_log[];
 extern MunitTest tests_discovery[];
 #ifndef CHIAKI_LIB_ENABLE_MBEDTLS
 extern MunitTest tests_aia[];
 #endif
 extern MunitTest tests_bitstream[];
 extern MunitTest tests_holepunch[];
-#ifndef _WIN32
 extern MunitTest tests_stream_connection[];
-#endif
+extern MunitTest tests_thread[];
 #if CHIAKI_LIB_ENABLE_FFMPEG_DECODER
 extern MunitTest tests_ffmpegdecoder[];
 #endif
 
 static MunitSuite suites[] = {
+	{
+		"/frame_processor",
+		tests_frame_processor,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/session",
+		tests_session,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/ctrl",
+		tests_ctrl,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/rudp",
+		tests_rudp,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/log",
+		tests_log,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
 	{
 		"/seq_num",
 		tests_seq_num,
@@ -62,6 +104,13 @@ static MunitSuite suites[] = {
 	{
 		"/http",
 		tests_http,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
+	{
+		"/base64",
+		tests_base64,
 		NULL,
 		1,
 		MUNIT_SUITE_OPTION_NONE
@@ -159,7 +208,6 @@ static MunitSuite suites[] = {
 		1,
 		MUNIT_SUITE_OPTION_NONE
 	},
-#ifndef _WIN32
 	{
 		"/stream_connection",
 		tests_stream_connection,
@@ -167,7 +215,13 @@ static MunitSuite suites[] = {
 		1,
 		MUNIT_SUITE_OPTION_NONE
 	},
-#endif
+	{
+		"/thread",
+		tests_thread,
+		NULL,
+		1,
+		MUNIT_SUITE_OPTION_NONE
+	},
 #if CHIAKI_LIB_ENABLE_FFMPEG_DECODER
 	{
 		"/ffmpegdecoder",
@@ -190,5 +244,10 @@ static const MunitSuite suite_main = {
 
 int main(int argc, char *argv[])
 {
+	// Windows sockets
+	if(chiaki_lib_init() != CHIAKI_ERR_SUCCESS)
+		return 1;
+	// A file that is not there, or Windows reads the experiments of the person at the PC from %APPDATA%
+	chiaki_exp_set_file(CHIAKI_LIB_SOURCE_DIR "/no-experiments.txt");
 	return munit_suite_main(&suite_main, NULL, argc, argv);
 }

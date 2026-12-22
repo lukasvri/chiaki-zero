@@ -41,9 +41,35 @@ CHIAKI_EXPORT void chiaki_log_set_level(ChiakiLog *log, uint32_t level_mask);
  */
 CHIAKI_EXPORT void chiaki_log_cb_print(ChiakiLogLevel level, const char *msg, void *user);
 
+// Lets the compiler check the arguments, and with -Wformat-security that fmt is not text from elsewhere
+#if defined(__MINGW32__) && !defined(__clang__)
+__attribute__((format(gnu_printf, 3, 4)))
+#elif defined(__GNUC__)
+__attribute__((format(printf, 3, 4)))
+#endif
 CHIAKI_EXPORT void chiaki_log(ChiakiLog *log, ChiakiLogLevel level, const char *fmt, ...);
 CHIAKI_EXPORT void chiaki_log_hexdump(ChiakiLog *log, ChiakiLogLevel level, const uint8_t *buf, size_t buf_size);
 CHIAKI_EXPORT void chiaki_log_hexdump_raw(ChiakiLog *log, ChiakiLogLevel level, const uint8_t *buf, size_t buf_size);
+
+/*
+ * Players share their logs, so keys, tokens, account data and typed text must not get into them at any level.
+ * Nothing can find such data in a hexdump afterwards. Use these for everything that may carry it.
+ */
+
+/**
+ * Logs an HTTP header, or anything else made of "Name: value" lines, one line at a time.
+ * Only values known to be harmless are written out, all others as their length.
+ * @param buf Does not have to be null-terminated
+ */
+CHIAKI_EXPORT void chiaki_log_http(ChiakiLog *log, ChiakiLogLevel level, const char *buf, size_t buf_size);
+
+/**
+ * Logs JSON, also when it is broken, cut off or has more JSON escaped inside its strings.
+ * All keys are written out, but only values known to be harmless, all others as their length.
+ * @param what Goes in front of the JSON
+ * @param json Does not have to be null-terminated
+ */
+CHIAKI_EXPORT void chiaki_log_json(ChiakiLog *log, ChiakiLogLevel level, const char *what, const char *json, size_t json_size);
 
 #define CHIAKI_LOGD(log, ...) do { chiaki_log((log), CHIAKI_LOG_DEBUG, __VA_ARGS__); } while(0)
 #define CHIAKI_LOGV(log, ...) do { chiaki_log((log), CHIAKI_LOG_VERBOSE, __VA_ARGS__); } while(0)

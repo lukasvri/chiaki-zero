@@ -4,10 +4,12 @@
 
 #include <chiaki/time.h>
 #include <chiaki/launchspec.h>
+#include <chiaki/log.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <string>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -159,6 +161,16 @@ void FramePacer::Push(const Item &item)
 	cv.notify_one();
 }
 
+void FramePacer::Deliver(FramePacer *pacer, const Item &item, const Release &direct)
+{
+	if (pacer) {
+		pacer->Push(item);
+		return;
+	}
+	Item copy = item;
+	direct(copy);
+}
+
 void FramePacer::SetFixedHoldUs(int64_t us)
 {
 	std::lock_guard<std::mutex> l(mutex);
@@ -245,4 +257,50 @@ void FramePacer::Loop()
 		if (now_us() - next > static_cast<int64_t>(base))
 			next = 0;
 	}
+}
+
+bool FramePacerSelfTest()
+{
+	std::mutex m;
+	std::vector<int64_t> shown;
+	const auto show = [&](FramePacer::Item &item) {
+		std::lock_guard<std::mutex> l(m);
+		shown.push_back(item.frame.pts);
+	};
+	const auto item = [](int64_t pts, bool recovered) {
+		FramePacer::Item i = {};
+		i.frame.pts = pts;
+		i.frame.recovered = recovered;
+		return i;
+	};
+	const auto check = [&](const char *name, const std::vector<int64_t> &want) {
+		std::lock_guard<std::mutex> l(m);
+		std::string order;
+		for (int64_t pts : shown)
+			order += (order.empty() ? "" : " ") + std::to_string(pts);
+		const bool ok = shown == want;
+		CHIAKI_LOGI(NULL, "Frame pacer selftest %s: %s (shown %s)", name, ok ? "PASS" : "FAIL", order.c_str());
+		return ok;
+	};
+
+	bool all = true;
+	{
+		// Two frames at most: the pacer drops the oldest when more are waiting
+		FramePacer pacer(show, [](FramePacer::Item &) {});
+		pacer.SetFixedHoldUs(20000);
+		FramePacer::Deliver(&pacer, item(1, false), show);
+		FramePacer::Deliver(&pacer, item(2, true), show);
+		for (int i = 0; i < 200; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			std::lock_guard<std::mutex> l(m);
+			if (shown.size() >= 2)
+				break;
+		}
+		all &= check("recovered frame waits for the older one", {1, 2});
+	}
+	shown.clear();
+	FramePacer::Deliver(nullptr, item(3, true), show);
+	FramePacer::Deliver(nullptr, item(4, false), show);
+	all &= check("no pacer", {3, 4});
+	return all;
 }

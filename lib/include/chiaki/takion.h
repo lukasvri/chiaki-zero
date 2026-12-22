@@ -191,12 +191,23 @@ typedef struct chiaki_takion_t
 
 	ChiakiKeyState key_state;
 
+	/**
+	 * Packets of any kind received on this connection, without those that failed the MAC check. Counted by the
+	 * Takion thread, see chiaki_takion_get_packets_received().
+	 */
+	uint32_t packets_received;
+
 	bool enable_dualsense;
 } ChiakiTakion;
 
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_takion_connect(ChiakiTakion *takion, ChiakiTakionConnectInfo *info, chiaki_socket_t *sock);
 CHIAKI_EXPORT void chiaki_takion_close(ChiakiTakion *takion);
+
+/**
+ * Thread-safe while the connection exists. The count wraps, so only compare it with an earlier one.
+ */
+CHIAKI_EXPORT uint32_t chiaki_takion_get_packets_received(ChiakiTakion *takion);
 
 /**
  * Must be called from within the Takion thread, i.e. inside the callback!

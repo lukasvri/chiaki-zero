@@ -36,6 +36,11 @@
 
 #define HEARTBEAT_INTERVAL_MS 1000
 
+// A stream can go on after an outage, so it is only given up when the console has done so too: it ends the
+// session after 30 seconds without a reply to its own heartbeats (see ctrl.c).
+#define LOST_AFTER_MS 30000
+#define SILENCE_LOG_MS 3000
+
 
 typedef enum {
 	STATE_IDLE,
@@ -136,6 +141,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
 	stream_connection->remote_disconnected = false;
 	stream_connection->remote_disconnect_reason = NULL;
 	stream_connection->takion_disconnected = false;
+	stream_connection->lost = false;
+	stream_connection->lost_after_ms = LOST_AFTER_MS;
+	stream_connection->silence_ms = 0;
 
 	return CHIAKI_ERR_SUCCESS;
 
@@ -168,6 +176,43 @@ CHIAKI_EXPORT void chiaki_stream_connection_fini(ChiakiStreamConnection *stream_
 	chiaki_mutex_fini(&stream_connection->state_mutex);
 }
 
+CHIAKI_EXPORT void chiaki_stream_connection_reset(ChiakiStreamConnection *stream_connection)
+{
+	ChiakiErrorCode err = chiaki_mutex_lock(&stream_connection->state_mutex);
+	assert(err == CHIAKI_ERR_SUCCESS);
+	(void)err;
+
+	stream_connection->state = STATE_IDLE;
+	stream_connection->state_finished = false;
+	stream_connection->state_failed = false;
+	stream_connection->remote_disconnected = false;
+	free(stream_connection->remote_disconnect_reason);
+	stream_connection->remote_disconnect_reason = NULL;
+	stream_connection->takion_disconnected = false;
+	stream_connection->lost = false;
+	__atomic_store_n(&stream_connection->silence_ms, 0, __ATOMIC_RELAXED);
+
+	// Every connection negotiates its own keys
+	chiaki_gkcrypt_free(stream_connection->gkcrypt_remote);
+	stream_connection->gkcrypt_remote = NULL;
+	chiaki_gkcrypt_free(stream_connection->gkcrypt_local);
+	stream_connection->gkcrypt_local = NULL;
+	free(stream_connection->ecdh_secret);
+	stream_connection->ecdh_secret = NULL;
+	free(stream_connection->streaminfo_early_buf);
+	stream_connection->streaminfo_early_buf = NULL;
+	stream_connection->streaminfo_early_buf_size = 0;
+
+	chiaki_packet_stats_reset(&stream_connection->packet_stats);
+	stream_connection->measured_bitrate = 0.0;
+	stream_connection->received_bitrate = 0.0;
+	stream_connection->ps_target_bitrate = 0;
+	stream_connection->quality_last_us = 0;
+	stream_connection->quality_log_us = 0;
+
+	chiaki_mutex_unlock(&stream_connection->state_mutex);
+}
+
 static bool state_finished_cond_check(void *user)
 {
 	ChiakiStreamConnection *stream_connection = user;
@@ -175,6 +220,35 @@ static bool state_finished_cond_check(void *user)
 		|| stream_connection->should_stop
 		|| stream_connection->remote_disconnected
 		|| stream_connection->takion_disconnected;
+}
+
+/**
+ * To be called every HEARTBEAT_INTERVAL_MS while streaming. Any packet counts: a console with nothing to show or
+ * play still acknowledges our heartbeats. Counts the calls instead of comparing times, so that a PC that wakes from
+ * sleep gives the console the whole limit again.
+ *
+ * @param packets_received the count at the last call
+ * @return whether the console has been silent for too long
+ */
+static bool stream_connection_check_silence(ChiakiStreamConnection *stream_connection, uint32_t *packets_received)
+{
+	uint32_t silence_ms = stream_connection->silence_ms;
+	uint32_t packets_received_now = chiaki_takion_get_packets_received(&stream_connection->takion);
+	if(packets_received_now != *packets_received)
+	{
+		*packets_received = packets_received_now;
+		if(silence_ms >= SILENCE_LOG_MS)
+			CHIAKI_LOGI(stream_connection->log, "StreamConnection receives data from the console again after about %u s", (unsigned int)(silence_ms / 1000));
+		silence_ms = 0;
+	}
+	else
+	{
+		silence_ms += HEARTBEAT_INTERVAL_MS;
+		if(silence_ms == SILENCE_LOG_MS)
+			CHIAKI_LOGW(stream_connection->log, "StreamConnection received nothing from the console for %u s", (unsigned int)(silence_ms / 1000));
+	}
+	__atomic_store_n(&stream_connection->silence_ms, silence_ms, __ATOMIC_RELAXED);
+	return silence_ms >= stream_connection->lost_after_ms;
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnection *stream_connection, chiaki_socket_t *socket)
@@ -264,7 +338,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnectio
 
 	err = chiaki_cond_timedwait_pred(&stream_connection->state_cond, &stream_connection->state_mutex, EXPECT_TIMEOUT_MS, state_finished_cond_check, stream_connection);
 	assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
-	CHECK_STOP(close_takion);
+	if(stream_connection->should_stop)
+	{
+		CHIAKI_LOGI(session->log, "StreamConnection was requested to stop while connecting");
+		err = CHIAKI_ERR_CANCELED;
+		goto err_congestion_control;
+	}
 	if(!stream_connection->state_finished)
 	{
 		CHIAKI_LOGE(session->log, "StreamConnection Takion connect failed");
@@ -349,11 +428,18 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnectio
 	err = chiaki_mutex_lock(&stream_connection->state_mutex);
 	assert(err == CHIAKI_ERR_SUCCESS);
 
+	uint32_t packets_received = chiaki_takion_get_packets_received(&stream_connection->takion);
 	while(true)
 	{
 		err = chiaki_cond_timedwait_pred(&stream_connection->state_cond, &stream_connection->state_mutex, HEARTBEAT_INTERVAL_MS, state_finished_cond_check, stream_connection);
 		if(err != CHIAKI_ERR_TIMEOUT)
 			break;
+
+		if(stream_connection_check_silence(stream_connection, &packets_received))
+		{
+			stream_connection->lost = true;
+			break;
+		}
 
 		err = stream_connection_send_heartbeat(stream_connection);
 		if(err != CHIAKI_ERR_SUCCESS)
@@ -361,6 +447,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnectio
 		else
 			CHIAKI_LOGV(stream_connection->log, "StreamConnection sent heartbeat");
 	}
+	if(stream_connection->takion_disconnected && !stream_connection->should_stop && !stream_connection->remote_disconnected)
+		stream_connection->lost = true;
 
 	err = chiaki_mutex_lock(&stream_connection->feedback_sender_mutex);
 	assert(err == CHIAKI_ERR_SUCCESS);
@@ -393,6 +481,11 @@ disconnect:
 	else if(stream_connection->takion_disconnected)
 	{
 		CHIAKI_LOGE(stream_connection->log, "StreamConnection closing because Takion disconnected");
+		err = CHIAKI_ERR_NETWORK;
+	}
+	else if(stream_connection->lost)
+	{
+		CHIAKI_LOGE(stream_connection->log, "StreamConnection closing because nothing came from the console for %u s", (unsigned int)(stream_connection->silence_ms / 1000));
 		err = CHIAKI_ERR_NETWORK;
 	}
 
@@ -436,6 +529,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_stop(ChiakiStreamConnecti
 	ChiakiErrorCode unlock_err = chiaki_mutex_unlock(&stream_connection->state_mutex);
 	err = chiaki_cond_signal(&stream_connection->state_cond);
 	return err == CHIAKI_ERR_SUCCESS ? unlock_err : err;
+}
+
+CHIAKI_EXPORT uint32_t chiaki_stream_connection_get_silence_ms(ChiakiStreamConnection *stream_connection)
+{
+	return __atomic_load_n(&stream_connection->silence_ms, __ATOMIC_RELAXED);
 }
 
 static void stream_connection_takion_cb(ChiakiTakionEvent *event, void *user)
@@ -705,8 +803,7 @@ static void stream_connection_takion_data_handle_disconnect(ChiakiStreamConnecti
 	bool r = pb_decode(&stream, tkproto_TakionMessage_fields, &msg);
 	if(!r)
 	{
-		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf");
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_ERROR, buf, buf_size);
+		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf of size %zu", buf_size);
 		return;
 	}
 
@@ -728,13 +825,12 @@ static void stream_connection_takion_data_idle(ChiakiStreamConnection *stream_co
 	bool r = pb_decode(&stream, tkproto_TakionMessage_fields, &msg);
 	if(!r)
 	{
-		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf");
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_ERROR, buf, buf_size);
+		CHIAKI_LOGE(stream_connection->log, "StreamConnection failed to decode data protobuf of size %zu", buf_size);
 		return;
 	}
 
-	CHIAKI_LOGV(stream_connection->log, "StreamConnection received data with msg.type == %d", msg.type);
-	chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_VERBOSE, buf, buf_size);
+	// Never the data itself, in any of these lines: a bang message carries the session key
+	CHIAKI_LOGV(stream_connection->log, "StreamConnection received data with msg.type == %d, size %zu", msg.type, buf_size);
 
 	switch (msg.type)
 	{
@@ -863,8 +959,7 @@ static void stream_connection_takion_data_expect_bang(ChiakiStreamConnection *st
 			}
 
 		}
-		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected bang payload but received something else: %d", msg.type);
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_WARNING, buf, buf_size);
+		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected bang payload but received something else: %d, size %zu", msg.type, buf_size);
 		return;
 	}
 
@@ -1012,8 +1107,7 @@ static void stream_connection_takion_data_expect_streaminfo(ChiakiStreamConnecti
 			return;
 		}
 
-		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected streaminfo payload but received something else");
-		chiaki_log_hexdump(stream_connection->log, CHIAKI_LOG_WARNING, buf, buf_size);
+		CHIAKI_LOGW(stream_connection->log, "StreamConnection expected streaminfo payload but received something else: %d, size %zu", msg.type, buf_size);
 		return;
 	}
 
@@ -1115,7 +1209,9 @@ static ChiakiErrorCode stream_connection_send_big(ChiakiStreamConnection *stream
 	}
 	launch_spec_json_size += 1; // we also want the trailing 0
 
-	CHIAKI_LOGV(stream_connection->log, "LaunchSpec: %s", launch_spec_buf.json);
+	const char *handshake_key = strstr(launch_spec_buf.json, "\"handshakeKey\""); // the last field, keep it out of the log
+	if(handshake_key)
+		CHIAKI_LOGV(stream_connection->log, "LaunchSpec: %.*s", (int)(handshake_key - launch_spec_buf.json), launch_spec_buf.json);
 	{
 		// Log the network/encoder part (no keys) so stream experiments can be checked.
 		const char *n = strstr(launch_spec_buf.json, "\"network\"");
@@ -1405,4 +1501,50 @@ CHIAKI_EXPORT ChiakiErrorCode stream_connection_send_idr_request(ChiakiStreamCon
 
 	CHIAKI_LOGI(stream_connection->log, "StreamConnection requesting IDR frame");
 	return chiaki_takion_send_message_data(&stream_connection->takion, 1, 2, buf, stream.bytes_written, NULL);
+}
+
+/**
+ * On success feedback_sender_mutex is held, so the connection cannot be torn down until it is unlocked.
+ */
+static ChiakiErrorCode stream_connection_lock_running(ChiakiStreamConnection *stream_connection)
+{
+	ChiakiErrorCode err = chiaki_mutex_lock(&stream_connection->feedback_sender_mutex);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	if(stream_connection->feedback_sender_active)
+		return CHIAKI_ERR_SUCCESS;
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return CHIAKI_ERR_DISCONNECTED;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_send_mic_packet(ChiakiStreamConnection *stream_connection, uint8_t *buf, size_t buf_size, bool ps5)
+{
+	ChiakiErrorCode err = stream_connection_lock_running(stream_connection);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	err = chiaki_takion_send_mic_packet(&stream_connection->takion, buf, buf_size, ps5);
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return err;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_request_idr(ChiakiStreamConnection *stream_connection)
+{
+	ChiakiErrorCode err = stream_connection_lock_running(stream_connection);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	err = stream_connection_send_idr_request(stream_connection);
+	if(err == CHIAKI_ERR_SUCCESS)
+		chiaki_video_receiver_set_waiting_for_idr(stream_connection->video_receiver, true);
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return err;
+}
+
+CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_get_frames_lost_total(ChiakiStreamConnection *stream_connection, int32_t *total)
+{
+	ChiakiErrorCode err = stream_connection_lock_running(stream_connection);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	*total = chiaki_video_receiver_get_frames_lost_total(stream_connection->video_receiver);
+	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+	return CHIAKI_ERR_SUCCESS;
 }

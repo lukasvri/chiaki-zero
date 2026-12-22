@@ -37,6 +37,9 @@ public:
 	~FramePacer();
 
 	void Push(const Item &item);
+	// Hands a frame on through the pacer, or straight to `direct` when there is none. Every frame of a session
+	// must take the same way: one that skips the pacer is shown before older frames still waiting in it.
+	static void Deliver(FramePacer *pacer, const Item &item, const Release &direct);
 	// Released frames per second that were not held back, and frames dropped because the queue overflowed.
 	// target_ms: the jitter buffer depth in use (adaptive, see Push).
 	// Lower bound for the adaptive hold (Smooth 30 -> 60 needs 4 ms: interpolated frames take longer).
@@ -71,3 +74,5 @@ private:
 	int frames_since_update = 0;
 	std::thread thread;
 };
+
+bool FramePacerSelfTest();

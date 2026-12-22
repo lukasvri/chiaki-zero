@@ -27,6 +27,9 @@
 extern "C" {
 #endif
 
+/** Longest message for chiaki_rudp_send_ctrl_message(): the size in the packet header has 12 bits and includes 8 bytes of header and the 2 byte counter. */
+#define CHIAKI_RUDP_CTRL_MESSAGE_SIZE_MAX (0xFFF - 8 - 2)
+
 /** Handle to rudp session state */
 typedef struct rudp_t* ChiakiRudp;
 typedef struct rudp_message_t RudpMessage;
@@ -84,6 +87,9 @@ CHIAKI_EXPORT ChiakiRudp chiaki_rudp_init(chiaki_socket_t *sock,
 */
 CHIAKI_EXPORT void chiaki_rudp_reset_counter_header(ChiakiRudp rudp);
 
+/** @return The counter the next message will be sent with */
+CHIAKI_EXPORT uint16_t chiaki_rudp_get_local_counter(ChiakiRudp rudp);
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_init_message(
     ChiakiRudp rudp);
 
@@ -125,7 +131,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_ack_message(ChiakiRudp rudp, uint
  *
  * @param rudp Pointer to the Rudp indstance to use for the message
  * @param[in] ctrl_message The byte array of the ctrl message to send
- * @param[in] ctrl_message_size The size of the ctrl message to send
+ * @param[in] ctrl_message_size The size of the ctrl message to send, at most CHIAKI_RUDP_CTRL_MESSAGE_SIZE_MAX
  * @return CHIAKI_ERR_SUCCESS on success, otherwise another error code
  * 
 */
@@ -142,6 +148,9 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_switch_to_stream_connection_messa
 
 /**
  * Sends a raw byte array over the Rudp socket
+ *
+ * When the network queue is full for a moment this returns success, as if the packet got lost on the way:
+ * lost packets are sent again anyway, while an error would drop the message and leave a hole in the numbering.
  *
  * @param rudp Pointer to the Rudp instance containing the socket to send over
  * @param[in] buf The serialized message to send

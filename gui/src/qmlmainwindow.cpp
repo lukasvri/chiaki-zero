@@ -3,9 +3,11 @@
 #include "chiaki/launchspec.h"
 #include "qmlbackend.h"
 #include "qmlsvgprovider.h"
+#include "restartenv.h"
 #include "chiaki/log.h"
 #include "chiaki/time.h"
 #include "streamsession.h"
+#include "updateinstall.h"
 
 #include <qpa/qplatformnativeinterface.h>
 
@@ -66,8 +68,10 @@ extern "C" {
 #endif
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <type_traits>
 #include <limits>
 #include <utility>
@@ -2537,12 +2541,6 @@ static QString shader_cache_path()
 }
 
 
-static const char *render_params_path()
-{
-    static QString path = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/Chiaki/pl_render_params.conf";
-    return qPrintable(path);
-}
-
 static const struct pl_hook *load_mpv_hook(pl_gpu gpu, const QString &path)
 {
     QFile file(path);
@@ -2558,15 +2556,25 @@ static const struct pl_hook *load_mpv_hook(pl_gpu gpu, const QString &path)
     return hook;
 }
 
-// The client's RCAS.glsl with its SHARPNESS define replaced (Balanced sharpness slider).
-static const struct pl_hook *load_rcas_hook_with_sharpness(pl_gpu gpu, const QString &path, const char *sharpness)
+static QString detailFilterShaderPath(DetailFilter filter)
 {
+    if (filter == DetailFilter::Rcas)
+        return QStringLiteral(":/shaders/RCAS.glsl");
+    return QStringLiteral(":/shaders/ZeroWave43.glsl");
+}
+
+// The shader of a detail filter with its SHARPNESS define replaced (sharpness slider).
+static const struct pl_hook *load_detail_hook_with_sharpness(pl_gpu gpu, DetailFilter filter, const char *sharpness)
+{
+    const QString path = detailFilterShaderPath(filter);
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         qCWarning(chiakiGui) << "Failed to open shader resource" << path;
         return nullptr;
     }
     QString shader = QString::fromUtf8(file.readAll());
+    if (filter == DetailFilter::ZeroWaveNative)
+        shader = ZeroWaveNativeShader(shader);
     static const QRegularExpression sharpness_define(QStringLiteral("#define SHARPNESS [0-9.]+"));
     if (!shader.contains(sharpness_define)) {
         qCWarning(chiakiGui) << "No SHARPNESS define in" << path;
@@ -2587,29 +2595,15 @@ static int sharpenModeToIdx(const QString &mode)
     return 0;
 }
 
-static QString sharpenModeShaderPath(int idx)
-{
-    if (idx == 1)
-        return QStringLiteral(":/shaders/RCAS.glsl");
-    return QStringLiteral(":/shaders/ZeroWave43.glsl");
-}
-
-static QString sharpenModeLabel(int idx)
-{
-    if (idx == 1)
-        return QStringLiteral("RCAS");
-    return QStringLiteral("ZeroWave-43");
-}
-
-// Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the Balanced
-// sharpness slider's substituted RCAS.glsl text parses at its end points and the middle. CPU-only parse:
-// RCAS has no //!TEXTURE or //!BUFFER, so no GPU objects are created and nothing is compiled.
-static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default_rcas, const QString &shader_path)
+// Offline check (CHIAKI_SETTINGS_SELFTEST=1 or CHIAKI_RCAS_SELFTEST=1, no stream needed): the shader text of a
+// detail filter with the slider's value in it parses at the end points and the middle. Nothing is compiled. The
+// only GPU objects are the two small weight textures of ZeroWave-43, created and destroyed with each hook.
+static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default_rcas, DetailFilter filter)
 {
     bool all_ok = gpu != nullptr && default_rcas != nullptr;
     for (const int pct : {0, 50, 95}) {
         const QByteArray s = Settings::UpscaleSharpnessToRcasDefine(pct);
-        const struct pl_hook *h = gpu ? load_rcas_hook_with_sharpness(gpu, shader_path, s.constData()) : nullptr;
+        const struct pl_hook *h = gpu ? load_detail_hook_with_sharpness(gpu, filter, s.constData()) : nullptr;
         const bool distinct = h && default_rcas && h->signature != default_rcas->signature;
         all_ok = all_ok && h && distinct;
         qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] rcas selftest (%5): sharpness=%1 -> \"#define SHARPNESS %2\" parse=%3 signature=%4")
@@ -2617,29 +2611,12 @@ static void selftestRcasSharpnessHooks(pl_gpu gpu, const struct pl_hook *default
                                            .arg(QString::fromLatin1(s))
                                            .arg(h ? QStringLiteral("OK") : QStringLiteral("FAILED"))
                                            .arg(h ? QString::number(h->signature, 16) : QStringLiteral("-"))
-                                           .arg(shader_path);
+                                           .arg(DetailFilterLabel(filter));
         pl_mpv_user_shader_destroy(&h);
     }
     qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] rcas selftest: %1 (default hook signature=%2)")
                                        .arg(all_ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"))
                                        .arg(default_rcas ? QString::number(default_rcas->signature, 16) : QStringLiteral("-"));
-}
-
-static bool is_legacy_custom_upscaler(PlaceboUpscaler upscaler)
-{
-    return upscaler == PlaceboUpscaler::FSR
-        || upscaler == PlaceboUpscaler::FSRCNNX8
-        || upscaler == PlaceboUpscaler::FSRCNNX16;
-}
-
-static const struct pl_hook *select_spatial_hook(QmlMainWindow::VideoPreset preset,
-                                                 const struct pl_hook *rcas_hook)
-{
-    if (preset == QmlMainWindow::VideoPreset::Fast
-        || preset == QmlMainWindow::VideoPreset::HighQualitySpatial
-        || preset == QmlMainWindow::VideoPreset::HighQualityAdvancedSpatial)
-        return rcas_hook;
-    return nullptr;
 }
 
 static void clearQuickOpenGLTarget(QOpenGLFramebufferObject *fbo)
@@ -2745,7 +2722,7 @@ QmlMainWindow::QmlMainWindow(const StreamSessionConnectInfo &connect_info)
     else if (connect_info.stretch)
         setVideoMode(VideoMode::Stretch);
 
-    connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+    connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
 }
 
 QmlMainWindow::~QmlMainWindow()
@@ -2877,12 +2854,10 @@ QmlMainWindow::~QmlMainWindow()
     pl_renderer_destroy(&placebo_renderer);
     // User shader hooks hold a reference to the GPU (their descriptors destroy
     // buffers/textures via p->gpu), so they must be released before the GPU is.
-    pl_mpv_user_shader_destroy(&rcas_hook);
     pl_mpv_user_shader_destroy(&cfl_hook);
     pl_mpv_user_shader_destroy(&extra_post_hook);
-    pl_mpv_user_shader_destroy(&balanced_rcas_hook);
-    balanced_rcas_built_pct = 100;
-    balanced_rcas_applied_pct.store(100, std::memory_order_release);
+    pl_mpv_user_shader_destroy(&detail_hook);
+    detail_built_pct = -1;
     // The zero-copy pool's imported textures and semaphores belong to this Vulkan device
     shutdownD3D11VkBridge();
     if (render_backend == RenderBackend::Vulkan) {
@@ -2894,17 +2869,13 @@ QmlMainWindow::~QmlMainWindow()
     delete qt_vk_inst;
     delete qt_gl_offscreen_surface;
     delete qt_gl_context;
-    pl_options_free(&renderparams_opts);
     pl_log_destroy(&placebo_log);
 }
 
 void QmlMainWindow::updateWindowType(WindowType type)
 {
     switch (type) {
-    case WindowType::SelectedResolution:
-        setVideoMode(VideoMode::Normal);
-        break;
-    case WindowType::CustomResolution:
+    case WindowType::Window:
         setVideoMode(VideoMode::Normal);
         break;
     case WindowType::Fullscreen:
@@ -2955,10 +2926,19 @@ void QmlMainWindow::setKeepVideo(bool keep)
     emit keepVideoChanged();
 }
 
+// The pointer is hidden over the picture, except while the mouse works as the touchpad: then it shows where the
+// finger is. QML controls over the stream (TopHoverBar) and the menus always need it.
+void QmlMainWindow::updateStreamCursor()
+{
+    const bool pointer_used = !qml_mouse_region.isEmpty() || settings->GetMouseTouchEnabled();
+    const bool hide = has_video && !grab_input && (streamMouseCaptured() || !pointer_used);
+    setCursor(hide ? Qt::BlankCursor : Qt::ArrowCursor);
+}
+
 void QmlMainWindow::grabInput()
 {
-    setCursor(Qt::ArrowCursor);
     grab_input++;
+    updateStreamCursor();
     if (session)
         session->BlockInput(grab_input);
 }
@@ -2968,8 +2948,7 @@ void QmlMainWindow::releaseInput()
     if (!grab_input)
         return;
     grab_input--;
-    if (!grab_input && has_video && settings->GetHideCursor() && qml_mouse_region.isEmpty())
-        setCursor(Qt::BlankCursor);
+    updateStreamCursor();
     if (session)
         session->BlockInput(grab_input);
 }
@@ -3055,15 +3034,15 @@ void QmlMainWindow::setVideoMode(VideoMode mode)
     emit videoModeChanged();
 }
 
-void QmlMainWindow::setPictureMode(int mode)
+void QmlMainWindow::updatePictureFilters()
 {
-    mode = qBound(0, mode, 2);
-    if (picture_mode.exchange(mode, std::memory_order_acq_rel) == mode)
+    const bool on = settings->GetPictureFilters();
+    if (picture_filters.exchange(on, std::memory_order_acq_rel) == on)
         return;
-    static const char *const names[] = {"normal", "no filter (spline16 fill, no sharpening / deband / hooks)",
-                                        "original 1:1 (no scaling, no sharpening / deband / hooks)"};
-    qCInfo(chiakiGui).nospace() << "[display] picture mode " << mode << ": " << names[mode];
-    emit originalViewChanged();
+    qCInfo(chiakiGui) << "[display] picture filters" << (on ? "on" : "off");
+    render_flags.store(0, std::memory_order_release); // overlay label: the plan until the first frame
+    refreshScalerCache(true);
+    scheduleUpdate(false, UpdateRequestReason::PlaceboReset); // also when no new video frame arrives
 }
 
 float QmlMainWindow::zoomFactor() const
@@ -3079,23 +3058,6 @@ void QmlMainWindow::setZoomFactor(float factor)
     emit zoomFactorChanged();
 }
 
-QmlMainWindow::VideoPreset QmlMainWindow::videoPreset() const
-{
-    return video_preset;
-}
-
-void QmlMainWindow::setVideoPreset(VideoPreset preset)
-{
-    const bool changed = video_preset != preset;
-    video_preset = preset;
-    if (changed)
-        render_flags.store(0, std::memory_order_release); // overlay label: new preset's plan until its first frame
-    schedule_frame_mixer_active.storeRelaxed(configuredFrameMixerEnabledForScheduling() ? 1 : 0);
-    emit videoPresetChanged();
-    if (changed)
-        refreshBalancedScalerCache(true);
-}
-
 void QmlMainWindow::setSettings(Settings *new_settings)
 {
     finishVulkanVideoStartup();
@@ -3108,8 +3070,9 @@ void QmlMainWindow::setSettings(Settings *new_settings)
     else
         QGuiApplication::setApplicationDisplayName(QStringLiteral("%1 \u00b7 %2").arg(AppDisplayName(), profile));
     this->setTitle(QGuiApplication::applicationDisplayName());
-    // Profile switch: the renderer follows the new profile's Upscaling preset (the UI already shows it).
-    syncVideoPresetFromSettings();
+    // Profile switch: the renderer follows the new profile (the UI already shows it)
+    updatePictureFilters();
+    updatePlacebo();
 }
 
 void QmlMainWindow::refreshDisplayMatch()
@@ -3133,14 +3096,7 @@ void QmlMainWindow::setQmlMouseRegion(const QRectF &rect)
     const bool now_empty = qml_mouse_region.isEmpty();
     if (was_empty == now_empty)
         return;
-    // QML controls over the stream (TopHoverBar) are mouse-only: show the pointer while they take the
-    // mouse, hide it again afterwards when the stream hides it (settings/hide_cursor).
-    if (!now_empty) {
-        if (!streamMouseCaptured())
-            setCursor(Qt::ArrowCursor);
-    } else if (!grab_input && has_video && settings->GetHideCursor()) {
-        setCursor(Qt::BlankCursor);
-    }
+    updateStreamCursor();
 }
 
 void QmlMainWindow::updatePresentStats()
@@ -3159,55 +3115,53 @@ void QmlMainWindow::updatePresentStats()
     emit presentStatsChanged();
 }
 
-void QmlMainWindow::refreshBalancedScalerCache(bool log_always)
+void QmlMainWindow::refreshScalerCache(bool log_always)
 {
     if (!settings)
         return;
-    // GetEffective* apply a chiaki_exp.txt override (CHIAKI_EXP_UPSCALER / CHIAKI_EXP_CHROMA_LANCZOS /
-    // CHIAKI_EXP_UPSCALE_SHARPNESS).
-    const QByteArray up_name = settings->GetEffectiveBalancedUpscaler().trimmed().toLatin1();
-    const struct pl_filter_config *f = up_name.isEmpty() ? nullptr : pl_find_filter_config(up_name.constData(), PL_FILTER_UPSCALING);
-    const struct pl_filter_config *cfg = f ? f : &pl_filter_spline16;
-    const bool chroma = settings->GetEffectiveBalancedChromaLanczos();
+    // Fixed values, apart from the sharpness; GetEffective* apply a CHIAKI_EXP_* override
+    const QByteArray up_name = settings->GetEffectiveUpscaler().trimmed().toLatin1();
+    const struct pl_filter_config *f = pl_find_filter_config(up_name.constData(), PL_FILTER_UPSCALING);
+    const struct pl_filter_config *cfg = f ? f : &pl_filter_lanczos;
+    const bool chroma = settings->GetEffectiveChromaLanczos();
+    const bool deband = settings->GetEffectiveDeband();
     const int pct = settings->GetEffectiveUpscaleSharpness();
-    const struct pl_filter_config *old_cfg = balanced_upscaler_cfg.exchange(cfg, std::memory_order_acq_rel);
-    const bool old_chroma = balanced_chroma_lanczos.exchange(chroma, std::memory_order_acq_rel);
-    const bool deband = settings->GetEffectiveBalancedDeband();
-    const bool old_deband = balanced_deband.exchange(deband, std::memory_order_acq_rel);
-    const int old_pct = balanced_sharpness_pct.exchange(pct, std::memory_order_acq_rel);
     const int smode = sharpenModeToIdx(settings->GetEffectiveSharpenMode());
-    const int old_smode = sharpen_mode_idx.exchange(smode, std::memory_order_acq_rel);
-    if (old_cfg != cfg || old_chroma != chroma)
-        qCInfo(chiakiGui) << "Balanced preset upscaler:" << cfg->name
-                          << (f || up_name.isEmpty() ? "" : "(unknown upscaler name, using spline16)")
-                          << "chroma:" << (chroma ? "lanczos (separate passes)" : "bilinear");
-    if (log_always || old_cfg != cfg || old_chroma != chroma || old_deband != deband || old_pct != pct || old_smode != smode)
-    {
-        // Report what the active preset really renders with (see the render params switch).
-        QString preset_name = QStringLiteral("other");
-        QString scaler_name = QString::fromLatin1(cfg->name);
-        bool chroma_log = chroma;
-        bool deband_log = deband;
-        if (video_preset == VideoPreset::Fast) {
-            preset_name = QStringLiteral("fast");
-            scaler_name = QStringLiteral("bicubic");
-            chroma_log = false;
-            deband_log = false;
-        } else if (video_preset == VideoPreset::HighQualitySpatial) {
-            preset_name = QStringLiteral("balanced");
-        } else if (video_preset == VideoPreset::HighQualityAdvancedSpatial) {
-            preset_name = QStringLiteral("best");
-            scaler_name = QStringLiteral("lanczos");
-            chroma_log = false;
-        }
-        qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 rcas=%2 scaler=%3 chroma=%4 deband=%6 preset=%5")
-                                           .arg(pct)
-                                           .arg(pct == 0 ? QStringLiteral("off") : QString::fromLatin1(Settings::UpscaleSharpnessToRcasDefine(pct)))
-                                           .arg(scaler_name)
-                                           .arg(chroma_log ? QStringLiteral("lanczos") : QStringLiteral("bilinear"))
-                                           .arg(preset_name)
-                                           .arg(deband_log ? QStringLiteral("on") : QStringLiteral("off"));
+    const bool scaler_changed = upscaler_cfg.exchange(cfg, std::memory_order_acq_rel) != cfg;
+    bool changed = scaler_changed;
+    changed |= chroma_lanczos.exchange(chroma, std::memory_order_acq_rel) != chroma;
+    changed |= deband_wanted.exchange(deband, std::memory_order_acq_rel) != deband;
+    changed |= sharpness_pct.exchange(pct, std::memory_order_acq_rel) != pct;
+    changed |= sharpen_mode_idx.exchange(smode, std::memory_order_acq_rel) != smode;
+    if (scaler_changed && !f)
+        qCWarning(chiakiGui) << "Unknown upscaler name" << up_name << "- using lanczos";
+    if (!log_always && !changed)
+        return;
+    if (!pictureFilters()) {
+        qCInfo(chiakiGui).noquote() << "[upscale] picture filters off: spline16 only";
+        return;
     }
+    const DetailFilter filter = PlannedDetailFilter(zeroWaveWanted(), pct);
+    qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpness=%1 filter=%2 define=%3 scaler=%4 chroma=%5 deband=%6")
+                                       .arg(pct)
+                                       .arg(DetailFilterLabel(filter))
+                                       .arg(filter == DetailFilter::None ? QStringLiteral("off") : QString::fromLatin1(Settings::UpscaleSharpnessToRcasDefine(pct)))
+                                       .arg(QString::fromLatin1(cfg->name))
+                                       .arg(chroma ? QStringLiteral("main scaler") : QStringLiteral("bilinear"))
+                                       .arg(deband ? QStringLiteral("on") : QStringLiteral("off"));
+}
+
+bool QmlMainWindow::zeroWaveWanted() const
+{
+    return sharpen_mode_idx.load(std::memory_order_acquire) == static_cast<int>(DetailFilter::ZeroWave)
+        && !zerowave_failed.load(std::memory_order_acquire);
+}
+
+// Called by render(). ZeroWave-43 cannot be used on this PC: RCAS takes over for the rest of the run.
+void QmlMainWindow::fallBackToRcas(const char *why)
+{
+    if (!zerowave_failed.exchange(true, std::memory_order_acq_rel))
+        qCWarning(chiakiGui).noquote() << "[upscale] ZeroWave-43 is not available:" << why << "- using RCAS";
 }
 
 void QmlMainWindow::updateUpscaleSharpness()
@@ -3216,37 +3170,23 @@ void QmlMainWindow::updateUpscaleSharpness()
     if (upscale_sharpness_debounce)
         upscale_sharpness_debounce->start();
     else
-        refreshBalancedScalerCache();
+        refreshScalerCache();
 }
 
 QString QmlMainWindow::renderChainLabel() const
 {
-    const int mode = picture_mode.load(std::memory_order_acquire);
-    if (mode == 1)
-        return QStringLiteral("no filter: spline16 only (Ctrl+R)");
-    if (mode == 2)
-        return QStringLiteral("original 1:1, nothing added (Ctrl+R)");
     const int f = render_flags.load(std::memory_order_acquire);
-    const int pct = balanced_rcas_applied_pct.load(std::memory_order_acquire);
-    const bool slider = video_preset == VideoPreset::Fast || video_preset == VideoPreset::HighQualitySpatial
-        || video_preset == VideoPreset::HighQualityAdvancedSpatial;
+    const char *up = render_scaler_name.load(std::memory_order_acquire);
+    if (!pictureFilters())
+        return QStringLiteral("filters off: %1 (Ctrl+R)").arg(QString::fromLatin1((f & RenderValid) && up ? up : "spline16"));
     if (!(f & RenderValid)) {
-        // No frame rendered yet: the preset's plan.
-        switch (video_preset) {
-        case VideoPreset::Fast: return pct ? QStringLiteral("bicubic + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral("bicubic");
-        case VideoPreset::Custom: return QStringLiteral("custom");
-        default: break;
-        }
-        const struct pl_filter_config *cfg = balanced_upscaler_cfg.load(std::memory_order_acquire);
-        const char *name = video_preset == VideoPreset::HighQualityAdvancedSpatial ? "lanczos AR"
-            : video_preset == VideoPreset::HighQualitySpatial ? (cfg && cfg->name ? cfg->name : "spline16")
-            : video_preset == VideoPreset::HighQuality ? "high quality (libplacebo)" : "default (libplacebo)";
-        QString s = QString::fromLatin1(name);
-        if (slider)
-            s += pct ? QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct) : QStringLiteral(" (no sharpening)");
-        return s;
+        // No frame rendered yet: the plan for a picture that is enlarged
+        const int pct = sharpness_pct.load(std::memory_order_acquire);
+        const struct pl_filter_config *cfg = upscaler_cfg.load(std::memory_order_acquire);
+        return QStringLiteral("%1 AR").arg(QString::fromLatin1(cfg && cfg->name ? cfg->name : "lanczos"))
+            + (pct ? QStringLiteral(" + %1 %2 %").arg(DetailFilterLabel(PlannedDetailFilter(zeroWaveWanted(), pct))).arg(pct)
+                   : QStringLiteral(" (no sharpening)"));
     }
-    const char *up = render_upscaler_name.load(std::memory_order_acquire);
     QString s = QString::fromLatin1(up ? up : "default");
     if (f & RenderAntiring)
         s += QStringLiteral(" AR");
@@ -3254,34 +3194,14 @@ QString QmlMainWindow::renderChainLabel() const
         s += QStringLiteral(" + colour edges");
     if (f & RenderDeband)
         s += QStringLiteral(" + deband");
-    if (f & RenderRcas)
-        s += QStringLiteral(" + %1 %2 %").arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire))).arg(pct);
-    else if (f & RenderOtherHook)
-        s += QStringLiteral(" + FSR/FSRCNNX");
-    else if (slider)
+    if (f & RenderOtherHook)
+        s += QStringLiteral(" + extra hook");
+    if (f & RenderDetail)
+        s += QStringLiteral(" + %1 %2 %").arg(DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire)))
+                 .arg(detail_applied_pct.load(std::memory_order_acquire));
+    else
         s += QStringLiteral(" (no sharpening)");
-    if (video_preset == VideoPreset::Custom)
-        s += QStringLiteral(" (custom)");
     return s;
-}
-
-void QmlMainWindow::syncVideoPresetFromSettings()
-{
-    if (!settings)
-        return;
-    VideoPreset p = VideoPreset::HighQuality;
-    switch (settings->GetPlaceboPreset()) {
-    case PlaceboPreset::Fast: p = VideoPreset::Fast; break;
-    case PlaceboPreset::Default: p = VideoPreset::Default; break;
-    case PlaceboPreset::HighQualitySpatial: p = VideoPreset::HighQualitySpatial; break;
-    case PlaceboPreset::HighQualityAdvancedSpatial: p = VideoPreset::HighQualityAdvancedSpatial; break;
-    case PlaceboPreset::Custom: p = VideoPreset::Custom; break;
-    case PlaceboPreset::HighQuality:
-    default: p = VideoPreset::HighQuality; break;
-    }
-    setVideoPreset(p);
-    // The new profile's Custom params, Balanced scaler, deband and sharpness.
-    updatePlacebo();
 }
 
 void QmlMainWindow::show()
@@ -3301,7 +3221,13 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(QGuiApplication::instance(), &QGuiApplication::quit, Qt::QueuedConnection);
         return;
     }
-    if (!renderer_fallback_reason.isEmpty()) {
+    if (qEnvironmentVariableIsSet(UPDATE_NOTICE_ENV)) {
+        const QString notice = qEnvironmentVariable(UPDATE_NOTICE_ENV);
+        qunsetenv(UPDATE_NOTICE_ENV); // not for processes this one starts
+        QMetaObject::invokeMethod(quick_item, "showInfoDialog",
+                                  Q_ARG(QVariant, QVariant::fromValue(tr("Update not installed"))),
+                                  Q_ARG(QVariant, QVariant::fromValue(notice)));
+    } else if (!renderer_fallback_reason.isEmpty()) {
         QMetaObject::invokeMethod(quick_item, "showRendererFallbackDialog",
                                   Q_ARG(QVariant, QVariant::fromValue(renderer_fallback_reason)));
     } else if (qEnvironmentVariableIsSet("CHIAKI_DECODER_FALLBACK_NOTICE")) {
@@ -3311,6 +3237,10 @@ void QmlMainWindow::show()
         QMetaObject::invokeMethod(quick_item, "showInfoDialog",
                                   Q_ARG(QVariant, QVariant::fromValue(tr("Video decoder changed"))),
                                   Q_ARG(QVariant, QVariant::fromValue(notice)));
+    } else if (!startup_notice.isEmpty()) {
+        QMetaObject::invokeMethod(quick_item, "showInfoDialog",
+                                  Q_ARG(QVariant, QVariant::fromValue(tr("Trying Vulkan again"))),
+                                  Q_ARG(QVariant, QVariant::fromValue(startup_notice)));
     }
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
@@ -3335,74 +3265,11 @@ constexpr int kDefaultQueueDepthLimit = 2;
 
 constexpr double kPtsStaleMarginS = 0.0005; // 500 µs
 
-static const struct pl_filter_config *frame_mixer_config(Settings *settings)
-{
-    if (!settings)
-        return pl_find_filter_config("oversample", PL_FILTER_FRAME_MIXING);
-
-    switch (settings->GetPlaceboFrameMixer()) {
-    case PlaceboFrameMixer::None:
-        return nullptr;
-    case PlaceboFrameMixer::Oversample:
-        return pl_find_filter_config("oversample", PL_FILTER_FRAME_MIXING);
-    case PlaceboFrameMixer::Hermite:
-        return pl_find_filter_config("hermite", PL_FILTER_FRAME_MIXING);
-    case PlaceboFrameMixer::Linear:
-        return pl_find_filter_config("linear", PL_FILTER_FRAME_MIXING);
-    case PlaceboFrameMixer::Cubic:
-        return pl_find_filter_config("cubic", PL_FILTER_FRAME_MIXING);
-    }
-
-    return pl_find_filter_config("oversample", PL_FILTER_FRAME_MIXING);
-}
-
-}
-
-const struct pl_filter_config *QmlMainWindow::effectiveFrameMixerConfig(const struct pl_render_params *render_params) const
-{
-    if (bypass_frame_queue)
-        return nullptr;
-    Q_UNUSED(render_params);
-
-    switch (video_preset) {
-    case VideoPreset::Fast:
-        return frame_mixer_config(settings);
-    case VideoPreset::Custom: {
-        return frame_mixer_config(settings);
-    }
-    case VideoPreset::Default:
-    case VideoPreset::HighQuality:
-    case VideoPreset::HighQualitySpatial:
-    case VideoPreset::HighQualityAdvancedSpatial:
-        return frame_mixer_config(settings);
-    }
-
-    return frame_mixer_config(settings);
-}
-
-bool QmlMainWindow::effectiveFrameMixerEnabled(const struct pl_render_params *render_params) const
-{
-    return effectiveFrameMixerConfig(render_params) != nullptr;
 }
 
 bool QmlMainWindow::configuredFrameMixerEnabledForScheduling() const
 {
-    if (bypass_frame_queue)
-        return false;
-    switch (video_preset) {
-    case VideoPreset::Fast:
-        return frame_mixer_config(settings) != nullptr;
-    case VideoPreset::Custom: {
-        return frame_mixer_config(settings) != nullptr;
-    }
-    case VideoPreset::Default:
-    case VideoPreset::HighQuality:
-    case VideoPreset::HighQualitySpatial:
-    case VideoPreset::HighQualityAdvancedSpatial:
-        return frame_mixer_config(settings) != nullptr;
-    }
-
-    return frame_mixer_config(settings) != nullptr;
+    return effectiveFrameMixerConfig() != nullptr;
 }
 
 void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us)
@@ -3484,7 +3351,6 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
 
     if (!synthetic_warmup_frame && frame.duration > 0.0f)
         source_frame_interval_ms = 1000.0 * frame.duration;
-    bool deinterlace_enabled = false;
     auto armStartupVisibility = [this, synthetic_warmup_frame]() {
         if (!synthetic_warmup_frame && !has_video && startup_first_real_frame_queued_pending_visibility.loadAcquire() == 0)
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
@@ -3542,9 +3408,6 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
                 prunePendingFramesBeforeLocked(frame.pts);
             }
         }
-        deinterlace_enabled = this->renderparams_opts->params.deinterlace_params;
-    } else {
-        deinterlace_enabled = this->renderparams_opts->params.deinterlace_params;
     }
     if (defer_queue_reset) {
         if (storePendingFrame(frame, true, synthetic_warmup_frame)) {
@@ -3560,10 +3423,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
     struct pl_source_frame src_frame{
         .pts = frame.pts - frame_queue_origin,
         .duration = static_cast<float>(frame.duration),
-        // allow soft-disabling deinterlacing at the source frame level
-        .first_field = deinterlace_enabled
-            ? pl_field_from_avframe(frame.frame)
-                : PL_FIELD_NONE,
+        .first_field = PL_FIELD_NONE, // the stream is progressive
         .frame_data = frame.frame,
         .map = map_frame,
         .unmap = unmap_frame,
@@ -3596,7 +3456,6 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
     double promoted_pts = 0.0;
     float promoted_duration = 0.0f;
     double promoted_queue_origin = 0.0;
-    bool promoted_deinterlace_enabled = false;
     qint64 promoted_age_us = -1;
     int queue_depth_snapshot = -1;
     bool pending_exists_snapshot = false;
@@ -3623,7 +3482,6 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
                 promoted_pts = promoted_entry.pts;
                 promoted_duration = promoted_entry.duration;
                 promoted_queue_origin = promoted_entry.queue_origin;
-                promoted_deinterlace_enabled = deinterlace_enabled;
                 promoted_age_us = promoted_entry.stored_us > 0
                     ? static_cast<qint64>(chiaki_time_now_monotonic_us()) - static_cast<qint64>(promoted_entry.stored_us)
                     : -1;
@@ -3705,9 +3563,7 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
             struct pl_source_frame promoted_src_frame = {
                 .pts = promoted_pts - promoted_queue_origin,
                 .duration = promoted_duration,
-                .first_field = promoted_deinterlace_enabled
-                    ? pl_field_from_avframe(promoted_frame)
-                    : PL_FIELD_NONE,
+                .first_field = PL_FIELD_NONE,
                 .frame_data = promoted_frame,
                 .map = map_frame,
                 .unmap = unmap_frame,
@@ -4607,7 +4463,7 @@ void QmlMainWindow::clearSnapshotFrame()
     fallback_frame = nullptr;
 }
 
-bool QmlMainWindow::enqueueKeptFrame(double queue_pts_origin_hint, bool deinterlace_enabled, double &used_origin)
+bool QmlMainWindow::enqueueKeptFrame(double queue_pts_origin_hint, double &used_origin)
 {
     AVFrame *clone = nullptr;
     double pts = 0.0;
@@ -4633,9 +4489,7 @@ bool QmlMainWindow::enqueueKeptFrame(double queue_pts_origin_hint, bool deinterl
     struct pl_source_frame snapshot_src = {};
     snapshot_src.pts = pts - origin;
     snapshot_src.duration = static_cast<float>(duration);
-    snapshot_src.first_field = deinterlace_enabled
-        ? pl_field_from_avframe(clone)
-        : PL_FIELD_NONE;
+    snapshot_src.first_field = PL_FIELD_NONE;
     snapshot_src.frame_data = clone;
     snapshot_src.map = map_frame;
     snapshot_src.unmap = unmap_frame;
@@ -4665,7 +4519,6 @@ bool QmlMainWindow::queueStoredFrame(AVFrame *frame, double pts, float duration,
 
     if (duration > 0.0f)
         source_frame_interval_ms = 1000.0 * duration;
-    bool deinterlace_enabled = false;
     struct pl_source_frame src_frame;
     bool defer_to_pending = false;
     int queue_depth_before_push = -1;
@@ -4722,13 +4575,10 @@ bool QmlMainWindow::queueStoredFrame(AVFrame *frame, double pts, float duration,
                 playback_started = false;
             }
         }
-        deinterlace_enabled = this->renderparams_opts->params.deinterlace_params;
         src_frame = {
             .pts = pts - queue_origin,
             .duration = static_cast<float>(duration),
-            .first_field = deinterlace_enabled
-                ? pl_field_from_avframe(frame)
-                : PL_FIELD_NONE,
+            .first_field = PL_FIELD_NONE,
             .frame_data = frame,
             .map = map_frame,
             .unmap = unmap_frame,
@@ -5344,7 +5194,10 @@ void QmlMainWindow::doneOpenGLContextCurrent()
 
 void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
 {
-    bypass_frame_queue = settings->GetDirectFrameMapping();
+    chiaki_exp_reload();
+    bypass_frame_queue = !settings->GetEffectiveFrameQueue();
+    if (!bypass_frame_queue && settings->GetEffectiveFrameMixer() != QLatin1String("none"))
+        frame_mixer = pl_find_filter_config(settings->GetEffectiveFrameMixer().toLatin1().constData(), PL_FILTER_FRAME_MIXING);
     render_backend = settings->GetRenderBackend();
     setSurfaceType(render_backend == RenderBackend::Vulkan ? QWindow::VulkanSurface : QWindow::OpenGLSurface);
     qparams = {};
@@ -5461,12 +5314,22 @@ void QmlMainWindow::init(Settings *settings, bool exit_app_on_stream_exit)
             goto renderer_backend_ready;
         }
 
-        if (settings->GetVulkanStartupPending()) {
-            // A pending marker means an unclean exit, not proof of a driver fault.
-            settings->SetRenderBackend(RenderBackend::OpenGL);
-            fallbackToOpenGL(tr("%1 closed unexpectedly during Vulkan or video startup. OpenGL is now saved. "
-                                "To retry Vulkan, go to Settings > Advanced > Renderer.").arg(AppDisplayName()));
-            goto renderer_backend_ready;
+        {
+            // A pending marker means an unclean exit, not proof of a driver fault: a power cut or a killed process
+            // leaves it too. So Vulkan gets a second try before OpenGL is saved.
+            const VulkanStartupPlan plan = PlanVulkanStartup(settings->GetVulkanStartupPending(), settings->GetVulkanStartupFailures());
+            settings->SetVulkanStartupFailures(plan.failures);
+            if (!plan.use_vulkan) {
+                settings->SetRenderBackend(RenderBackend::OpenGL);
+                fallbackToOpenGL(tr("%1 closed unexpectedly twice while the picture was starting. OpenGL is now saved. "
+                                    "To retry Vulkan, go to Settings > Advanced > Renderer.").arg(AppDisplayName()));
+                goto renderer_backend_ready;
+            }
+            if (plan.second_chance) {
+                qCWarning(chiakiGui) << "The last run ended while Vulkan or a stream was starting, trying Vulkan once more";
+                startup_notice = tr("%1 closed unexpectedly last time while the picture was starting. It now tries the Vulkan "
+                                    "renderer once more. If this happens again, it switches to OpenGL.").arg(AppDisplayName());
+            }
         }
         settings->SetVulkanStartupPending(true);
         settings->Sync();
@@ -5680,7 +5543,7 @@ renderer_backend_ready:
     present_pace_thread = new DeferredPresentPacerThread(this);
     present_pace_thread->start();
 
-    vulkan_deferred_swap_enabled = settings->GetVulkanDeferredSwap();
+    vulkan_deferred_swap_enabled = settings->GetEffectiveDeferredSwap();
     deferred_swap_thread = new DeferredSwapThread(this);
     deferred_swap_thread->start(QThread::HighPriority);
 
@@ -5695,6 +5558,18 @@ renderer_backend_ready:
         vulkan_video_startup_timer = new QTimer(this);
         vulkan_video_startup_timer->setSingleShot(true);
         connect(vulkan_video_startup_timer, &QTimer::timeout, this, &QmlMainWindow::finishVulkanVideoStartup);
+        // Only a stream that has shown its picture for a while proves that Vulkan works. The menu does not: if it
+        // reset the count, a crash at every stream start would never lead to OpenGL. Counted from the first picture,
+        // because a console that wakes slowly can take longer than the timer above.
+        vulkan_video_proven_timer = new QTimer(this);
+        vulkan_video_proven_timer->setSingleShot(true);
+        vulkan_video_proven_timer->setInterval(15000);
+        connect(vulkan_video_proven_timer, &QTimer::timeout, this, [this]() {
+            if (session && has_video && vulkan_startup_confirmed.loadAcquire()) {
+                this->settings->SetVulkanStartupFailures(0);
+                this->settings->Sync();
+            }
+        });
     }
 #endif
     backend = new QmlBackend(settings, this);
@@ -5710,18 +5585,19 @@ renderer_backend_ready:
             guardVulkanVideoStartup();
         else
             finishVulkanVideoStartup();
+        if (vulkan_video_proven_timer)
+            vulkan_video_proven_timer->stop();
         stream_session_active.storeRelease(s ? 1 : 0);
         // reconnectSession(): the old session ended, the new one follows. Keep the monitor refresh
         // match, fullscreen and the stream window geometry (decision A12).
         const bool reconnecting = !s && backend && backend->reconnecting();
-        if (!s && !reconnecting)
-            setOriginalView(false); // not saved: the next session starts with the normal picture
         if (!reconnecting)
             updateDisplayRefresh();
         qml_mouse_pressed = false;
         qml_mouse_hover = false;
         if (s) {
-            refreshBalancedScalerCache(true); // one "[upscale]" line per stream start
+            connect(s, &StreamSession::MouseCapturedChanged, this, &QmlMainWindow::updateStreamCursor);
+            refreshScalerCache(true); // one "[upscale]" line per stream start
             present_stats_last_us = 0;
             updatePresentStats();
             if (present_stats_timer)
@@ -5815,7 +5691,7 @@ renderer_backend_ready:
         }
         if(session && exit_app_on_stream_exit)
         {
-            connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit);
+            connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
         }
         if(!session)
         {
@@ -5837,9 +5713,12 @@ renderer_backend_ready:
                 {
                     setGeometry(FitToScreens(this->settings->GetGeometry()));
                     normalTime();
+                    if(home_was_maximized)
+                        showMaximized();
                 }
                 else
                     showMaximized();
+                home_was_maximized = false;
             }
             scheduleUpdate(true, UpdateRequestReason::SceneChanged);
         }
@@ -5909,20 +5788,8 @@ renderer_backend_ready:
         }
     });
 
-    this->renderparams_opts = pl_options_alloc(this->placebo_log);
-    pl_options_reset(this->renderparams_opts, &pl_render_high_quality_params);
-    this->renderparams_changed = true;
-    chiaki_exp_reload();
-    const int init_smode = settings ? sharpenModeToIdx(settings->GetEffectiveSharpenMode()) : 0;
-    this->sharpen_mode_idx.store(init_smode, std::memory_order_release);
-    this->balanced_rcas_built_mode = init_smode;
-    const QString sharpen_shader_path = sharpenModeShaderPath(init_smode);
-    this->rcas_hook = load_mpv_hook(placeboGpu(), sharpen_shader_path);
-    qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] sharpen shader: %1 (%2)")
-                                       .arg(sharpenModeLabel(init_smode))
-                                       .arg(rcas_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED"));
     this->cfl_hook = load_mpv_hook(placeboGpu(), QStringLiteral(":/shaders/CfL.glsl"));
-    qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] chroma-from-luma hook %1").arg(cfl_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED to load (Balanced/Best use plain chroma)"));
+    qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] chroma-from-luma hook %1").arg(cfl_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED to load (plain chroma is used)"));
     QString extra_hook_spec = qEnvironmentVariable("CHIAKI_EXP_EXTRA_HOOK").trimmed();
     if (extra_hook_spec.isEmpty()) {
         if (const char *exp_hook = chiaki_exp_get("CHIAKI_EXP_EXTRA_HOOK"))
@@ -5937,29 +5804,28 @@ renderer_backend_ready:
                                            .arg(extra_post_hook ? QStringLiteral("loaded") : QStringLiteral("FAILED"))
                                            .arg(extra_path);
     }
-    syncVideoPresetFromSettings();
+    updatePictureFilters();
+    updatePlacebo();
     setZoomFactor(settings->GetZoomFactor());
     if (!upscale_sharpness_debounce) {
         upscale_sharpness_debounce = new QTimer(this);
         upscale_sharpness_debounce->setSingleShot(true);
         upscale_sharpness_debounce->setInterval(250);
         connect(upscale_sharpness_debounce, &QTimer::timeout, this, [this]() {
-            refreshBalancedScalerCache();
+            refreshScalerCache();
             // Ask for one render so the rebuilt hook shows even when no new video frame arrives (stalled video,
             // held frame). Non-forced and coalesced, the same request the placebo-reset path makes.
             scheduleUpdate(false, UpdateRequestReason::PlaceboReset);
         });
     }
     if (qEnvironmentVariableIsSet("CHIAKI_SETTINGS_SELFTEST") || qEnvironmentVariableIsSet("CHIAKI_RCAS_SELFTEST")) {
-        for (int idx = 0; idx <= 1; idx++) {
-            const QString sp = sharpenModeShaderPath(idx);
-            const struct pl_hook *def_h = (idx == init_smode) ? rcas_hook : load_mpv_hook(placeboGpu(), sp);
-            selftestRcasSharpnessHooks(placeboGpu(), def_h, sp);
-            if (idx != init_smode)
-                pl_mpv_user_shader_destroy(&def_h);
+        for (const DetailFilter filter : {DetailFilter::ZeroWave, DetailFilter::Rcas, DetailFilter::ZeroWaveNative}) {
+            const struct pl_hook *def_h = load_detail_hook_with_sharpness(placeboGpu(), filter, "0.0"); // as in the files
+            selftestRcasSharpnessHooks(placeboGpu(), def_h, filter);
+            pl_mpv_user_shader_destroy(&def_h);
         }
     }
-    refreshBalancedScalerCache(true);
+    refreshScalerCache(true);
 }
 
 void QmlMainWindow::drainRenderThread()
@@ -5997,6 +5863,17 @@ void QmlMainWindow::normalTime()
             setWindowAdjustable(true);
         }
     });
+}
+
+void QmlMainWindow::showStreamWindow(const QRect &geometry)
+{
+    setWindowAdjustable(false); // the stream's place is not the one of the home screen
+    if (windowState() == Qt::WindowMaximized) {
+        home_was_maximized = true;
+        showNormal();
+    }
+    setGeometry(FitToScreens(geometry));
+    normalTime();
 }
 
 void QmlMainWindow::fullscreenTime()
@@ -6413,7 +6290,7 @@ void QmlMainWindow::processDeferredSwapTask(qint64 submit_begin_us,
                                     render_active.loadAcquire() != 0,
                                     submit_render_state.first,
                                     submit_render_state.second);
-                logPresentSubmitStats(submit_us, true, stream_session_active.loadAcquire() != 0 && effectiveFrameMixerEnabled(), present_interval_us);
+                logPresentSubmitStats(submit_us, true, stream_session_active.loadAcquire() != 0 && (effectiveFrameMixerConfig() != nullptr), present_interval_us);
             }
 
             const qint64 present_swap_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
@@ -6474,11 +6351,12 @@ void QmlMainWindow::completeStartupVideoVisibility(quint64 generation)
         return;
 
     has_video = true;
+    if (vulkan_video_proven_timer)
+        vulkan_video_proven_timer->start();
     // The library has (re)read chiaki_exp.txt by the first frame of a session.
-    refreshBalancedScalerCache();
+    refreshScalerCache();
     startup_first_real_frame_queued_pending_visibility.storeRelease(0);
-    if (!grab_input && settings->GetHideCursor() && qml_mouse_region.isEmpty())
-        setCursor(Qt::BlankCursor);
+    updateStreamCursor();
     emit hasVideoChanged();
     startup_video_visible_refresh_pending.storeRelease(1);
     armQuickNeedSync("completeStartupVideoVisibility");
@@ -6495,8 +6373,7 @@ void QmlMainWindow::drainDeferredSwaps()
 
 void QmlMainWindow::updatePlacebo()
 {
-    refreshBalancedScalerCache();
-    renderparams_changed = true;
+    refreshScalerCache();
     schedule_frame_mixer_active.storeRelaxed(configuredFrameMixerEnabledForScheduling() ? 1 : 0);
 }
 
@@ -6522,19 +6399,6 @@ void QmlMainWindow::updateVSync()
     quick_need_render.storeRelaxed(1);
     swapchain_recreate_pending.storeRelaxed(1);
     scheduleUpdate(true, UpdateRequestReason::VSync);
-}
-
-void QmlMainWindow::updateVulkanDeferredSwap()
-{
-    if (!settings)
-        return;
-
-    const bool enabled = settings->GetVulkanDeferredSwap();
-    if (!enabled && render_backend == RenderBackend::Vulkan)
-        drainDeferredSwaps();
-    vulkan_deferred_swap_enabled = enabled;
-    if (render_backend == RenderBackend::Vulkan)
-        scheduleUpdate(true, UpdateRequestReason::VSync);
 }
 
 void QmlMainWindow::createSwapchain()
@@ -6921,11 +6785,33 @@ void QmlMainWindow::beginFrame()
         return;
     }
 
-    if (!quick_tex || !quick_sem || !quick_vk_image)
+    if (!quick_tex || !quick_sem || !quick_vk_image || vulkan_device_lost.loadAcquire() != 0)
         return;
-    quick_sem_value += 1;
 
     const qint64 quick_hold_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+    const auto wait_for_hand_over = [this]() {
+        VkSemaphoreWaitInfo wait_info = {
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            .semaphoreCount = 1,
+            .pSemaphores = &quick_sem,
+            .pValues = &quick_sem_value,
+        };
+        // The GUI thread waits for this thread in sync(), so an endless wait would freeze the whole app. The limit is
+        // longer than the 2 s Windows gives a stuck driver before it resets the GPU.
+        static constexpr uint64_t kQuickWaitTimeoutNs = 5000000000ull;
+        return vk_funcs.vkWaitSemaphores(placebo_vulkan->device, &wait_info, kQuickWaitTimeoutNs);
+    };
+    if (quick_hold_timed_out.loadAcquire() != 0) {
+        // Wait for the hand-over that is still on its way, a new one would only queue up behind it
+        const VkResult late_result = wait_for_hand_over();
+        if (late_result != VK_SUCCESS) {
+            handleQuickHoldFailure(late_result, true, quick_hold_begin_us);
+            return;
+        }
+        quick_hold_timed_out.storeRelease(0);
+    }
+    quick_sem_value += 1;
+
     struct pl_vulkan_hold_params hold_params = {
         .tex = quick_tex,
         .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -6935,7 +6821,8 @@ void QmlMainWindow::beginFrame()
             .value = quick_sem_value,
         }
     };
-    pl_vulkan_hold_ex(placebo_vulkan->gpu, &hold_params);
+    // Fails if the texture is still held, or if the GPU takes no more work. quick_sem is then never signalled.
+    const bool held = pl_vulkan_hold_ex(placebo_vulkan->gpu, &hold_params);
     const qint64 quick_hold_after_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (quick_hold_after_us >= quick_hold_begin_us) {
         const qint64 quick_hold_us = quick_hold_after_us - quick_hold_begin_us;
@@ -6947,33 +6834,20 @@ void QmlMainWindow::beginFrame()
     }
 
     const qint64 quick_wait_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-    VkSemaphoreWaitInfo wait_info = {
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-        .semaphoreCount = 1,
-        .pSemaphores = &quick_sem,
-        .pValues = &quick_sem_value,
-    };
-    const VkResult wait_result = vk_funcs.vkWaitSemaphores(placebo_vulkan->device, &wait_info, UINT64_MAX);
+    const VkResult wait_result = held ? wait_for_hand_over() : VK_NOT_READY;
     if (wait_result != VK_SUCCESS) {
-        qCWarning(chiakiGui)
-            << "Failed waiting for Qt Quick Vulkan semaphore"
-            << "result=" << wait_result;
-        struct pl_vulkan_release_params release_params = {
-            .tex = quick_tex,
-            .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .qf = VK_QUEUE_FAMILY_IGNORED,
-        };
-        pl_vulkan_release_ex(placebo_vulkan->gpu, &release_params);
-        if (wait_result == VK_ERROR_DEVICE_LOST) {
-            handleVulkanDeviceLost(QStringLiteral("vkWaitSemaphores returned VK_ERROR_DEVICE_LOST"));
-        } else {
-            swapchain_recreate_pending.storeRelease(1);
-            QMetaObject::invokeMethod(this, [this]() {
-                scheduleUpdate(true, UpdateRequestReason::VSync);
-            }, Qt::QueuedConnection);
+        if (held) {
+            struct pl_vulkan_release_params release_params = {
+                .tex = quick_tex,
+                .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .qf = VK_QUEUE_FAMILY_IGNORED,
+            };
+            pl_vulkan_release_ex(placebo_vulkan->gpu, &release_params);
         }
+        handleQuickHoldFailure(wait_result, held, quick_hold_begin_us);
         return;
     }
+    quick_hold_failures = 0;
     const qint64 quick_wait_after_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     if (quick_wait_after_us >= quick_wait_begin_us) {
         quick_begin_wait_last_us = quick_wait_after_us - quick_wait_begin_us;
@@ -7003,6 +6877,70 @@ void QmlMainWindow::beginFrame()
         }
         logQuickBeginQtStats(quick_qt_after_us, quick_qt_after_us - quick_qt_begin_us);
     }
+}
+
+// submitted: the hand-over is on its way to the GPU but was not finished in time, otherwise libplacebo refused it
+void QmlMainWindow::handleQuickHoldFailure(VkResult result, bool submitted, qint64 begin_us)
+{
+    if (quick_hold_failures++ == 0)
+        quick_hold_failure_first_us = begin_us;
+    const bool device_lost = result == VK_ERROR_DEVICE_LOST || pl_gpu_is_failed(placebo_vulkan->gpu);
+    const qint64 failing_us = static_cast<qint64>(chiaki_time_now_monotonic_us()) - quick_hold_failure_first_us;
+    qCWarning(chiakiGui)
+        << (submitted ? "Failed waiting for Qt Quick Vulkan semaphore" : "Failed to hold the Qt Quick Vulkan texture")
+        << "result=" << result
+        << "device_lost=" << device_lost
+        << "consecutive_failures=" << quick_hold_failures
+        << "failure_duration_us=" << failing_us;
+    quick_hold_timed_out.storeRelease(submitted && !device_lost ? 1 : 0); // waits end by themselves on a lost device
+    switch (AfterQuickHoldFailure(submitted, device_lost, quick_hold_failures, failing_us)) {
+    case QuickHoldAction::DeviceLost:
+        handleVulkanDeviceLost(result == VK_ERROR_DEVICE_LOST
+            ? QStringLiteral("vkWaitSemaphores returned VK_ERROR_DEVICE_LOST")
+            : QStringLiteral("libplacebo reports a failed GPU"));
+        break;
+    case QuickHoldAction::GiveUp:
+        handleVulkanRendererFallback(
+            tr("Vulkan renderer stalled"),
+            tr("The graphics driver stopped answering. %1 will relaunch with OpenGL for this run only.").arg(AppDisplayName()),
+            tr("The graphics driver stopped answering while the menu was drawn. OpenGL is being used for this launch only."));
+        break;
+    case QuickHoldAction::WaitAgain:
+        break; // render() draws nothing meanwhile and calls retryQuickHold()
+    case QuickHoldAction::Rebuild:
+        // A new swapchain comes with a new quick_tex, which is not held
+        swapchain_recreate_pending.storeRelease(1);
+        QMetaObject::invokeMethod(this, [this]() {
+            scheduleUpdate(true, UpdateRequestReason::VSync);
+        }, Qt::QueuedConnection);
+        break;
+    }
+}
+
+// Lets the GUI thread handle its events and then sync again, which waits for the same hand-over once more
+void QmlMainWindow::retryQuickHold()
+{
+    QMetaObject::invokeMethod(this, [this]() {
+        armQuickNeedSync("quick_hold_retry");
+        quick_need_render.storeRelaxed(1);
+        scheduleUpdate(true, UpdateRequestReason::VSync);
+    }, Qt::QueuedConnection);
+}
+
+// For quitting while the GPU does not answer: destroying the swapchain and the Vulkan device waits for it without a
+// limit, and the frozen window would stay behind. What can be cleaned up in 10 s still is.
+void QmlMainWindow::endProcessSoon()
+{
+    settings->SetVulkanStartupPending(false); // as in the destructor, which may not be reached
+    settings->Sync();
+    std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+#ifdef Q_OS_WIN
+        TerminateProcess(GetCurrentProcess(), 0); // a normal exit runs the driver's own cleanup, which can hang too
+#else
+        std::_Exit(0);
+#endif
+    }).detach();
 }
 
 void QmlMainWindow::endFrame()
@@ -7068,6 +7006,8 @@ void QmlMainWindow::confirmVulkanStartup()
         if (vulkan_video_startup_timer && vulkan_video_startup_timer->isActive())
             return;
         settings->SetVulkanStartupPending(false);
+        if (!vulkan_video_startup_timer)
+            settings->SetVulkanStartupFailures(0); // stream starts are not guarded here, the menu is all there is
         settings->Sync();
     }, Qt::QueuedConnection);
 }
@@ -7080,12 +7020,11 @@ void QmlMainWindow::handleVulkanDeviceLost(const QString &reason)
     if (vulkan_hw_dev_ctx && settings && vk_device_props.vendorID == 0x8086) {
         // Vulkan video decode shared this device: next sessions use d3d11va instead (see QmlBackend::createSession).
         qCWarning(chiakiGui) << "Vulkan video decode was active when the device was lost; using d3d11va from now on"
-                             << "(registry settings/intel_vk_decode_failed, CHIAKI_VK_DECODE=1 overrides)";
+                             << "(settings/intel_vk_decode_failed)";
         settings->SetIntelVkDecodeFailed(true);
         // The decoder lost the device, not the renderer (2026-12-21 log: 5 ms after the first decoded frame).
-        // Relaunch with Vulkan and Direct3D 11 decode instead of OpenGL with a CPU copy of every frame. Only when
-        // "auto" chose Vulkan decode for the current session: forced on (Always, CHIAKI_VK_DECODE=1, decoder
-        // "vulkan") the next session would decode with Vulkan again.
+        // Relaunch with Vulkan and Direct3D 11 decode instead of OpenGL with a CPU copy of every frame. Not when the
+        // player chose the "vulkan" decoder: the next session would decode with Vulkan again.
         if (intel_auto_vulkan_decode.load()) {
             // The video-startup marker is still pending this early; it would save OpenGL for good.
             settings->SetVulkanStartupPending(false);
@@ -7143,20 +7082,21 @@ void QmlMainWindow::handleVulkanRendererFallback(const QString &title, const QSt
                                       Q_ARG(QString, message));
             backend->stopSession(false);
         }
+        if (quick_hold_timed_out.loadAcquire() != 0)
+            endProcessSoon();
 
         QProcess process;
         process.setProgram(QCoreApplication::applicationFilePath());
         process.setArguments(QCoreApplication::arguments().mid(1));
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        QProcessEnvironment env = RestartEnvironment();
         if (relaunch_with_opengl) {
             env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"), QStringLiteral("1"));
             env.insert(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"), fallback_reason);
         } else {
-            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK"));
-            env.remove(QStringLiteral("CHIAKI_FORCE_VULKAN_FALLBACK_REASON"));
             env.insert(QStringLiteral("CHIAKI_DECODER_FALLBACK_NOTICE"), fallback_reason);
         }
         process.setProcessEnvironment(env);
+        ReportUpdateStarted();
         if (!process.startDetached())
             qCCritical(chiakiGui) << "Failed to relaunch after Vulkan device loss, OpenGL:" << relaunch_with_opengl;
         else if (!relaunch_with_opengl)
@@ -7174,6 +7114,16 @@ void QmlMainWindow::render()
         render_scheduled = false;
         render_pending = false;
         render_pending_during_cycle.storeRelaxed(0);
+        return;
+    }
+    if (quick_hold_timed_out.loadAcquire() != 0) {
+        // The GPU does not answer. Drawing would end in one of libplacebo's waits, which have no limit.
+        {
+            QMutexLocker locker(&render_schedule_mutex);
+            render_scheduled = false;
+            render_pending = false;
+        }
+        retryQuickHold();
         return;
     }
     const qint64 render_entry_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
@@ -7389,169 +7339,41 @@ void QmlMainWindow::render()
     if (renderer_cache_flush_pending.fetchAndStoreRelaxed(0) && placebo_renderer)
         pl_renderer_flush_cache(placebo_renderer);
 
-    const struct pl_render_params *render_params = &pl_render_default_params;
-    const PlaceboUpscaler configured_upscaler = settings->GetPlaceboUpscaler();
-    switch (video_preset) {
-    case VideoPreset::Fast: {
-        // Fast: lowest GPU work while keeping HUD text and edges clean in motion.
-        // 4-tap bicubic upscaler + Hermite downscaler, no sigmoid and no deband;
-        // output sharpening still applies at the sharpness slider.
-        static const struct pl_render_params fast_params = []() {
-            struct pl_render_params p = pl_render_default_params;
-            const struct pl_filter_config *bicubic = pl_find_filter_config("bicubic", PL_FILTER_UPSCALING);
-            p.upscaler = bicubic ? bicubic : &pl_filter_bilinear;
-            p.downscaler = &pl_filter_hermite;
-            p.plane_upscaler = &pl_filter_bilinear;
-            p.sigmoid_params = nullptr;
-            p.deband_params = nullptr;
-            return p;
-        }();
-        render_params = &fast_params;
-        break;
-    }
-    case VideoPreset::Default:
-        render_params = &pl_render_default_params;
-        if (render_params->deinterlace_params)
-            this->renderparams_opts->params.deinterlace_params = render_params->deinterlace_params;
-        break;
-    case VideoPreset::HighQuality:
-        render_params = &pl_render_high_quality_params;
-        if (render_params->deinterlace_params)
-            this->renderparams_opts->params.deinterlace_params = render_params->deinterlace_params;
-        break;
-    case VideoPreset::HighQualitySpatial:
-        // Balanced: orthogonal lanczos with sigmoid upscaling (deband: see balanced_deband below). On stream captures this
-        // kept more detail than ewa_lanczossharp + deband (the deband smooths fine texture) at about
-        // a third of the GPU time (2.5 vs 7 ms at 1080p -> 1440p on Arc 140T); RCAS sharpens after.
-        // Chroma is upscaled bilinearly inside the main pass instead of in two separate lanczos passes:
-        // on the 14 Mbit/s test clip VMAF 97.29 -> 97.28, PSNR Y -0.01 dB, Cb -0.4 dB, Cr -0.1 dB, and
-        // one pass less (2.25 -> 1.92 ms offline; the passes were 1.2 ms of 4.8 in a live session, where
-        // the GPU clocks down at 60 fps). CHIAKI_EXP_CHROMA_LANCZOS=1 brings the separate chroma passes back
-        // (with the main upscaler below).
-        // Main upscaler spline16 (4 taps) instead of lanczos (6 taps), still followed by RCAS: on the test
-        // clips VMAF equal or higher (14M 97.28 -> 97.37, 6M 91.33 -> 91.34), PSNR Y +0.3..0.6 dB, detail
-        // closer to the original (lanczos + RCAS overshoots it by 20-34 %), scaling passes 1.03 -> 0.75 ms
-        // offline. CHIAKI_EXP_UPSCALER=<libplacebo filter name> (e.g. lanczos) overrides it.
-        {
-            static struct pl_render_params balanced_params = []() {
-                struct pl_render_params p = pl_render_default_params;
-                p.plane_upscaler = &pl_filter_bilinear;
-                p.upscaler = &pl_filter_spline16;
-                return p;
-            }();
-            // Settings balancedUpscaler / balancedChromaLanczos (chiaki_exp override-aware), cached by
-            // refreshBalancedScalerCache() on the GUI thread instead of being looked up per frame.
-            const struct pl_filter_config *up_cfg = balanced_upscaler_cfg.load(std::memory_order_acquire);
-            balanced_params.upscaler = up_cfg ? up_cfg : &pl_filter_spline16;
-            balanced_params.downscaler = &pl_filter_hermite;
-            // Suppress negative-lobe halo shimmer on thin foliage/wires during camera pans.
-            balanced_params.antiringing_strength = pl_filter_config_eq(balanced_params.upscaler, &pl_filter_spline16) ? 0.35f : 0.60f;
-            balanced_params.plane_upscaler = balanced_chroma_lanczos.load(std::memory_order_acquire) ? nullptr : &pl_filter_bilinear;
-            // Deband (settings balancedDeband, default on): libplacebo's default deband removes the stripes the
-            // PS5's 8-bit stream leaves in dark skies (user screenshot 2026-12-06). Offline on the city/bamboo
-            // stills: PSNR Y -0.08 dB, edge and texture detail unchanged (lap_flat 0.80 -> 0.84 from the grain).
-            static const struct pl_deband_params game_deband_params = []() {
-                struct pl_deband_params p = pl_deband_default_params;
-                p.iterations = 1;
-                p.threshold = 3.0f; // removes 8-bit sky banding while preserving fine game textures
-                p.radius = 16.0f;
-                p.grain = 0.0f; // avoid 1080p grain magnified 1.333x and sharpened; output dithering handles banding
-                return p;
-            }();
-            balanced_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &game_deband_params : nullptr;
-            render_params = &balanced_params;
-        }
-        if (render_params->deinterlace_params)
-            this->renderparams_opts->params.deinterlace_params = render_params->deinterlace_params;
-        break;
-    case VideoPreset::HighQualityAdvancedSpatial: {
-        // Best: lanczos + RCAS (sharpness slider) + deband (Remove banding setting). In the 2026-12-06 test against a
-        // true 1440p picture (scratchpad closest/results.md) lanczos + RCAS 1.0 was the closest cheap option:
-        // PSNR-Y 41.30 vs 41.01 dB for spline16 (Balanced), VMAF NEG 96.00 vs 95.66, ~2.1 vs ~1.8 ms GPU. Chroma stays
-        // bilinear (a separate lanczos chroma pass measured no gain). The old FSRCNNX 16 path needed ~42 ms per frame.
-        // 2026-12-06: antiringing 0.5 (lanczos lobes clamped halfway to the local range): PSNR-Y +0.15 dB, XPSNR
-        // +0.15, halo -30 %, no cost; it only helps lanczos (no gain on spline16 / Balanced). Together with the
-        // chroma-from-luma hook and the RCAS overshoot clamp: +0.25 dB over the old Best, halo -53 %.
-        static struct pl_render_params best_params = []() {
-            struct pl_render_params p = pl_render_default_params;
-            // Verified #1 in 1080p->1440p A/B benchmark: lanczos + AR 0.65 beats ewa_lanczossharp by +0.80 dB
-            // PSNR-Y (+0.64 dB diagonal edges) at ~3x lower GPU cost.
-            p.upscaler = &pl_filter_lanczos;
-            p.downscaler = &pl_filter_hermite;
-            p.plane_upscaler = &pl_filter_bilinear;
-            p.antiringing_strength = 0.65f;
-            return p;
-        }();
-        static const struct pl_deband_params best_deband_params = []() {
-            struct pl_deband_params p = pl_deband_default_params;
-            p.iterations = 1;
-            p.threshold = 3.0f;
-            p.radius = 16.0f;
-            p.grain = 0.0f;
-            return p;
-        }();
-        best_params.deband_params = balanced_deband.load(std::memory_order_acquire) ? &best_deband_params : nullptr;
-        render_params = &best_params;
-        if (render_params->deinterlace_params)
-            this->renderparams_opts->params.deinterlace_params = render_params->deinterlace_params;
-        break;
-    }
-    case VideoPreset::Custom:
-        if (renderparams_changed) {
-            renderparams_changed = false;
-            QMap<QString, QString> paramsData = settings->GetPlaceboValues();
-            QMapIterator<QString, QString> i(paramsData);
-            bool invalid_render_params = false;
-            {
-                QMutexLocker locker(&placebo_state_mutex);
-                this->renderparams_opts->params = pl_render_default_params;
-                if (pl_render_default_params.deinterlace_params)
-                    this->renderparams_opts->params.deinterlace_params = pl_render_default_params.deinterlace_params;
-                while (i.hasNext()) {
-                    i.next();
-                    if ((i.key() == QLatin1String("upscaler") || i.key() == QLatin1String("plane_upscaler"))
-                        && is_legacy_custom_upscaler(configured_upscaler)) {
-                        pl_options_set_str(this->renderparams_opts, i.key().toUtf8().constData(), "lanczos");
-                        continue;
-                    }
-                    if(!pl_options_set_str(this->renderparams_opts, i.key().toUtf8().constData(), i.value().toUtf8().constData()))
-                    {
-                        invalid_render_params = true;
-                        qCCritical(chiakiGui) << "Failed to load custom render param: " << i.key() << " with value: " << i.value();
-                    }
-                }
-            }
-            if (invalid_render_params)
-                qCInfo(chiakiGui) << "Updated custom render parameters with one or more invalid parameters.";
-            else
-                qCInfo(chiakiGui) << "Updated custom render parameters successfully.";
-        }
-        render_params = &(this->renderparams_opts->params);
-        break;
-    }
-
-    struct pl_render_params params = *render_params;
-    // Picture mode 1 / 2: no picture processing of our own (deband, hooks, sigmoid). Mode 1 fills the window with
-    // plain spline16 (the scaler alone, no sharpening); mode 2 is 1:1, bilinear only when the picture does not fit
-    // the window and has to be scaled down. Chroma upsampling and the colour conversion stay (needed to show the
-    // 4:2:0 YCbCr stream at all).
-    const int picture_mode_now = picture_mode.load(std::memory_order_acquire);
-    const bool original_view_on = picture_mode_now == 2;
-    if (picture_mode_now != 0) {
-        params.deband_params = nullptr;
-        params.hooks = nullptr;
-        params.num_hooks = 0;
-        params.upscaler = picture_mode_now == 1 ? &pl_filter_spline16 : &pl_filter_bilinear;
+    // Filters on: lanczos with antiringing 0.65, chroma from luma, deband and the detail filter (sharpness slider).
+    // Chosen by measuring against a true 1440p picture: lanczos + antiringing beat ewa_lanczossharp by 0.80 dB PSNR-Y at
+    // about a third of the GPU time, and a separate lanczos chroma pass gained nothing.
+    // Filters off: plain spline16 and nothing of ours. Chroma upsampling, colour conversion, HDR tone mapping and
+    // dithering are the same in both (needed to show the 4:2:0 YCbCr stream at all).
+    struct pl_render_params params = pl_render_default_params;
+    params.plane_upscaler = &pl_filter_bilinear;
+    const bool filters_on = pictureFilters();
+    // The deband removes the stripes the PS5's 8-bit stream leaves in dark skies. No grain: it would be enlarged and
+    // sharpened; output dithering handles banding.
+    static const struct pl_deband_params game_deband_params = []() {
+        struct pl_deband_params p = pl_deband_default_params;
+        p.iterations = 1;
+        p.threshold = 3.0f; // removes 8-bit sky banding while preserving fine game textures
+        p.radius = 16.0f;
+        p.grain = 0.0f;
+        return p;
+    }();
+    if (filters_on) {
+        const struct pl_filter_config *up = upscaler_cfg.load(std::memory_order_acquire);
+        params.upscaler = up ? up : &pl_filter_lanczos;
+        params.downscaler = &pl_filter_hermite;
+        // Against halos on thin foliage and wires during camera pans. Other scalers only with CHIAKI_EXP_UPSCALER.
+        params.antiringing_strength = pl_filter_config_eq(params.upscaler, &pl_filter_lanczos) ? 0.65f
+            : pl_filter_config_eq(params.upscaler, &pl_filter_spline16) ? 0.35f : 0.60f;
+        if (chroma_lanczos.load(std::memory_order_acquire))
+            params.plane_upscaler = nullptr; // the main scaler, in passes of its own
+        if (deband_wanted.load(std::memory_order_acquire))
+            params.deband_params = &game_deband_params;
+    } else {
+        params.upscaler = &pl_filter_spline16;
         params.downscaler = &pl_filter_bilinear;
-        params.plane_upscaler = &pl_filter_bilinear;
         params.sigmoid_params = nullptr;
-        // Nothing left over from Best / Custom: no antiringing, no distortion, rounding or cone tweaks.
-        params.antiringing_strength = 0.0f;
-        params.distort_params = nullptr;
-        params.corner_rounding = 0.0f;
-        params.cone_params = nullptr;
     }
-    params.frame_mixer = effectiveFrameMixerConfig(&params);
+    params.frame_mixer = effectiveFrameMixerConfig();
     const bool content_timed = params.frame_mixer == nullptr;
     {
         const char *throttle_exp = chiaki_exp_get("CHIAKI_EXP_THROTTLE");
@@ -7561,14 +7383,10 @@ void QmlMainWindow::render()
     const bool mixer_active = params.frame_mixer != nullptr;
     const bool has_settings = settings != nullptr;
     const bool apply_display_target = has_settings && stream_session_active.loadAcquire() != 0;
-    const int target_trc = apply_display_target ? settings->GetDisplayTargetTrc() : 0;
     // Off by default (upstream colour output; on the tuning setup it looked far too bright).
     // CHIAKI_EXP_SDR_PASSTHROUGH=1 in chiaki_exp.txt or the environment turns it on.
     const char *sdr_passthrough_exp = chiaki_exp_get("CHIAKI_EXP_SDR_PASSTHROUGH");
     const bool sdr_gamma_passthrough = sdr_passthrough_exp && *sdr_passthrough_exp == '1';
-    const int target_prim = apply_display_target ? settings->GetDisplayTargetPrim() : 0;
-    const int target_peak = apply_display_target ? settings->GetDisplayTargetPeak() : 0;
-    const int target_contrast = apply_display_target ? settings->GetDisplayTargetContrast() : 0;
 
     uint64_t ts_pre_update = chiaki_time_now_monotonic_us();
     double refresh_rate = screen() ? screen()->refreshRate() : 60.0;
@@ -7679,7 +7497,7 @@ void QmlMainWindow::render()
             loading_transition_complete.loadAcquire() != 0) {
             double used_origin = -1.0;
             const qint64 kept_enqueue_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
-            if (enqueueKeptFrame(queue_pts_origin, this->renderparams_opts->params.deinterlace_params, used_origin)) {
+            if (enqueueKeptFrame(queue_pts_origin, used_origin)) {
                 kept_frame_enqueued = true;
                 queue_pts_origin = used_origin;
                 setQueuePtsOriginCached(queue_pts_origin);
@@ -8134,6 +7952,7 @@ void QmlMainWindow::render()
     }
     if (!hint_frame && frame_mix.num_frames)
         hint_frame = frame_mix.frames[0];
+    const int target_peak = apply_display_target && hint_frame ? TargetPeakFor(settings->GetDisplayTargetPeak(), &hint_frame->color) : 0;
     struct pl_color_space hint = hint_frame ? hint_frame->color : pl_color_space{};
     // libplacebo API 361 and later read a hint with unknown primaries and transfer as a request for
     // VK_COLOR_SPACE_PASS_THROUGH_EXT, and switching MoltenVK's swapchain to it waits forever for the
@@ -8146,37 +7965,10 @@ void QmlMainWindow::render()
         target_csp.hdr.min_luma = 0.0f;
     }
 
-    if(target_trc)
-        hint.transfer = static_cast<pl_color_transfer>(target_trc);
-
-    if(target_prim)
-    {
-        hint.primaries = static_cast<pl_color_primaries>(target_prim);
-        hint.hdr.prim = *pl_raw_primaries_get(hint.primaries);
-    }
-
     if(target_peak)
         hint.hdr.max_luma = target_peak;
 
-    switch(target_contrast)
-    {
-        case -1:
-            hint.hdr.min_luma = 1e-7;
-            break;
-        case 0:
-            hint.hdr.min_luma = target_csp.hdr.min_luma;
-            break;
-        default:
-            // Infer max_luma for current pl_color_space
-            struct pl_nominal_luma_params hint_params = {};
-            hint_params.color = &hint;
-            hint_params.metadata = PL_HDR_METADATA_HDR10;
-            hint_params.scaling = PL_HDR_NITS;
-            hint_params.out_max = &hint.hdr.max_luma;
-            pl_color_space_nominal_luma_ex(&hint_params);
-            hint.hdr.min_luma = hint.hdr.max_luma / (float)target_contrast;
-            break;
-    }
+    hint.hdr.min_luma = target_csp.hdr.min_luma;
     const qint64 render_setup_begin_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
     const int queue_depth_before_render_setup = [&]() {
         QMutexLocker locker(&placebo_state_mutex);
@@ -8227,21 +8019,13 @@ void QmlMainWindow::render()
     };
     target_frame.overlays = &overlay;
     target_frame.num_overlays = 1;
-    if(target_prim)
-    {
-        target_frame.color.primaries = static_cast<pl_color_primaries>(target_prim);
-        target_frame.color.hdr.prim = *pl_raw_primaries_get(target_frame.color.primaries);
-    }
-
-    if(target_trc)
-        target_frame.color.transfer = static_cast<pl_color_transfer>(target_trc);
-    else if (apply_display_target && hint_frame && !pl_color_space_is_hdr(&hint_frame->color)
+    if (apply_display_target && hint_frame && !pl_color_space_is_hdr(&hint_frame->color)
              && (hint_frame->color.transfer == PL_COLOR_TRC_BT_1886 || hint_frame->color.transfer == PL_COLOR_TRC_UNKNOWN)
              && target_frame.color.transfer == PL_COLOR_TRC_SRGB && sdr_gamma_passthrough) {
         // SDR stream on an sRGB swapchain: libplacebo would decode the stream's BT.1886 and re-encode
         // piecewise sRGB, which darkens codes 4-12 by 1.5-2.2 codes (night skies, shadows) and steepens
         // dark banding steps by 6-16 %. Same transfer on both sides = identity, i.e. the picture the PS5
-        // itself puts on this monitor. Only with CHIAKI_EXP_SDR_PASSTHROUGH=1; Display Settings > Target Transfer wins.
+        // itself puts on this monitor. Only with CHIAKI_EXP_SDR_PASSTHROUGH=1.
         target_frame.color.transfer = PL_COLOR_TRC_BT_1886;
     }
 
@@ -8250,27 +8034,7 @@ void QmlMainWindow::render()
         target_frame.color.hdr.max_luma = target_peak;
     }
     if(!target_frame.color.hdr.min_luma)
-    {
-        switch(target_contrast)
-        {
-            case -1:
-                target_frame.color.hdr.min_luma = 1e-7;
-                break;
-            case 0:
-                target_frame.color.hdr.min_luma = target_csp.hdr.min_luma;
-                break;
-            default:
-                // Infer max_luma for current pl_color_space
-                struct pl_nominal_luma_params target_params = {};
-                target_params.color = &target_frame.color;
-                target_params.metadata = PL_HDR_METADATA_HDR10;
-                target_params.scaling = PL_HDR_NITS;
-                target_params.out_max = &target_frame.color.hdr.max_luma;
-                pl_color_space_nominal_luma_ex(&target_params);
-                target_frame.color.hdr.min_luma = target_frame.color.hdr.max_luma / (float)target_contrast;
-                break;
-        }
-    }
+        target_frame.color.hdr.min_luma = target_csp.hdr.min_luma;
     if (quick_need_render.loadRelaxed()) {
         const bool quick_skip_next = stream_session_active.loadAcquire() != 0 && quick_render_skip_next != 0;
         if (quick_skip_next && !quick_frame) {
@@ -8301,6 +8065,12 @@ void QmlMainWindow::render()
             quick_render_skip_next = stream_session_active.loadAcquire() != 0 &&
                 render_pending_during_cycle.loadAcquire() > 1 &&
                 quick_begin_wait_last_us > 1500 ? 1 : 0;
+            if (quick_hold_timed_out.loadAcquire() != 0) {
+                close_started_frame(false); // no swap, see the check at the top
+                finalize_render();
+                retryQuickHold();
+                return;
+            }
         }
     } else if (quick_frame) {
         // Release quick_tex back to libplacebo if sync() called beginFrame()
@@ -8361,26 +8131,7 @@ void QmlMainWindow::render()
         return;
     }
 
-    bool original_one_to_one = false;
-    if (hint_frame && original_view_on) {
-        // 1:1, centred on whole pixels so libplacebo does no resampling at all. If the window is smaller than
-        // the stream, fall back to the normal aspect fit (bilinear, see params above).
-        const pl_rect2df crop = hint_frame->crop;
-        const float sw = fabsf(pl_rect_w(crop)), sh = fabsf(pl_rect_h(crop));
-        const float tw = fabsf(pl_rect_w(target_frame.crop)), th = fabsf(pl_rect_h(target_frame.crop));
-        if (sw > 0.0f && sh > 0.0f && sw <= tw && sh <= th) {
-            const float x0 = floorf(std::min(target_frame.crop.x0, target_frame.crop.x1) + (tw - sw) / 2.0f);
-            const float y0 = floorf(std::min(target_frame.crop.y0, target_frame.crop.y1) + (th - sh) / 2.0f);
-            const bool flip_x = target_frame.crop.x1 < target_frame.crop.x0;
-            const bool flip_y = target_frame.crop.y1 < target_frame.crop.y0;
-            target_frame.crop = pl_rect2df{flip_x ? x0 + sw : x0, flip_y ? y0 + sh : y0,
-                                           flip_x ? x0 : x0 + sw, flip_y ? y0 : y0 + sh};
-            original_one_to_one = true;
-        } else {
-            pl_rect2df_aspect_copy(&target_frame.crop, &crop, 0.0);
-        }
-    }
-    if (hint_frame && !original_view_on) {
+    if (hint_frame) {
         pl_rect2df crop = hint_frame->crop;
         switch (video_mode) {
         case VideoMode::Normal:
@@ -8407,26 +8158,38 @@ void QmlMainWindow::render()
     if (sw_frame.color_repr.alpha == PL_ALPHA_NONE)
         params.background_transparency = 0.0;
 
-    // Balanced sharpness slider: rebuild the Balanced-only RCAS hook here, on the render thread between frames,
-    // when the (debounced) percent changed. CPU-only parse (~3 KB text, no GPU objects); the first frame using a
-    // new value compiles one shader (pl_cache keeps it across runs). 100 % uses the original rcas_hook, so the
-    // default is byte-identical to the old behaviour. Fast, Balanced and Best all use the slider.
-    const bool preset_uses_slider = video_preset == VideoPreset::Fast || video_preset == VideoPreset::HighQualitySpatial
-        || video_preset == VideoPreset::HighQualityAdvancedSpatial;
-    if (preset_uses_slider) {
-        const int want = balanced_sharpness_pct.load(std::memory_order_acquire);
-        const int want_mode = sharpen_mode_idx.load(std::memory_order_acquire);
-        if (want != balanced_rcas_built_pct || want_mode != balanced_rcas_built_mode) {
+    // Sharpness slider: rebuild the detail hook here, on the render thread between frames, when the (debounced) percent
+    // changed. Cost: parsing the text, for ZeroWave-43 also uploading its two 1 KB weight textures (0.04 ms with Vulkan
+    // and 0.08 ms with OpenGL on an RTX 3070), and compiling one shader in the first frame with a new value (pl_cache
+    // keeps it across runs). The old hook may go while the GPU still draws with it: libplacebo (Vulkan) and the driver
+    // (OpenGL) keep its textures until then, and with OpenGL libplacebo makes the context current by itself.
+    // Which filter it is depends on whether the picture is enlarged, so it can change while the window is resized.
+    const float src_w = hint_frame ? fabsf(pl_rect_w(hint_frame->crop)) : 0.0f, src_h = hint_frame ? fabsf(pl_rect_h(hint_frame->crop)) : 0.0f;
+    const float dst_w = fabsf(pl_rect_w(target_frame.crop)), dst_h = fabsf(pl_rect_h(target_frame.crop));
+    if (filters_on && src_w > 0.0f && src_h > 0.0f) {
+        const int want = sharpness_pct.load(std::memory_order_acquire);
+        struct pl_color_space src_color = hint_frame->color, dst_color = target_frame.color;
+        pl_color_space_infer(&src_color);
+        pl_color_space_infer(&dst_color);
+        const bool sdr_converted = !pl_color_space_is_hdr(&src_color) && src_color.transfer != dst_color.transfer;
+        DetailFilter want_filter = DetailFilterFor(zeroWaveWanted(), want, sdr_converted, src_w, src_h, dst_w, dst_h);
+        if (want != detail_built_pct || want_filter != detail_filter_built) {
             const qint64 t0 = static_cast<qint64>(chiaki_time_now_monotonic_us());
             const QByteArray s = Settings::UpscaleSharpnessToRcasDefine(want);
             const struct pl_hook *h = nullptr;
             if (want != 0) // 0 % = sharpening off; always build from the active filter so modes switch live
-                h = load_rcas_hook_with_sharpness(placeboGpu(), sharpenModeShaderPath(want_mode), s.constData());
+                h = load_detail_hook_with_sharpness(placeboGpu(), want_filter, s.constData());
+            if (want != 0 && !h && want_filter != DetailFilter::Rcas) {
+                fallBackToRcas("it could not be parsed");
+                want_filter = DetailFilter::Rcas;
+                h = load_detail_hook_with_sharpness(placeboGpu(), want_filter, s.constData());
+            }
             const bool ok = want == 0 || h;
             if (ok) {
-                pl_mpv_user_shader_destroy(&balanced_rcas_hook);
-                balanced_rcas_hook = h;
-                balanced_rcas_applied_pct.store(want, std::memory_order_release);
+                pl_mpv_user_shader_destroy(&detail_hook);
+                detail_hook = h;
+                detail_applied_pct.store(want, std::memory_order_release);
+                applied_detail_filter.store(want_filter, std::memory_order_release);
                 if (placebo_renderer && want != 0 && h) {
                     const uint64_t sig = h->signature;
                     struct pl_render_errors reset_errs = {};
@@ -8436,47 +8199,24 @@ void QmlMainWindow::render()
                     pl_renderer_reset_errors(placebo_renderer, &reset_errs);
                 }
             }
-            balanced_rcas_built_pct = want; // also on failure: no retry every frame, the previous hook stays
-            balanced_rcas_built_mode = want_mode;
+            detail_built_pct = want; // also on failure: no retry every frame, the previous hook stays
+            detail_filter_built = want_filter;
             qCInfo(chiakiGui).noquote() << QStringLiteral("[upscale] %5 hook %1 sharpness=%2 define=%3 parse_us=%4")
                                                .arg(ok ? QStringLiteral("rebuilt") : QStringLiteral("FAILED"))
                                                .arg(want)
                                                .arg(want == 0 ? QStringLiteral("off (no sharpen pass)") : QString::fromLatin1(s))
                                                .arg(static_cast<qint64>(chiaki_time_now_monotonic_us()) - t0)
-                                               .arg(sharpenModeLabel(want_mode).toLower());
+                                               .arg(DetailFilterLabel(want_filter).toLower());
         }
     }
-    const struct pl_hook *spatial_rcas =
-        (preset_uses_slider && balanced_rcas_hook) ? balanced_rcas_hook : rcas_hook;
-
-    const struct pl_hook *spatial_hook = nullptr;
-    if (hint_frame) {
-        spatial_hook = select_spatial_hook(video_preset, spatial_rcas);
-    }
-    // Sharpness 0 %: no output hook at all.
-    if (picture_mode_now != 0 || (preset_uses_slider && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0))
-        spatial_hook = nullptr;
-    {
-        static int logged_original = -1;
-        if (picture_mode_now == 0 && !hint_frame)
-            logged_original = -1; // between sessions: log again in the next one
-        const int state = picture_mode_now == 1 ? 3 : original_view_on ? (original_one_to_one ? 2 : 1) : 0;
-        if (hint_frame && state != logged_original) {
-            logged_original = state;
-            if (state)
-                qCInfo(chiakiGui).nospace() << "[display] picture mode render: "
-                                            << (state == 3 ? "no filter, spline16 fill" : state == 2 ? "1:1 pixels" : "1:1 does not fit, bilinear fit")
-                                            << " src " << fabsf(pl_rect_w(hint_frame->crop)) << "x" << fabsf(pl_rect_h(hint_frame->crop))
-                                            << " dst " << fabsf(pl_rect_w(target_frame.crop)) << "x" << fabsf(pl_rect_h(target_frame.crop));
-        }
-    }
-    // Chroma from luma (Balanced and Best, normal picture mode only): runs at the CHROMA stage, before the output
-    // hook (RCAS). Its //!WHEN skips it when chroma is not subsampled. Further limits:
+    // Sharpness 0 %: no output hook at all
+    const struct pl_hook *spatial_hook = hint_frame && filters_on ? detail_hook : nullptr;
+    // Chroma from luma: runs at the CHROMA stage, before the output hook (detail filter). Its //!WHEN skips it when chroma is not subsampled. Further limits:
     // - its luma pass assumes left / unspecified chroma siting (the PS5 SDR stream); any other siting tag (e.g.
     //   top-left, common for HDR10) would pair luma and chroma half a pixel apart, so plain chroma is used then;
     // - only when the picture is enlarged (Intel VPP/VSR may already deliver display-size frames, where the
     //   pass would cost several times more for no gain);
-    // - not with the CHIAKI_EXP_CHROMA_LANCZOS experiment in Balanced (the hook would replace its chroma scaler).
+    // - not with the CHIAKI_EXP_CHROMA_LANCZOS experiment (the hook would replace its chroma scaler).
     bool cfl_frame_ok = true;
     if (hint_frame) {
         for (int p = 0; p < hint_frame->num_planes; p++) {
@@ -8495,10 +8235,8 @@ void QmlMainWindow::render()
         if (sw > 0.0f && sh > 0.0f && qMin(dw / sw, dh / sh) <= 1.01f)
             cfl_frame_ok = false;
     }
-    const bool use_cfl = cfl_hook && picture_mode_now == 0 && cfl_frame_ok
-        && (video_preset == VideoPreset::HighQualityAdvancedSpatial
-            || (video_preset == VideoPreset::HighQualitySpatial && !balanced_chroma_lanczos.load(std::memory_order_acquire)));
-    const bool use_extra = extra_post_hook && picture_mode_now == 0;
+    const bool use_cfl = cfl_hook && filters_on && cfl_frame_ok && !chroma_lanczos.load(std::memory_order_acquire);
+    const bool use_extra = extra_post_hook && filters_on;
     const struct pl_hook *active_hooks[3] = {};
     int active_hook_count = 0;
     if (use_cfl)
@@ -8511,29 +8249,33 @@ void QmlMainWindow::render()
         params.hooks = active_hooks;
         params.num_hooks = active_hook_count;
     }
+    // The scaler that really runs: none when the picture has the size it has on screen
+    const ScaleDirection scale_direction = src_w > 0.0f && src_h > 0.0f ? ScaleDirectionFor(src_w, src_h, dst_w, dst_h) : ScaleDirection::Up;
+    const struct pl_filter_config *main_scaler = scale_direction == ScaleDirection::Down ? params.downscaler : params.upscaler;
+    const char *scaler_name = scale_direction == ScaleDirection::None ? "no scaling" : main_scaler ? main_scaler->name : nullptr;
     int planned_render_flags = 0;
     if (hint_frame) {
         planned_render_flags = RenderValid;
         if (use_cfl) planned_render_flags |= RenderCfl;
         if (params.deband_params) planned_render_flags |= RenderDeband;
-        if (spatial_hook) planned_render_flags |= RenderRcas;
-        if (params.antiringing_strength > 0.0f) planned_render_flags |= RenderAntiring;
+        if (use_extra) planned_render_flags |= RenderOtherHook;
+        if (spatial_hook) planned_render_flags |= RenderDetail;
+        if (params.antiringing_strength > 0.0f && scale_direction != ScaleDirection::None) planned_render_flags |= RenderAntiring;
     }
-    // [render] active: one line whenever what is actually rendered changes (preset, picture mode, scaler,
+    // [render] active: one line whenever what is actually rendered changes (filters on / off, scaler,
     // antiringing, deband, sigmoid, hooks, sharpness), so a session log shows which filters really ran.
     {
         static uint64_t logged_sig = 0;
         if (!hint_frame) {
             logged_sig = 0; // between sessions: log again in the next one
-            render_flags.store(0, std::memory_order_release); // overlay label: preset plan until the next frame
+            render_flags.store(0, std::memory_order_release); // overlay label: the plan until the next frame
         } else {
-            const bool rcas_on = spatial_hook != nullptr;
-            const int rcas_pct = rcas_on ? balanced_rcas_applied_pct.load(std::memory_order_acquire) : -1;
+            const bool detail_on = spatial_hook != nullptr;
+            const int detail_pct = detail_on ? detail_applied_pct.load(std::memory_order_acquire) : -1;
             uint64_t sig = 1469598103934665603ull;
             auto mix = [&sig](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
-            mix(static_cast<uint64_t>(video_preset));
-            mix(static_cast<uint64_t>(picture_mode_now));
-            mix(reinterpret_cast<uintptr_t>(params.upscaler));
+            mix(filters_on ? 1 : 0);
+            mix(reinterpret_cast<uintptr_t>(scaler_name));
             mix(reinterpret_cast<uintptr_t>(params.plane_upscaler));
             mix(static_cast<uint64_t>(params.antiringing_strength * 1000.0f));
             mix(params.deband_params ? 1 : 0);
@@ -8541,7 +8283,8 @@ void QmlMainWindow::render()
             mix(use_cfl ? 1 : 0);
             mix(use_extra ? 1 : 0);
             mix(reinterpret_cast<uintptr_t>(spatial_hook));
-            mix(static_cast<uint64_t>(rcas_pct + 1));
+            mix(static_cast<uint64_t>(detail_pct + 1));
+            mix(static_cast<uint64_t>(applied_detail_filter.load(std::memory_order_acquire)));
             if (sig != logged_sig) {
                 logged_sig = sig;
                 QString hooks;
@@ -8549,20 +8292,15 @@ void QmlMainWindow::render()
                     hooks += QStringLiteral("chroma-from-luma (2 passes) ");
                 if (use_extra)
                     hooks += QStringLiteral("extra-hook ");
-                if (rcas_on)
+                if (detail_on)
                     hooks += QStringLiteral("%1 sharpness=%2 % ")
-                                 .arg(sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire)))
-                                 .arg(rcas_pct);
-                else if (preset_uses_slider && picture_mode_now == 0 && balanced_rcas_applied_pct.load(std::memory_order_acquire) == 0)
+                                 .arg(DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire)))
+                                 .arg(detail_pct);
+                else if (filters_on && detail_applied_pct.load(std::memory_order_acquire) == 0)
                     hooks += QStringLiteral("(sharpness 0 %: off) ");
-                const char *preset_name = video_preset == VideoPreset::Fast ? "fast"
-                    : video_preset == VideoPreset::HighQualitySpatial ? "balanced"
-                    : video_preset == VideoPreset::HighQualityAdvancedSpatial ? "best"
-                    : video_preset == VideoPreset::Custom ? "custom" : "other";
-                qCInfo(chiakiGui).noquote() << QStringLiteral("[render] active: preset=%1 picture_mode=%2 scaler=%3 chroma=%4 antiring=%5 deband=%6 sigmoid=%7 hooks=%8")
-                    .arg(QString::fromLatin1(preset_name))
-                    .arg(picture_mode_now)
-                    .arg(QString::fromLatin1(params.upscaler && params.upscaler->name ? params.upscaler->name : "default"))
+                qCInfo(chiakiGui).noquote() << QStringLiteral("[render] active: filters=%1 scaler=%2 chroma=%3 antiring=%4 deband=%5 sigmoid=%6 hooks=%7")
+                    .arg(filters_on ? QStringLiteral("on") : QStringLiteral("off"))
+                    .arg(QString::fromLatin1(scaler_name ? scaler_name : "default"))
                     .arg(use_cfl ? QStringLiteral("chroma-from-luma")
                          : QString::fromLatin1(params.plane_upscaler ? (params.plane_upscaler->name ? params.plane_upscaler->name : "?") : "main scaler"))
                     .arg(QString::number(params.antiringing_strength, 'f', 2))
@@ -8573,7 +8311,7 @@ void QmlMainWindow::render()
         }
     }
     if (spatial_hook) {
-        qCDebug(chiakiGui) << "Activating output sharpening:" << sharpenModeLabel(sharpen_mode_idx.load(std::memory_order_acquire));
+        qCDebug(chiakiGui) << "Activating output sharpening:" << DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire));
     }
 
     for (int i = 0; i < frame_mix.num_frames; i++) {
@@ -8650,7 +8388,7 @@ void QmlMainWindow::render()
                 if (use_extra && hook_disabled(extra_post_hook))
                     disabled_mask |= RenderOtherHook;
                 if (spatial_hook && hook_disabled(spatial_hook))
-                    disabled_mask |= RenderRcas;
+                    disabled_mask |= RenderDetail;
             }
             if (rerrs.errors & PL_RENDER_ERR_HOOKS) {
                 const uint64_t key = (static_cast<uint64_t>(rerrs.num_disabled_hooks) << 8)
@@ -8659,7 +8397,7 @@ void QmlMainWindow::render()
                     logged_disabled_key = key;
                     QStringList names;
                     if (disabled_mask & RenderCfl) names << QStringLiteral("cfl");
-                    if (disabled_mask & RenderRcas) names << QStringLiteral("rcas");
+                    if (disabled_mask & RenderDetail) names << DetailFilterLabel(applied_detail_filter.load(std::memory_order_acquire));
                     if (disabled_mask & RenderOtherHook) names << QStringLiteral("other");
                     qCWarning(chiakiGui).noquote()
                         << QStringLiteral("[upscale] hook disabled by libplacebo: n=%1 hooks=%2")
@@ -8669,7 +8407,17 @@ void QmlMainWindow::render()
             } else if (logged_disabled_key != 0) {
                 logged_disabled_key = 0;
             }
-            render_upscaler_name.store(params.upscaler && params.upscaler->name ? params.upscaler->name : nullptr, std::memory_order_release);
+            if ((disabled_mask & RenderDetail) && applied_detail_filter.load(std::memory_order_acquire) != DetailFilter::Rcas) {
+                fallBackToRcas("the graphics driver could not run it"); // the next frame builds RCAS
+                const uint64_t sig = spatial_hook->signature;
+                struct pl_render_errors reset_errs = {};
+                reset_errs.errors = PL_RENDER_ERR_HOOKS;
+                reset_errs.disabled_hooks = &sig;
+                reset_errs.num_disabled_hooks = 1;
+                pl_renderer_reset_errors(placebo_renderer, &reset_errs);
+                QMetaObject::invokeMethod(this, [this]() { scheduleUpdate(false, UpdateRequestReason::PlaceboReset); }, Qt::QueuedConnection);
+            }
+            render_scaler_name.store(scaler_name, std::memory_order_release);
             render_flags.store(planned_render_flags & ~disabled_mask, std::memory_order_release);
         }
     }
@@ -8783,7 +8531,7 @@ bool QmlMainWindow::handleShortcut(QKeyEvent *event)
         return true;
     case Qt::Key_R:
         if (has_video && !event->isAutoRepeat())
-            setPictureMode((pictureMode() + 1) % 3); // normal -> no filter -> 1:1 -> normal
+            backend->qmlSettings()->setPictureFilters(!pictureFilters()); // the signal comes back to updatePictureFilters()
         return true;
     case Qt::Key_M:
         if (session)
@@ -8859,17 +8607,6 @@ bool QmlMainWindow::event(QEvent *event)
         }
         QGuiApplication::sendEvent(quick_window, event);
         break;
-    case QEvent::MouseButtonDblClick:
-        if(!settings->GetFullscreenDoubleClickEnabled())
-            break;
-        // No fullscreen toggle from a double click while the mouse is captured for mouse aim.
-        if (session && !grab_input && !streamMouseCaptured()) {
-            if (windowState() != Qt::WindowFullScreen)
-                fullscreenTime();
-            else
-                normalTime();
-        }
-        break;
     case QEvent::KeyPress:
         if (handleShortcut(static_cast<QKeyEvent*>(event)))
             return true;
@@ -8924,6 +8661,8 @@ bool QmlMainWindow::event(QEvent *event)
             event->ignore();
             return true;
         }
+        if (quick_hold_timed_out.loadAcquire() != 0)
+            endProcessSoon();
         if (quick_render->thread() == QThread::currentThread())
             destroySwapchain();
         else
@@ -8939,6 +8678,8 @@ bool QmlMainWindow::event(QEvent *event)
     case QEvent::Expose:
         if (isExposed())
             updateSwapchain();
+        else if (quick_hold_timed_out.loadAcquire() != 0)
+            swapchain_recreate_pending.storeRelease(1); // destroying it waits for the GPU, so render() does it later
         else
             if (quick_render->thread() == QThread::currentThread())
                 destroySwapchain();
@@ -8948,14 +8689,14 @@ bool QmlMainWindow::event(QEvent *event)
     case QEvent::Move:
         if(!session && isWindowAdjustable())
             settings->SetGeometry(geometry());
-        else if(session && settings->GetWindowType() == WindowType::AdjustableResolution && isStreamWindowAdjustable())
+        else if(session && settings->GetWindowType() == WindowType::Window && isStreamWindowAdjustable())
             settings->SetStreamGeometry(geometry());
         updateStatsOverlayGeometry();
         break;
     case QEvent::Resize:
         if(!session && isWindowAdjustable())
             settings->SetGeometry(geometry());
-        else if(session && settings->GetWindowType() == WindowType::AdjustableResolution && isStreamWindowAdjustable())
+        else if(session && settings->GetWindowType() == WindowType::Window && isStreamWindowAdjustable())
             settings->SetStreamGeometry(geometry());
         if (isExposed())
             updateSwapchain();

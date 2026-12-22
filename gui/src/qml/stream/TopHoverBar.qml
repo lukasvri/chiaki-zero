@@ -16,7 +16,9 @@ Item {
     // StreamView decides whether the bar may appear at all (session running, mouse not captured,
     // no menu / dialog open).
     property bool allowed: true
-    readonly property bool shown: allowed && (Chiaki.window.pointerNearTop || hover.hovered || hideTimer.running)
+    // Stays down by itself, so that Disconnect can be seen and clicked
+    property bool forced: false
+    readonly property bool shown: allowed && (forced || Chiaki.window.pointerNearTop || hover.hovered || hideTimer.running)
 
     signal menuClicked()
     signal statsClicked()

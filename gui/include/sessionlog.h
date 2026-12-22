@@ -35,7 +35,6 @@ class SessionLog
 		ChiakiLog log;
 		QString log_filename;
 		QAtomicInteger<bool> shutdown;
-		bool sanitize;
 
 		std::mutex queue_mutex;
 		std::condition_variable queue_cv;
@@ -48,12 +47,16 @@ class SessionLog
 		void WriteEntry(QFile *file, const LogEntry &entry);
 
 	public:
-		SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename, bool sanitize);
+		SessionLog(StreamSession *session, uint32_t level_mask, const QString &filename);
 		~SessionLog();
 
 		ChiakiLog *GetChiakiLog()	{ return &log; }
 		void PrepareShutdown();
 };
+
+/** Takes addresses and ids out of a log line. Keys must not get into a line at all, see chiaki/log.h. */
+QString SanitizeLogMessage(const QString &msg);
+bool SessionLogSelfTest();
 
 QString GetLogBaseDir();
 QString CreateLogFilename();

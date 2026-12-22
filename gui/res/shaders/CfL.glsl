@@ -26,8 +26,8 @@
 // passes (one 1-2-1 horizontal luma low-pass at the chroma sample positions with a left-sited chroma shift),
 // 12-tap regression only (the 8-tap fits and the smoothing pass were removed).
 //
-// Chroma from luma: 4:2:0 chroma upsampling guided by the full-resolution luma. Used by the Balanced and
-// Best presets. In offline tests against a true 1440p reference it improved Cb/Cr by about 1.3-1.7 dB with
+// Chroma from luma: 4:2:0 chroma upsampling guided by the full-resolution luma. Used while
+// "Picture filters" is on. In offline tests against a true 1440p reference it improved Cb/Cr by about 1.3-1.7 dB with
 // luma unchanged, at roughly 0.25-0.6 ms of GPU time.
 // SHIFT_X -0.5: the stream's chroma is left-sited (MPEG-2/H.264/HEVC default).
 // Pass 1: luma low-passed and sampled at the chroma sample positions (LUMA_LR, chroma size).

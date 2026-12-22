@@ -389,6 +389,7 @@ static inline size_t curl_write_cb(
     void* ptr, size_t size, size_t nmemb, void* userdata);
 static ChiakiErrorCode hex_to_bytes(const char* hex_str, uint8_t* bytes, size_t max_len);
 static void bytes_to_hex(const uint8_t* bytes, size_t len, char* hex_str, size_t max_len);
+static void log_json_object(ChiakiLog *log, ChiakiLogLevel level, const char *what, json_object *json);
 static void random_uuidv4(char* out);
 static void *websocket_thread_func(void *user);
 
@@ -527,7 +528,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_list_devices(
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(log, "chiaki_holepunch_list_devices: Fetching device list from %s failed with HTTP code %ld", url, http_code);
-            CHIAKI_LOGV(log, "Response Body: %.*s.", (int)response_data.size, response_data.data);
+            chiaki_log_json(log, CHIAKI_LOG_VERBOSE, "Response Body:", response_data.data, response_data.size);
             err = CHIAKI_ERR_HTTP_NONOK;
         } else {
             CHIAKI_LOGE(log, "chiaki_holepunch_list_devices: Fetching device list from %s failed with CURL error %s", url, curl_easy_strerror(res));
@@ -571,8 +572,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_list_devices(
         goto cleanup_json;
     }
     CHIAKI_LOGV(log, console_type == CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS5 ? "PS5 devices: ": "PS4 devices: ");
-    const char *json_str = json_object_to_json_string_ext(clients, JSON_C_TO_STRING_PRETTY);
-    CHIAKI_LOGV(log, "chiaki_holepunch_list_devices: retrieved devices \n%s", json_str);
+    log_json_object(log, CHIAKI_LOG_VERBOSE, "chiaki_holepunch_list_devices: retrieved devices", clients);
     size_t num_clients = json_object_array_length(clients);
     *devices = malloc(sizeof(ChiakiHolepunchDeviceInfo) * num_clients);
     if(!(*devices))
@@ -1077,8 +1077,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_create(Session* session)
             if (!online_id_json || !json_object_is_type(online_id_json, json_type_string))
             {
                 CHIAKI_LOGE(session->log, "chiaki_holepunch_session_create: JSON does not contain member with online Id of user");
-                const char *json_str = json_object_to_json_string_ext(notif->json, JSON_C_TO_STRING_PRETTY);
-                CHIAKI_LOGV(session->log, "chiaki_holepunch_session_create: JSON was:\n%s", json_str);
+                log_json_object(session->log, CHIAKI_LOG_VERBOSE, "chiaki_holepunch_session_create: JSON was:", notif->json);
                 err = CHIAKI_ERR_UNKNOWN;
                 break;
             }
@@ -1151,7 +1150,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
     session->console_type = console_type;
     if(console_type == CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS4)
     {
-        CHIAKI_LOGV(session->log, "chiaki_holepunch_session_start: Starting holepunch session %s for the Main PS4 console registered to your PlayStation account", session->session_id);
+        CHIAKI_LOGV(session->log, "chiaki_holepunch_session_start: Starting holepunch session for the Main PS4 console registered to your PlayStation account");
         err = http_ps4_session_wakeup(session);
         if(err != CHIAKI_ERR_SUCCESS)
         {
@@ -1161,9 +1160,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
     }
     else
     {
-        char duid_str[65];
-        bytes_to_hex(device_uid, 32, duid_str, sizeof(duid_str));
-        CHIAKI_LOGV(session->log, "chiaki_holepunch_session_start: Starting holepunch session %s for the PS5 console with duid %s", session->session_id, duid_str);
+        CHIAKI_LOGV(session->log, "chiaki_holepunch_session_start: Starting holepunch session for the PS5 console");
         memcpy(session->console_uid, device_uid, sizeof(session->console_uid));
         err = http_start_session(session);
         if (err != CHIAKI_ERR_SUCCESS)
@@ -1220,8 +1217,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
             if (!member_duid_json || !json_object_is_type(member_duid_json, json_type_string))
             {
                 CHIAKI_LOGE(session->log, "chiaki_holepunch_session_start: JSON does not contain member with a deviceUniqueId string field!");
-                const char *json_str = json_object_to_json_string_ext(notif->json, JSON_C_TO_STRING_PRETTY);
-                CHIAKI_LOGV(session->log, "chiaki_holepunch_session_start: JSON was:\n%s", json_str);
+                log_json_object(session->log, CHIAKI_LOG_VERBOSE, "chiaki_holepunch_session_start: JSON was:", notif->json);
                 err = CHIAKI_ERR_UNKNOWN;
                 break;
             }
@@ -1259,8 +1255,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
             if (!custom_data1_json || !json_object_is_type(custom_data1_json, json_type_string))
             {
                 CHIAKI_LOGE(session->log, "chiaki_holepunch_session_start: JSON does not contain \"customData1\" string field");
-                const char *json_str = json_object_to_json_string_ext(notif->json, JSON_C_TO_STRING_PRETTY);
-                CHIAKI_LOGV(session->log, "chiaki_holepunch_session_start: JSON was:\n%s", json_str);
+                log_json_object(session->log, CHIAKI_LOG_VERBOSE, "chiaki_holepunch_session_start: JSON was:", notif->json);
                 err = CHIAKI_ERR_UNKNOWN;
                 break;
             }
@@ -1274,7 +1269,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_start(
             err = decode_customdata1(session->log, custom_data1, session->custom_data1, sizeof(session->custom_data1));
             if (err != CHIAKI_ERR_SUCCESS)
             {
-                CHIAKI_LOGE(session->log, "chiaki_holepunch_session_start: Failed to decode \"customData1\": '%s' with error %s", custom_data1, chiaki_error_string(err));
+                CHIAKI_LOGE(session->log, "chiaki_holepunch_session_start: Failed to decode \"customData1\" with error %s", chiaki_error_string(err));
                 break;
             }
             session->state |= SESSION_STATE_CUSTOMDATA1_RECEIVED;
@@ -1362,7 +1357,7 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
     ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
     res = curl_easy_perform(curl);
     curl_slist_free_all(headers);
-    CHIAKI_LOGV(session->log, "http_ps4_session_wakeup: Received JSON:\n%.*s", (int)response_data.size, response_data.data);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_ps4_session_wakeup: Received JSON:", response_data.data, response_data.size);
     if (res != CURLE_OK)
     {
         if (res == CURLE_HTTP_RETURNED_ERROR)
@@ -1370,7 +1365,7 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(session->log, "http_ps4_session_wakeup: Retrieving profile information for PS4 wakeup command failed with HTTP code %ld.", http_code);
-            CHIAKI_LOGV(session->log, "Response Body: %.*s.", (int)response_data.size, response_data.data);
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Response Body:", response_data.data, response_data.size);
             err = CHIAKI_ERR_HTTP_NONOK;
         } else {
             CHIAKI_LOGE(session->log, "http_ps4_session_wakeup: Retrieving profile information for PS4 wakeup command failed with CURL error %s", curl_easy_strerror(res));
@@ -1402,7 +1397,7 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
     if (schema_bad)
     {
         CHIAKI_LOGE(session->log, "http_ps4_session_wakeup: Unexpected JSON schema, could not parse user profile url");
-        CHIAKI_LOGV(session->log, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY));
+        log_json_object(session->log, CHIAKI_LOG_VERBOSE, "JSON was:", json);
         err = CHIAKI_ERR_UNKNOWN;
         goto cleanup_json;
     }
@@ -1514,11 +1509,11 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_ps4_session_wakeup: CURL setopt CURLOPT_WRITEDATA failed with CURL error %s", curl_easy_strerror(res));
 
-    CHIAKI_LOGV(session->log, "http_ps4_session_wakeup: Sending JSON:\n%s", envelope_buf);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_ps4_session_wakeup: Sending JSON:", envelope_buf, strlen(envelope_buf));
 
     res = curl_easy_perform(curl);
     curl_slist_free_all(headers);
-    CHIAKI_LOGV(session->log, "http_ps4_session_wakeup: Received JSON:\n%.*s", (int)response_data.size, response_data.data);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_ps4_session_wakeup: Received JSON:", response_data.data, response_data.size);
     if (res != CURLE_OK)
     {
         if (res == CURLE_HTTP_RETURNED_ERROR)
@@ -1526,8 +1521,8 @@ static ChiakiErrorCode http_ps4_session_wakeup(Session *session)
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(session->log, "http_ps4_session_wakeup: Waking up ps4 console failed with HTTP code %ld.", http_code);
-            CHIAKI_LOGV(session->log, "Request Body: %s.", envelope_buf);
-            CHIAKI_LOGV(session->log, "Response Body: %.*s.", (int)response_data.size, response_data.data);
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Request Body:", envelope_buf, strlen(envelope_buf));
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Response Body:", response_data.data, response_data.size);
             if(http_code == 404)
                 CHIAKI_LOGE(session->log, "http_ps4_session_wakeup: Please make sure PS4 is registered to your account and on or in rest mode.");
             err = CHIAKI_ERR_HTTP_NONOK;
@@ -1595,6 +1590,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
         goto offer_cleanup;
     }
     ConnectionRequest *console_req = console_offer_msg->conn_request;
+    if (!console_req) // the parser allows it, because the answers to a message have none
+    {
+        CHIAKI_LOGE(session->log, "chiaki_holepunch_session_punch_holes: OFFER without a connection request.");
+        err = CHIAKI_ERR_UNKNOWN;
+        goto cleanup;
+    }
     memcpy(session->hashed_id_console, console_req->local_hashed_id, sizeof(session->hashed_id_console));
     session->sid_console = console_req->sid;
 
@@ -2142,6 +2143,13 @@ static ChiakiErrorCode hex_to_bytes(const char* hex_str, uint8_t* bytes, size_t 
     return CHIAKI_ERR_SUCCESS;
 }
 
+static void log_json_object(ChiakiLog *log, ChiakiLogLevel level, const char *what, json_object *json)
+{
+    const char *str = json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY);
+    if (str != NULL)
+        chiaki_log_json(log, level, what, str, strlen(str));
+}
+
 static void bytes_to_hex(const uint8_t* bytes, size_t len, char* hex_str, size_t max_len) {
     if (len > max_len * 2) {
         len = max_len * 2;
@@ -2529,10 +2537,10 @@ ws_after_recovery:
             if (json == NULL)
             {
                 CHIAKI_LOGE(session->log, "websocket_thread_func: Parsing JSON from payload failed");
-                CHIAKI_LOGV(session->log, "websocket_thread_func: Payload was:\n%s", buf);
+                chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "websocket_thread_func: Payload was:", buf, rlen);
                 continue;
             }
-            CHIAKI_LOGV(session->log, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY));
+            log_json_object(session->log, CHIAKI_LOG_VERBOSE, "websocket_thread_func: Received JSON:", json);
 
             NotificationType type = parse_notification_type(session->log, json);
             char *json_buf = malloc(rlen);
@@ -2597,8 +2605,7 @@ ws_after_recovery:
                 if(deleted_id && session->session_id[0]
                     && strcmp(deleted_id, session->session_id) != 0)
                 {
-                    CHIAKI_LOGI(session->log, "websocket_thread_func: ignoring deletion of unrelated session %s (ours is %s)",
-                        deleted_id, session->session_id);
+                    CHIAKI_LOGI(session->log, "websocket_thread_func: ignoring deletion of unrelated session");
                 }
                 else
                     session_deleted = true;
@@ -2670,7 +2677,7 @@ static NotificationType parse_notification_type(
     }else
     {
         CHIAKI_LOGW(log, "parse_notification_type: Unknown notification type \"%s\"", datatype_str);
-        CHIAKI_LOGV(log, "parse_notification_type: JSON was:\n%s", json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY));
+        log_json_object(log, CHIAKI_LOG_VERBOSE, "parse_notification_type: JSON was:", json);
         return NOTIFICATION_TYPE_UNKNOWN;
     }
 }
@@ -3221,7 +3228,7 @@ static ChiakiErrorCode http_create_session(Session *session)
     if(!session_create_json)
         return CHIAKI_ERR_MEMORY;
     snprintf(session_create_json, session_create_json_len, session_create_json_fmt, session->pushctx_id);
-    CHIAKI_LOGV(session->log, "http_create_session: Sending JSON:\n%s", session_create_json);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_create_session: Sending JSON:", session_create_json, strlen(session_create_json));
 
     HttpResponseData response_data = {
         .data = malloc(0),
@@ -3289,7 +3296,7 @@ static ChiakiErrorCode http_create_session(Session *session)
         CHIAKI_LOGE(session->log, "Couldn't create new json tokener");
         goto cleanup;
     }
-    CHIAKI_LOGV(session->log, "http_create_session: Received JSON:\n%s", response_data.data);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_create_session: Received JSON:", response_data.data, response_data.size);
     json_object *json = json_tokener_parse_ex(tok, response_data.data, response_data.size);
     if (json == NULL)
     {
@@ -3312,15 +3319,15 @@ static ChiakiErrorCode http_create_session(Session *session)
     if (schema_bad)
     {
         CHIAKI_LOGE(session->log, "http_create_session: Unexpected JSON schema, could not parse sessionId and accountId.");
-        CHIAKI_LOGV(session->log, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY));
+        log_json_object(session->log, CHIAKI_LOG_VERBOSE, "JSON was:", json);
         err = CHIAKI_ERR_UNKNOWN;
         goto cleanup_json;
     }
     const char* session_id = json_object_get_string(session_id_json);
     if (strlen(session_id) != 36)
     {
-        CHIAKI_LOGE(session->log, "http_create_session: Unexpected JSON schema, sessionId is not a UUIDv4, was '%s'.", session_id);
-        CHIAKI_LOGV(session->log, json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY));
+        CHIAKI_LOGE(session->log, "http_create_session: Unexpected JSON schema, sessionId is not a UUIDv4, it has %zu characters.", strlen(session_id));
+        log_json_object(session->log, CHIAKI_LOG_VERBOSE, "JSON was:", json);
         err = CHIAKI_ERR_UNKNOWN;
         goto cleanup_json;
     }
@@ -3417,8 +3424,7 @@ static ChiakiErrorCode http_check_session(Session *session, bool viewurl)
         err = CHIAKI_ERR_UNKNOWN;
         goto cleanup_json_tokener;
     }
-    const char *json_str = json_object_to_json_string_ext(json, JSON_C_TO_STRING_PRETTY);
-    CHIAKI_LOGV(session->log, "http_check_session: retrieved session data \n%s", json_str);
+    log_json_object(session->log, CHIAKI_LOG_VERBOSE, "http_check_session: retrieved session data", json);
 
     json_object_put(json);
     cleanup_json_tokener:
@@ -3512,11 +3518,11 @@ static ChiakiErrorCode http_start_session(Session *session)
     if(res != CURLE_OK)
         CHIAKI_LOGW(session->log, "http_start_session: CURL setopt CURLOPT_WRITEDATA failed with CURL error %s", curl_easy_strerror(res));
 
-    CHIAKI_LOGV(session->log, "http_start_session: Sending JSON:\n%s", envelope_buf);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_start_session: Sending JSON:", envelope_buf, strlen(envelope_buf));
 
     res = curl_easy_perform(curl);
     curl_slist_free_all(headers);
-    CHIAKI_LOGV(session->log, "http_start_session: Received JSON:\n%.*s", (int)response_data.size, response_data.data);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "http_start_session: Received JSON:", response_data.data, response_data.size);
     if (res != CURLE_OK)
     {
         if (res == CURLE_HTTP_RETURNED_ERROR)
@@ -3524,8 +3530,8 @@ static ChiakiErrorCode http_start_session(Session *session)
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(session->log, "http_start_session: Starting holepunch session failed with HTTP code %ld.", http_code);
-            CHIAKI_LOGV(session->log, "Request Body: %s.", envelope_buf);
-            CHIAKI_LOGV(session->log, "Response Body: %.*s.", (int)response_data.size, response_data.data);
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Request Body:", envelope_buf, strlen(envelope_buf));
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Response Body:", response_data.data, response_data.size);
             err = CHIAKI_ERR_HTTP_NONOK;
         } else {
             CHIAKI_LOGE(session->log, "http_start_session: Starting holepunch session failed with CURL error %s.", curl_easy_strerror(res));
@@ -3593,7 +3599,7 @@ static ChiakiErrorCode http_send_session_message(Session *session, SessionMessag
         payload_str, session->account_id, console_uid_str,
         session->console_type == CHIAKI_HOLEPUNCH_CONSOLE_TYPE_PS4 ? "PS4" : "PS5"
     );
-    CHIAKI_LOGV(session->log, "Message to send: %s", msg_buf);
+    chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Message to send:", msg_buf, strlen(msg_buf));
     CURL *curl = curl_easy_init();
     if(!curl)
     {
@@ -3641,7 +3647,7 @@ static ChiakiErrorCode http_send_session_message(Session *session, SessionMessag
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(session->log, "http_send_session_message: Sending holepunch session message failed with HTTP code %ld.", http_code);
-            CHIAKI_LOGV(session->log, "Request Body: %s.", msg_buf);
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Request Body:", msg_buf, strlen(msg_buf));
             err = CHIAKI_ERR_HTTP_NONOK;
         } else {
             CHIAKI_LOGE(session->log, "http_send_session_message: Sending holepunch session message failed with CURL error %s.", curl_easy_strerror(res));
@@ -3799,7 +3805,7 @@ static ChiakiErrorCode get_client_addr_local(Session *session, Candidate *local_
             pAdapter = pAdapter->Next;
         }
     } else {
-        CHIAKI_LOGE(session->log, "GetAdaptersInfo failed with error: %d\n", dwRetVal);
+        CHIAKI_LOGE(session->log, "GetAdaptersInfo failed with error: %lu\n", (unsigned long)dwRetVal);
 
     }
     if (pAdapterInfo)
@@ -4758,7 +4764,7 @@ static ChiakiErrorCode check_candidates(
         {
             if(candidate->type == CANDIDATE_TYPE_DERIVED)
                 continue;
-            CHIAKI_LOGE(session->log, "check_candidates: Received response of unexpected size %zd from %s:%d", response_len, candidate->addr, candidate->port);
+            CHIAKI_LOGE(session->log, "check_candidates: Received response of unexpected size %d from %s:%d", (int)response_len, candidate->addr, candidate->port);
             err = CHIAKI_ERR_NETWORK;
             goto cleanup_sockets;
         }
@@ -4783,7 +4789,7 @@ static ChiakiErrorCode check_candidates(
         if (msg_type != MSG_TYPE_RESP)
         {
             CHIAKI_LOGE(session->log, "check_candidates: Received response of unexpected type %"PRIu32" from %s:%d", msg_type, candidate->addr, candidate->port);
-            chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, response_buf, 88);
+            chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, response_buf + 0x44, 88 - 0x44); // without the hashed ids
             err = CHIAKI_ERR_UNKNOWN;
             if(candidate->type == CANDIDATE_TYPE_DERIVED)
                 continue;
@@ -4798,8 +4804,8 @@ static ChiakiErrorCode check_candidates(
             chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, request_id[responses], 5);
             CHIAKI_LOGE(session->log, "check_candidates: Request ID received:");
             chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, response_buf + 0x4b, 5);
-            CHIAKI_LOGE(session->log, "check_candidates: Full response received:");
-            chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, response_buf, 88);
+            CHIAKI_LOGE(session->log, "check_candidates: Response received:");
+            chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, response_buf + 0x44, 88 - 0x44); // without the hashed ids
             continue;
         }
         received_response = true;
@@ -5072,7 +5078,7 @@ static ChiakiErrorCode send_responseto_ps(Session *session, uint8_t *req, chiaki
 
         if (sendto(*sock, (CHIAKI_SOCKET_BUF_TYPE) confirm_buf, sizeof(confirm_buf), 0, addr, len) < 0)
         {
-            CHIAKI_LOGE(session->log, "check_candidates: Sending confirmation failed for %s:%d with error: %s", candidate->addr, candidate->port, CHIAKI_SOCKET_ERROR_VALUE);
+            CHIAKI_LOGE(session->log, "check_candidates: Sending confirmation failed for %s:%d with error: " CHIAKI_SOCKET_ERROR_FMT, candidate->addr, candidate->port, CHIAKI_SOCKET_ERROR_VALUE);
             return CHIAKI_ERR_NETWORK;
         }
         CHIAKI_LOGI(session->log, "Sent response to %s:%d", candidate->addr, candidate->port);
@@ -5111,7 +5117,7 @@ static ChiakiErrorCode receive_request_send_response_ps(Session *session, chiaki
         }
         if (len != sizeof(req))
         {
-            CHIAKI_LOGE(session->log, "check_candidates: Received request of unexpected size %zd from %s:%d", len, candidate->addr, candidate->port);
+            CHIAKI_LOGE(session->log, "check_candidates: Received request of unexpected size %d from %s:%d", (int)len, candidate->addr, candidate->port);
             return CHIAKI_ERR_NETWORK;
         }
         uint32_t msg_type = ntohl(*(uint32_t*)(req));
@@ -5123,7 +5129,7 @@ static ChiakiErrorCode receive_request_send_response_ps(Session *session, chiaki
         else if(msg_type != MSG_TYPE_REQ)
         {
             CHIAKI_LOGE(session->log, "check_candidates: Received response of unexpected type %"PRIu32" from %s:%d", msg_type, candidate->addr, candidate->port);
-            chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, req, 88);
+            chiaki_log_hexdump(session->log, CHIAKI_LOG_ERROR, req + 0x44, 88 - 0x44); // without the hashed ids
             err = CHIAKI_ERR_UNKNOWN;
             return err;
         }
@@ -5236,14 +5242,14 @@ static json_object* session_message_get_payload(ChiakiLog *log, json_object *ses
     if (json_pointer_get(session_message, "/body/data/sessionMessage/payload", &payload_json) < 0)
     {
         CHIAKI_LOGE(log, "session_message_get_payload: Failed to get payload");
-        CHIAKI_LOGV(log, json_object_to_json_string_ext(session_message, JSON_C_TO_STRING_PRETTY));
+        log_json_object(log, CHIAKI_LOG_VERBOSE, "JSON was:", session_message);
         return NULL;
     }
 
     if (!json_object_is_type(payload_json, json_type_string))
     {
         CHIAKI_LOGE(log, "session_message_get_payload: Payload is not a string");
-        CHIAKI_LOGV(log, json_object_to_json_string_ext(session_message, JSON_C_TO_STRING_PRETTY));
+        log_json_object(log, CHIAKI_LOG_VERBOSE, "JSON was:", session_message);
         return NULL;
     }
 
@@ -5252,7 +5258,7 @@ static json_object* session_message_get_payload(ChiakiLog *log, json_object *ses
     char* body = strstr(payload_str, "body=");
     if (body == NULL) {
         CHIAKI_LOGE(log, "session_message_get_payload: Failed to find body of payload");
-        CHIAKI_LOGV(log, payload_str);
+        chiaki_log_json(log, CHIAKI_LOG_VERBOSE, "Payload was:", payload_str, strlen(payload_str));
         return NULL;
     }
 
@@ -5292,15 +5298,15 @@ static json_object* session_message_get_payload(ChiakiLog *log, json_object *ses
         message_json = json_tokener_parse(fixed_json);
         if(message_json == NULL)
         {
-            CHIAKI_LOGE(log, "Couldn't parse the following fixed json: %s", fixed_json);
-            CHIAKI_LOGE(log, json_object_to_json_string_ext(payload_json, JSON_C_TO_STRING_PRETTY));
+            chiaki_log_json(log, CHIAKI_LOG_ERROR, "Couldn't parse the following fixed json:", fixed_json, strlen(fixed_json));
+            log_json_object(log, CHIAKI_LOG_ERROR, "Payload was:", payload_json);
         }
     }
         // check if parse fails
         if(message_json == NULL)
         {
-            CHIAKI_LOGE(log, "Couldn't parse the following json: %s", json);
-            CHIAKI_LOGE(log, json_object_to_json_string_ext(payload_json, JSON_C_TO_STRING_PRETTY));
+            chiaki_log_json(log, CHIAKI_LOG_ERROR, "Couldn't parse the following json:", json, strlen(json));
+            log_json_object(log, CHIAKI_LOG_ERROR, "Payload was:", payload_json);
         }
 
     return message_json;
@@ -5643,11 +5649,11 @@ static ChiakiErrorCode session_message_parse(
             goto invalid_schema;
         }
         const char *skey_str = json_object_get_string(obj);
-        size_t skey_len = strlen(skey_str);
+        size_t skey_len = sizeof(msg->conn_request->skey);
         err = chiaki_base64_decode(skey_str, strlen(skey_str), msg->conn_request->skey, &skey_len);
         if (err != CHIAKI_ERR_SUCCESS)
         {
-            CHIAKI_LOGE(log, "session_message_parse: Failed to decode skey: '%s'", skey_str);
+            CHIAKI_LOGE(log, "session_message_parse: Failed to decode skey of %zu characters", strlen(skey_str));
             goto cleanup;
         }
 
@@ -5692,7 +5698,7 @@ static ChiakiErrorCode session_message_parse(
             msg->conn_request->local_hashed_id, &local_hashed_id_len);
         if (err != CHIAKI_ERR_SUCCESS)
         {
-            CHIAKI_LOGE(log, "session_message_parse: Failed to decode localHashedId: '%s'", local_hashed_id_str);
+            CHIAKI_LOGE(log, "session_message_parse: Failed to decode localHashedId of %zu characters", strlen(local_hashed_id_str));
             goto cleanup;
         }
 
@@ -5742,6 +5748,7 @@ static ChiakiErrorCode session_message_parse(
             }
             const char *addr_str = json_object_get_string(jobj);
             strncpy(candidate.addr, addr_str, sizeof(candidate.addr));
+            candidate.addr[sizeof(candidate.addr) - 1] = '\0';
 
             json_object_object_get_ex(candidate_json, "mappedAddr", &jobj);
             if (jobj == NULL || !json_object_is_type(jobj, json_type_string))
@@ -5751,6 +5758,7 @@ static ChiakiErrorCode session_message_parse(
             }
             const char *mapped_addr_str = json_object_get_string(jobj);
             strncpy(candidate.addr_mapped, mapped_addr_str, sizeof(candidate.addr_mapped));
+            candidate.addr_mapped[sizeof(candidate.addr_mapped) - 1] = '\0';
 
             json_object_object_get_ex(candidate_json, "port", &jobj);
             if (jobj == NULL || !json_object_is_type(jobj, json_type_int))
@@ -5775,7 +5783,7 @@ static ChiakiErrorCode session_message_parse(
 
 invalid_schema:
     CHIAKI_LOGE(log, "session_message_parse: Unexpected JSON schema for holepunch session message.");
-    CHIAKI_LOGV(log, json_object_to_json_string_ext(message_json, JSON_C_TO_STRING_PRETTY));
+    log_json_object(log, CHIAKI_LOG_VERBOSE, "JSON was:", message_json);
     err = CHIAKI_ERR_UNKNOWN;
 
 cleanup:
@@ -6068,7 +6076,7 @@ static ChiakiErrorCode get_stun_servers(Session *session)
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(session->log, "Getting stun servers from %s failed with HTTP code %ld", STUN_HOSTS_URL, http_code);
-            CHIAKI_LOGV(session->log, "Response Body: %.*s.", (int)response_data.size, response_data.data);
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Response Body:", response_data.data, response_data.size);
             err = CHIAKI_ERR_HTTP_NONOK;
         } else {
             CHIAKI_LOGE(session->log, "Getting stun servers from %s failed with CURL error %s", STUN_HOSTS_URL, curl_easy_strerror(res));
@@ -6157,7 +6165,7 @@ static ChiakiErrorCode get_stun_servers(Session *session)
             long http_code = 0;
             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
             CHIAKI_LOGE(session->log, "Getting IPV6 stun servers from %s failed with HTTP code %ld", STUN_HOSTS_URL, http_code);
-            CHIAKI_LOGV(session->log, "Response Body: %.*s.", (int)response_data.size, response_data.data);
+            chiaki_log_json(session->log, CHIAKI_LOG_VERBOSE, "Response Body:", response_data.data, response_data.size);
             err = CHIAKI_ERR_HTTP_NONOK;
         } else {
             CHIAKI_LOGE(session->log, "Getting IPV6 stun servers from %s failed with CURL error %s", STUN_HOSTS_URL, curl_easy_strerror(res));
@@ -6230,38 +6238,12 @@ static void print_session_request(ChiakiLog *log, ConnectionRequest *req)
     CHIAKI_LOGV(log, "-----------------CONNECTION REQUEST---------------------");
     CHIAKI_LOGV(log, "sid: %"PRIu32, req->sid);
     CHIAKI_LOGV(log, "peer_sid: %"PRIu32, req->peer_sid);
-    char skey[25];
-    ChiakiErrorCode err = chiaki_base64_encode(req->skey, sizeof(req->skey), skey, sizeof(skey));
-    if(err != CHIAKI_ERR_SUCCESS)
-    {
-        char hex[33];
-        bytes_to_hex(req->skey, sizeof(req->skey), hex, sizeof(hex));
-        CHIAKI_LOGE(log, "Error with base64 encoding of skey: %s", hex);
-    }
-    CHIAKI_LOGV(log, "skey: %s", skey);
     CHIAKI_LOGV(log, "nat type %u", req->nat_type);
-    uint8_t zero_bytes0[sizeof(req->default_route_mac_addr)] = {0};
-    if(memcmp(zero_bytes0, req->default_route_mac_addr, sizeof(req->default_route_mac_addr)) != 0)
-    {
-        char mac_addr[18] = {0};
-        uint8_t *mac = req->default_route_mac_addr;
-        snprintf(mac_addr, sizeof(mac_addr), "%02x:%02x:%02x:%02x:%02x:%02x",
-            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-        CHIAKI_LOGV(log, "default_route_mac_addr: %s", mac_addr);
-    }
-    uint8_t zero_bytes[sizeof(req->local_hashed_id)] = {0};
-    if(memcmp(req->local_hashed_id, zero_bytes, sizeof(req->local_hashed_id)) != 0)
-    {
-        char local_hashed_id[29];
-        err = chiaki_base64_encode(req->local_hashed_id, sizeof(req->local_hashed_id), local_hashed_id, sizeof(local_hashed_id));
-        if(err != CHIAKI_ERR_SUCCESS)
-        {
-            char hex[41];
-            bytes_to_hex(req->local_hashed_id, sizeof(req->local_hashed_id), hex, sizeof(hex));
-            CHIAKI_LOGE(log, "Error with base64 encoding of local hashed id: %s", hex);
-        }
-        CHIAKI_LOGV(log, "local hashed id %s", local_hashed_id);
-    }
+    static const uint8_t zero_bytes[sizeof(req->local_hashed_id)] = {0};
+    CHIAKI_LOGV(log, "default_route_mac_addr: %s",
+        memcmp(zero_bytes, req->default_route_mac_addr, sizeof(req->default_route_mac_addr)) != 0 ? "set" : "not set");
+    CHIAKI_LOGV(log, "local hashed id: %s",
+        memcmp(zero_bytes, req->local_hashed_id, sizeof(req->local_hashed_id)) != 0 ? "set" : "not set");
 }
 
 /**

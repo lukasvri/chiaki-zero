@@ -36,12 +36,27 @@ function shortDate(iso) {
     return Qt.formatDate(d, "d MMM");
 }
 
-// A stored lowered value that the next stream will actually use (same cap, codec and fps, < 7 days).
+// What a stream asks for when nothing is stored, see AbrStartKbps in adaptivebitrate.cpp.
+function startKbps(loc, cap) {
+    return isHome(loc) ? cap : Math.min(cap, 20000);
+}
+
+// True when the line has shown that it can take the maximum: stored so that Away does not start low again.
+function provenAtCap(i) {
+    return i.state.kbps === i.cap && storedUsable(i);
+}
+
+// A stored lowered value that the next stream will actually use.
 function storedValid(i) {
+    return i.state.kbps < i.cap && storedUsable(i);
+}
+
+// Same cap, codec and fps, < 7 days
+function storedUsable(i) {
     var st = i.state;
     if (!st || !(st.kbps > 0) || !(i.cap > 0))
         return false;
-    if (st.kbps >= i.cap || st.cap !== i.cap || st.codec !== i.codec || st.fps !== i.fps)
+    if (st.cap !== i.cap || st.codec !== i.codec || st.fps !== i.fps)
         return false;
     var t = new Date(st.time);
     if (!isNaN(t.getTime()) && (Date.now() - t.getTime()) > 7 * 24 * 3600 * 1000)
@@ -49,12 +64,21 @@ function storedValid(i) {
     return true;
 }
 
-// True when a lowered value is stored for this place (valid or not): "Forget" makes sense.
+// The button that forgets the stored value says what the next stream asks for then.
+function forgetText(settings, loc) {
+    return settings ? qsTranslate("AbrText", "Start over at %1 Mbps").arg(mbps(startKbps(loc, info(settings, loc).cap))) : "";
+}
+
+// True when a value below the maximum is stored for this place (valid or not): starting over makes sense.
 function hasStored(settings, loc) {
     if (!settings)
         return false;
-    var st = info(settings, loc).state;
-    return !!st && st.kbps > 0;
+    var i = info(settings, loc);
+    return i.state.kbps > 0 && !provenAtCap(i);
+}
+
+function raisedFromStart(state) {
+    return String(state.reason || "").indexOf("raised after") === 0;
 }
 
 function capText(cap) {
@@ -78,6 +102,9 @@ function status(settings, loc) {
     if (!(i.cap > 0))
         return qsTranslate("AbrText", "On, but it needs a fixed maximum bitrate to work.");
     if (storedValid(i)) {
+        if (raisedFromStart(i.state))
+            return qsTranslate("AbrText", "On. The last streams went well, so the next one asks for %1 Mbps, on the way up to your maximum of %2 Mbps.")
+                .arg(mbps(i.state.kbps)).arg(mbps(i.cap));
         var s = qsTranslate("AbrText", "Lowered to %1 Mbps on %2: %3.")
             .arg(mbps(i.state.kbps)).arg(shortDate(i.state.time) || qsTranslate("AbrText", "an earlier stream"))
             .arg(i.state.reason || qsTranslate("AbrText", "repeated packet loss"));
@@ -86,9 +113,13 @@ function status(settings, loc) {
                 .arg(Math.round(last.peakMbps));
         return s;
     }
+    var start = startKbps(loc, i.cap);
     if (hasStored(settings, loc))
-        return qsTranslate("AbrText", "A lowered value (%1 Mbps) is stored, but your maximum, codec or frame rate changed since, so the next stream asks for the maximum %2 Mbps.")
-            .arg(mbps(i.state.kbps)).arg(mbps(i.cap));
+        return qsTranslate("AbrText", "A value (%1 Mbps) is stored, but it is over a week old or your maximum, codec or frame rate changed since, so the next stream asks for %2 Mbps.")
+            .arg(mbps(i.state.kbps)).arg(mbps(start));
+    if (start < i.cap && !provenAtCap(i))
+        return qsTranslate("AbrText", "On. The next stream starts at %1 Mbps, because the line is not known yet. Each stream of 2 minutes or more without trouble asks for more, up to your maximum of %2 Mbps.")
+            .arg(mbps(start)).arg(mbps(i.cap));
     if (!hasLast)
         return qsTranslate("AbrText", "On. No stream measured yet; the next stream asks for the maximum %1 Mbps.").arg(mbps(i.cap));
     // Nothing stored from here on: the next stream asks for the maximum. Say why, from what the last
@@ -123,18 +154,24 @@ function status(settings, loc) {
     return qsTranslate("AbrText", "On. The next stream asks for the maximum %1 Mbps.").arg(max);
 }
 
-// One line for the in-stream panel, e.g. "Away: asking 85 of 100 Mbps (lowered 6 Dec)".
+// One line for the in-stream panel, below what the running stream asks for,
+// e.g. "Next stream (Away): asks for 85 of 100 Mbps (lowered 6 Dec)".
 function shortStatus(settings, loc) {
     if (!settings)
         return "";
     var i = info(settings, loc);
     var place = isHome(loc) ? qsTranslate("AbrText", "Home") : qsTranslate("AbrText", "Away");
     if (!(i.cap > 0))
-        return qsTranslate("AbrText", "%1: automatic bitrate").arg(place);
+        return qsTranslate("AbrText", "Next stream (%1): automatic bitrate").arg(place);
     if (!i.on)
-        return qsTranslate("AbrText", "%1: adaptive bitrate off, asking the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
+        return qsTranslate("AbrText", "Next stream (%1): adaptive bitrate off, asks for the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
+    if (storedValid(i) && raisedFromStart(i.state))
+        return qsTranslate("AbrText", "Next stream (%1): asks for %2 of %3 Mbps").arg(place).arg(mbps(i.state.kbps)).arg(mbps(i.cap));
     if (storedValid(i))
-        return qsTranslate("AbrText", "%1: asking %2 of %3 Mbps (lowered %4)").arg(place).arg(mbps(i.state.kbps))
+        return qsTranslate("AbrText", "Next stream (%1): asks for %2 of %3 Mbps (lowered %4)").arg(place).arg(mbps(i.state.kbps))
             .arg(mbps(i.cap)).arg(shortDate(i.state.time));
-    return qsTranslate("AbrText", "%1: asking the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
+    var start = startKbps(loc, i.cap);
+    if (start < i.cap && !provenAtCap(i))
+        return qsTranslate("AbrText", "Next stream (%1): asks for %2 of %3 Mbps").arg(place).arg(mbps(start)).arg(mbps(i.cap));
+    return qsTranslate("AbrText", "Next stream (%1): asks for the maximum %2 Mbps").arg(place).arg(mbps(i.cap));
 }

@@ -9,6 +9,10 @@
 // never do. A session lowers the next request only after repeated loss episodes that happened while the stream
 // was busy (high bitrate), or on heavy loss; clean sessions step a lowered value back up by 30 % each until it
 // reaches the maximum.
+//
+// Away from home nothing is known about the line before the first stream, and a player whose picture breaks up quits
+// before anything is learned. So Away starts at AbrStartKbps and works its way up, and heavy loss right after the
+// start counts in a stream that was ended early.
 
 #include <QtGlobal>
 #include <QDateTime>
@@ -26,6 +30,7 @@ struct AbrSample
 struct AbrInputs
 {
 	QVector<AbrSample> s; // counted samples only (startup, final tail and empty seconds already removed)
+	QVector<AbrSample> early; // from the startup, only used for heavy loss in a short stream
 	unsigned cap_kbps = 0, used_kbps = 0;
 };
 
@@ -41,11 +46,39 @@ struct AbrDecision
 AbrDecision AbrEvaluate(const AbrInputs &in);
 
 /**
+ * What to ask for when nothing is stored for this place.
+ */
+unsigned AbrStartKbps(bool remote, unsigned cap_kbps);
+
+/**
  * False for a one-second interval whose lost count cannot be real (e.g. about 2^64 after the 16-bit packet
  * sequence number wrapped in the library's packet stats). The sampler treats it like a restart: new baseline,
  * no sample.
  */
 bool AbrIntervalPlausible(quint64 d_rx, quint64 d_lost);
+
+// Adaptive bitrate sampler: one tick per second (QmlBackend::abr_timer, from the first decoded frame). Each tick
+// turns the session's packet totals into one sample; the first 15 samples (startup, IDR, display mode switch),
+// the last 5 before quit and seconds without any packets are not counted. A total that goes down (the stream
+// connection restarted) only sets a new baseline.
+struct AbrSampler
+{
+	static constexpr int kSkipFirst = 15;
+	static constexpr int kSkipEarly = 3; // of those, not even kept in early
+	static constexpr int kDropLast = 5;
+	QVector<AbrSample> counted;
+	QVector<AbrSample> early; // the rest of the first kSkipFirst, only of the first connection
+	bool early_done = false;
+	QVector<AbrSample> tail;
+	quint64 last_rx = 0, last_lost = 0;
+	bool have_base = false;
+	int seen = 0;
+	void reset();
+	// The connection was lost and another one follows: what was measured around the loss is not counted, and the
+	// next connection has a startup of its own.
+	void interrupted();
+	void tick(quint64 rx, quint64 lost, int fec, double mbps);
+};
 
 // "lowered" / "raised" / "cleared" / "unchanged"
 QString AbrKindName(AbrDecision::Kind kind);

@@ -6,6 +6,8 @@ import org.streetpea.chiaking
 
 import "ui"
 import "ui/StreamProfiles.js" as StreamProfiles
+import "ui/Privacy.js" as Privacy
+import "ui/RouteText.js" as RouteText
 import "controls" as C
 
 // Home screen: header (app name + status, account, Add console, settings, quit), a compact row of
@@ -22,6 +24,7 @@ Pane {
     focusPolicy: Qt.NoFocus
 
     readonly property bool signedIn: Chiaki.psnSignedIn
+    readonly property string onlineId: Privacy.onlineId(Chiaki.psnOnlineId, Chiaki.settings.streamerMode)
     // product name from the build (CHIAKI_APP_DISPLAY_NAME via Chiaki.caps), never hard-coded
     readonly property string appName: Chiaki.caps.appName || Qt.application.displayName
     readonly property int readyCount: {
@@ -202,6 +205,7 @@ Pane {
             return;
         grid.currentIndex = index;
         cardMenu.host = h;
+        cardMenu.routes = h.registered ? Chiaki.connectRoutes(h.hostId) : null;
         const anchor = anchorItem || (grid.currentItem ? grid.currentItem : grid);
         cardMenu.parent = anchor;
         cardMenu.x = anchorItem ? anchor.width - cardMenu.width : Math.round((anchor.width - cardMenu.width) / 2);
@@ -230,7 +234,7 @@ Pane {
 
     // ---------------- focus ----------------
     readonly property var headerItems: [accountButton, addButton, settingsButton, quitButton]
-    readonly property var toolbarItems: [qualityButton, discoveryButton, hiddenButton]
+    readonly property var toolbarItems: [qualityButton, hiddenButton]
 
     function focusDefault() {
         if (hostModel.count > 0) {
@@ -357,7 +361,7 @@ Pane {
                     text: {
                         const parts = [];
                         if (home.signedIn)
-                            parts.push(Chiaki.psnOnlineId ? qsTr("Signed in as %1").arg(Chiaki.psnOnlineId) : qsTr("Signed in to PlayStation"));
+                            parts.push(home.onlineId ? qsTr("Signed in as %1").arg(home.onlineId) : qsTr("Signed in to PlayStation"));
                         else
                             parts.push(qsTr("Not signed in"));
                         if (hostModel.count === 0)
@@ -376,7 +380,7 @@ Pane {
             id: accountButton
             kind: "secondary"
             icon.source: "qrc:/icons/account.svg"
-            text: home.signedIn ? (Chiaki.psnOnlineId || qsTr("Signed in")) : qsTr("Sign in")
+            text: home.signedIn ? (home.onlineId || qsTr("Signed in")) : qsTr("Sign in")
             Layout.maximumWidth: Math.round(260 * Theme.s)
             onClicked: root.showSettings("account")
             Keys.onLeftPressed: home.stepInRow(home.headerItems, accountButton, -1)
@@ -512,29 +516,13 @@ Pane {
             dot: !Chiaki.discoveryActive
             strong: false
             pixelSize: Theme.fontSmall
-            text: Chiaki.discoveryActive ? qsTr("Searching the local network…")
-                                         : (Chiaki.discoveryEnabled ? qsTr("Search paused") : qsTr("Automatic search is off"))
+            text: Chiaki.discoveryActive ? qsTr("Searching the local network…") : qsTr("Search paused")
         }
         Spinner {
             Layout.alignment: Qt.AlignVCenter
             size: Math.round(20 * Theme.s)
             running: Chiaki.discoveryActive
             visible: running
-        }
-
-        AppButton {
-            id: discoveryButton
-            kind: "tertiary"
-            text: Chiaki.discoveryEnabled ? qsTr("Turn off") : qsTr("Turn on")
-            onClicked: Chiaki.discoveryEnabled = !Chiaki.discoveryEnabled
-            Keys.onLeftPressed: home.stepInRow(home.toolbarItems, discoveryButton, -1)
-            Keys.onRightPressed: home.stepInRow(home.toolbarItems, discoveryButton, 1)
-            Keys.onUpPressed: home.focusRow(home.headerItems, 1)
-            Keys.onDownPressed: home.focusBelowToolbar()
-            Keys.onEscapePressed: home.focusDefault()
-            ToolTip.visible: hovered
-            ToolTip.delay: 600
-            ToolTip.text: qsTr("Look for consoles on this network automatically")
         }
 
         Item { Layout.fillWidth: true }
@@ -806,6 +794,7 @@ Pane {
     AppMenu {
         id: cardMenu
         property var host: null
+        property var routes: null // Chiaki.connectRoutes() of host, read when the menu opens
         readonly property bool hasHost: host !== null
         modal: true
 
@@ -828,8 +817,43 @@ Pane {
             onTriggered: home.primaryAction(cardMenu.host)
         }
         AppMenuItem {
+            text: RouteText.psnText(cardMenu.routes)
+            readonly property bool shown: text !== ""
+            visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
+            height: shown ? implicitHeight : 0
+            onTriggered: {
+                if (cardMenu.routes.psn === "signIn")
+                    root.showSignIn("settings");
+                else
+                    Chiaki.connectToHostVia(cardMenu.host.hostId, "psn");
+            }
+        }
+        AppMenuItem {
+            text: RouteText.addressText(cardMenu.routes)
+            readonly property bool shown: text !== ""
+            visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
+            height: shown ? implicitHeight : 0
+            onTriggered: Chiaki.connectToHostVia(cardMenu.host.hostId, "address")
+        }
+        AppMenuItem {
+            text: RouteText.tailscaleText(cardMenu.routes)
+            readonly property bool shown: text !== ""
+            visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
+            height: shown ? implicitHeight : 0
+            onTriggered: {
+                if (cardMenu.routes.tailscale === "off")
+                    Chiaki.openTailscale();
+                else
+                    root.showAddConsole({ startStep: "pick", initialFocus: "ip" });
+            }
+        }
+        AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canWake
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: qsTr("Wake up")
             onTriggered: home.wakeAction(cardMenu.host)
@@ -837,6 +861,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.registered
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: cardMenu.hasHost && cardMenu.host.consolePinSet ? qsTr("Change login passcode…") : qsTr("Login passcode…")
             onTriggered: root.showConsolePin(cardMenu.host.hostId)
@@ -848,6 +873,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: home.steamShortcutAvailable
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: qsTr("Create Steam shortcut…")
             onTriggered: root.showSteamShortcutDialog(false)
@@ -859,6 +885,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canHide && !cardMenu.host.canDelete
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             text: qsTr("Hide console…")
             onTriggered: home.removeAction(cardMenu.host)
@@ -866,6 +893,7 @@ Pane {
         AppMenuItem {
             readonly property bool shown: cardMenu.hasHost && cardMenu.host.canDelete
             visible: shown
+            enabled: shown // else the arrow keys stop on the hidden row
             height: shown ? implicitHeight : 0
             danger: true
             text: cardMenu.hasHost && cardMenu.host.registered ? qsTr("Delete console…") : qsTr("Remove saved address…")

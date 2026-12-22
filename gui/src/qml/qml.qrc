@@ -10,9 +10,6 @@
     <file>DialogView.qml</file>
     <file>SteamShortcutDialog.qml</file>
     <file>SettingsDialog.qml</file>
-    <file>DisplaySettingsDialog.qml</file>
-    <file>PlaceboSettingsDialog.qml</file>
-    <file>PlaceboColorMappingDialog.qml</file>
     <file>ProfileDialog.qml</file>
     <file>ConsolePinDialog.qml</file>
     <file>PSNTokenDialog.qml</file>
@@ -53,8 +50,10 @@
     <file>ui/LocationBadge.qml</file>
     <file>ui/ExpertSection.qml</file>
     <file>ui/AbrText.js</file>
+    <file>ui/RouteText.js</file>
     <file>ui/SettingText.js</file>
     <file>ui/FocusNav.js</file>
+    <file>ui/Privacy.js</file>
     <file>ui/Icon.qml</file>
     <file>ui/FocusRing.qml</file>
     <file>ui/AppSwitch.qml</file>
@@ -67,6 +66,7 @@
     <file>ui/AppMenuSeparator.qml</file>
     <file>ui/Chip.qml</file>
     <file>ui/Elevation.qml</file>
+    <file>ui/HdrBrightnessCombo.qml</file>
     <file>settings/StreamPage.qml</file>
     <file>settings/PicturePage.qml</file>
     <file>settings/SoundPage.qml</file>
@@ -83,5 +83,6 @@
     <file>stream/TopHoverBar.qml</file>
     <file>stream/Sparkline.qml</file>
     <file>stream/Ps5TextInput.qml</file>
+    <file>stream/ConnectionState.js</file>
   </qresource>
 </RCC>

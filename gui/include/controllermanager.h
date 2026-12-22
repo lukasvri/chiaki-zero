@@ -33,8 +33,6 @@ class ControllerManager : public QObject
 #endif
 		QMap<int, Controller *> open_controllers;
 		bool creating_controller_mapping;
-		bool joystick_allow_background_events;
-		bool is_app_active;
 		bool moved;
 		uint8_t dualsense_intensity;
 		QTimer *poll_timer = nullptr;
@@ -57,8 +55,6 @@ class ControllerManager : public QObject
 		ControllerManager(QObject *parent = nullptr);
 		~ControllerManager();
 		void SetButtonsByPos();
-		void SetAllowJoystickBackgroundEvents(bool enabled);
-		void SetIsAppActive(bool active);
 		// While a stream session runs: 2 ms precise controller poll and the [input] poll statistics.
 		// Otherwise upstream's 4 ms poll (fewer wake-ups in the menus).
 		void SetStreamActive(bool active);
@@ -72,6 +68,8 @@ class ControllerManager : public QObject
 		void AvailableControllersUpdated();
 		void ControllerMoved();
 		void AudioOutputDeviceAdded(const QString &name);
+		// An output device this app had open is gone. id: its SDL_AudioDeviceID
+		void AudioOutputDeviceRemoved(quint32 id);
 };
 
 class Controller : public QObject
@@ -107,7 +105,6 @@ class Controller : public QObject
 		bool is_steam_virtual_unmasked;
 		bool is_dualsense_edge;
 		bool has_led;
-		bool micbutton_push;
 		uint16_t firmware_version;
 		bool batch_state_dirty = false;
 		bool batch_discrete_dirty = false;

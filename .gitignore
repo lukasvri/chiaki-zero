@@ -21,7 +21,6 @@ appdir
 /sdl2-*
 /protoc*
 /openssl*
-scripts/chiaki-ng.iss
 scripts/Output
 .vs
 CMakeSettings.json
@@ -41,10 +40,13 @@ chiaki.conf
 site/
 
 # Dependency sources and deploy output created by scripts/build-sdl2-compat.sh,
-# scripts/build-hidapi.sh and scripts/deploy-windows-msys2.sh
+# scripts/build-hidapi.sh, scripts/deploy-windows-msys2.sh, scripts/package-windows-x64.sh and scripts/chiaki-zero.iss
 /SDL3-*
 /hidapi/
 /chiaki-ng-Win/
+/Chiaki-Zero-Windows-x64/
+/Chiaki-Zero-Windows-x64.zip
+/Chiaki-Zero-Setup.exe
 /*.tar.gz
 
 # Local agent / editor state

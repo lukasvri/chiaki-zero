@@ -53,6 +53,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_ffmpeg_decoder_init(ChiakiFfmpegDecoder *de
 	decoder->synthetic_candidate_duration_us = decoder->synthetic_frame_duration_us;
 	decoder->synthetic_last_sample_time_us = 0;
 	decoder->synthetic_candidate_count = 0;
+	decoder->synthetic_interrupted = false;
 	decoder->content_size_ema = 0.0;
 	decoder->content_win_start_us = 0;
 	decoder->content_frames = 0;
@@ -232,6 +233,12 @@ CHIAKI_EXPORT bool chiaki_ffmpeg_decoder_video_sample_cb(uint8_t *buf, size_t bu
 	}
 	decoder->frames_lost += frames_lost;
 	decoder->frame_recovered = frame_recovered;
+	if(decoder->synthetic_interrupted)
+	{
+		decoder->synthetic_interrupted = false;
+		if(decoder->synthetic_last_sample_time_us)
+			decoder->synthetic_packet_pts += now_us - decoder->synthetic_last_sample_time_us;
+	}
 	if(decoder->synthetic_last_sample_time_us)
 	{
 		double observed_duration_us = (double)(now_us - decoder->synthetic_last_sample_time_us);
@@ -336,6 +343,13 @@ hell:
 	av_packet_unref(packet);
 	chiaki_mutex_unlock(&decoder->mutex);
 	return false;
+}
+
+CHIAKI_EXPORT void chiaki_ffmpeg_decoder_stream_interrupted(ChiakiFfmpegDecoder *decoder)
+{
+	chiaki_mutex_lock(&decoder->mutex);
+	decoder->synthetic_interrupted = true;
+	chiaki_mutex_unlock(&decoder->mutex);
 }
 
 CHIAKI_EXPORT ChiakiFfmpegFrame chiaki_ffmpeg_decoder_pull_frame(ChiakiFfmpegDecoder *decoder, int32_t *frames_lost)

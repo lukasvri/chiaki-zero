@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include <settings.h>
+#include "kbmbindings.h"
+#include "vibration.h"
 #include <SDL.h>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
@@ -14,8 +17,10 @@
 #include <chiaki/config.h>
 #include <chiaki/launchspec.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <QStandardPaths>
 #include <QUdpSocket>
 #include <QTemporaryDir>
@@ -40,55 +45,58 @@ QString ExperimentFilePath()
 	return dir + QStringLiteral("/chiaki_exp.txt");
 }
 
+static const char *const test_store_org = "ChiakiSelfTest";
+
+bool InTestStore()
+{
+	const QByteArray v = qgetenv("CHIAKI_TEST_STORE");
+	return !v.isEmpty() && v != "0";
+}
+
+bool PrepareTestStore()
+{
+	const QString org = QLatin1String(test_store_org);
+	if(QCoreApplication::organizationName() != org || ExperimentFilePath().isEmpty())
+		return false;
+	// The app restarts itself in some cases; the new process keeps what the first one stored
+	if(qgetenv("CHIAKI_TEST_STORE") != "1")
+		return true;
+	qputenv("CHIAKI_TEST_STORE", "kept");
+	const QString app = QCoreApplication::applicationName();
+	QStringList sets = { app };
+	{
+		QSettings store(org, app);
+		const int count = store.beginReadArray("profiles");
+		for(int i = 0; i < count; i++)
+		{
+			store.setArrayIndex(i);
+			sets.append(app + QLatin1Char('-') + store.value("settings/profile_name").toString());
+		}
+		store.endArray();
+	}
+	for(const QString &set : sets)
+		QSettings(org, set).clear();
+	for(const auto location : { QStandardPaths::AppDataLocation, QStandardPaths::AppLocalDataLocation,
+		QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation })
+	{
+		const QString path = QStandardPaths::writableLocation(location);
+		if(path.contains(org) && !QDir(path).removeRecursively())
+			return false;
+	}
+	const QString seed = qEnvironmentVariable("CHIAKI_TEST_SETTINGS");
+	if(seed.isEmpty())
+		return true;
+	if(!QFileInfo::exists(seed))
+		return false;
+	QSettings store(org, app);
+	const QSettings from(seed, QSettings::IniFormat);
+	for(const QString &key : from.allKeys())
+		store.setValue(key, from.value(key));
+	store.sync();
+	return from.status() == QSettings::NoError && store.status() == QSettings::NoError;
+}
+
 #define SETTINGS_VERSION 2
-static const int PORT_GUESS_COUNT_DEFAULT = 75;
-static const int PORT_GUESS_SOCKS_DEFAULT = 250;
-
-static const QMap<PlaceboFrameMixer, QString> placebo_frame_mixer_values = {
-	{ PlaceboFrameMixer::None, "none" },
-	{ PlaceboFrameMixer::Oversample, "oversample" },
-	{ PlaceboFrameMixer::Hermite, "hermite" },
-	{ PlaceboFrameMixer::Linear, "linear" },
-	{ PlaceboFrameMixer::Cubic, "cubic" },
-};
-
-static const PlaceboFrameMixer placebo_frame_mixer_default = PlaceboFrameMixer::None;
-
-static const QMap<QString, PlaceboFrameMixer> placebo_frame_mixer_lookup = {
-	{ "none", PlaceboFrameMixer::None },
-	{ "oversample", PlaceboFrameMixer::Oversample },
-	{ "hermite", PlaceboFrameMixer::Hermite },
-	{ "linear", PlaceboFrameMixer::Linear },
-	{ "cubic", PlaceboFrameMixer::Cubic },
-};
-
-static const QMap<PlaceboDeinterlacePreset, QString> placebo_deinterlace_preset_values = {
-	{ PlaceboDeinterlacePreset::Default, "default" },
-};
-
-static const PlaceboDeinterlacePreset placebo_deinterlace_preset_default = PlaceboDeinterlacePreset::Default;
-
-static const QMap<QString, PlaceboDeinterlacePreset> placebo_deinterlace_preset_lookup = {
-	{ "default", PlaceboDeinterlacePreset::Default },
-};
-
-static const QMap<PlaceboDeinterlaceAlgorithm, QString> placebo_deinterlace_algo_values = {
-	{ PlaceboDeinterlaceAlgorithm::Weave, "weave" },
-	{ PlaceboDeinterlaceAlgorithm::Bob, "bob" },
-	{ PlaceboDeinterlaceAlgorithm::Yadif, "yadif" },
-	{ PlaceboDeinterlaceAlgorithm::Bwdif, "bwdif" },
-};
-
-static const PlaceboDeinterlaceAlgorithm placebo_deinterlace_algo_default = PlaceboDeinterlaceAlgorithm::Yadif;
-
-static const QMap<QString, PlaceboDeinterlaceAlgorithm> placebo_deinterlace_algo_lookup = {
-	{ "weave", PlaceboDeinterlaceAlgorithm::Weave },
-	{ "bob", PlaceboDeinterlaceAlgorithm::Bob },
-	{ "yadif", PlaceboDeinterlaceAlgorithm::Yadif },
-	{ "bwdif", PlaceboDeinterlaceAlgorithm::Bwdif },
-};
-
-static const QString frame_mixer_key = QStringLiteral("settings/placebo_frame_mixer");
 
 static void MigrateSettingsTo2(QSettings *settings)
 {
@@ -152,69 +160,6 @@ static void MigrateSettings(QSettings *settings)
 				break;
 		}
 	}
-}
-
-static void InitializePlaceboSettings(QSettings *settings)
-{
-	if(settings->contains("placebo_settings/version"))
-		return;
-	settings->beginGroup("placebo_settings");
-	settings->setValue("version", "0");
-	settings->setValue("upscaler", "ewa_lanczos");
-	settings->setValue("deinterlace", "no");
-	settings->setValue("deinterlace_preset", "default");
-	settings->setValue("deinterlace_algo", "yadif");
-	settings->setValue("deinterlace_skip_spatial", "no");
-	settings->setValue("deband", "yes");
-	settings->setValue("peak_detect_preset", "high_quality");
-	settings->setValue("color_map_preset", "high_quality");
-	settings->setValue("contrast_recovery", 0.3);
-	settings->setValue("peak_percentile", 99.995);
-	settings->endGroup();
-}
-
-static void MigrateLegacyFrameMixerSetting(QSettings *settings, QSettings *placebo_settings,
-                                           const QStringList *profiles = nullptr, bool allowOverwrite = false)
-{
-	if (!settings || !placebo_settings)
-		return;
-	if (settings->contains(frame_mixer_key) && !allowOverwrite)
-		return;
-
-	placebo_settings->beginGroup("placebo_settings");
-	if (!placebo_settings->contains("frame_mixer")) {
-		placebo_settings->endGroup();
-		return;
-	}
-	const QString legacy = placebo_settings->value("frame_mixer").toString().trimmed().toLower();
-	if (legacy.isEmpty()) {
-		placebo_settings->endGroup();
-		return;
-	}
-	const auto it = placebo_frame_mixer_lookup.constFind(legacy);
-	if (it == placebo_frame_mixer_lookup.constEnd()) {
-		placebo_settings->endGroup();
-		return;
-	}
-	const QString mapped = placebo_frame_mixer_values[it.value()];
-
-	auto apply_frame_mixer = [&](QSettings &target) {
-		if (!allowOverwrite && target.contains(frame_mixer_key))
-			return;
-		target.setValue(frame_mixer_key, mapped);
-	};
-
-	apply_frame_mixer(*settings);
-	if (profiles) {
-		for (const QString &profile : *profiles) {
-			QSettings profile_settings(QCoreApplication::organizationName(),
-			                           QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), profile));
-			apply_frame_mixer(profile_settings);
-		}
-	}
-
-	placebo_settings->remove("frame_mixer");
-	placebo_settings->endGroup();
 }
 
 static void MigrateVideoProfile(QSettings *settings)
@@ -440,8 +385,7 @@ static int MigrateHomeAway(QSettings *s)
 	if(profile_written && !s->contains("settings/home_away_notice_shown"))
 	{
 		++writes;
-		s->setValue("settings/home_away_notice_shown", !any_custom);
-		CHIAKI_LOGI(NULL, "Settings migration: earlier-settings notice %s", any_custom ? "pending" : "not needed");
+		s->setValue("settings/home_away_notice_shown", !any_custom); // only older versions show the notice
 	}
 	if(!s->contains("settings/location_mode"))
 	{
@@ -482,8 +426,7 @@ static int MigrateKbmOffDefault(QSettings *s)
 Settings::Settings(const QString &conf, QObject *parent) : QObject(parent),
 	time_format("yyyy-MM-dd HH:mm:ss t"),
 	settings(QCoreApplication::organizationName(), conf.isEmpty() ? QCoreApplication::applicationName() : QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), conf)),
-	default_settings(QCoreApplication::organizationName(), QCoreApplication::applicationName()),
-	placebo_settings(QCoreApplication::organizationName(), QStringLiteral("pl_render_params"))
+	default_settings(QCoreApplication::organizationName(), QCoreApplication::applicationName())
 {
 	settings.setFallbacksEnabled(false);
 	MigrateSettings(&settings);
@@ -503,8 +446,6 @@ Settings::Settings(const QString &conf, QObject *parent) : QObject(parent),
 	MigrateHomeAway(&default_settings);
 	default_settings.setValue("version", SETTINGS_VERSION);
 	LoadProfiles();
-	InitializePlaceboSettings(&placebo_settings);
-	MigrateLegacyFrameMixerSetting(&settings, &placebo_settings, &profiles);
 }
 
 QString Settings::LocationModeName(int mode)
@@ -577,21 +518,31 @@ bool Settings::ResolveLocation(const QString &duid, const QString &host, QString
 {
 	const int mode = GetLocationMode();
 	QString source;
-	if(mode == 0 && duid.isEmpty() && IsLocalAddress(host))
-	{
-		// A subnet router preserves the console's LAN address. Ask the OS which
-		// source address it would use. UDP connect sends no discovery or wake packet.
-		const QHostAddress destination(host.trimmed());
-		if(!destination.isNull())
-		{
-			QUdpSocket route;
-			route.setProxy(QNetworkProxy::NoProxy);
-			route.connectToHost(destination, 9302);
-			if(route.state() == QAbstractSocket::ConnectedState)
-				source = route.localAddress().toString();
-		}
-	}
+	if(mode == 0 && duid.isEmpty())
+		source = RouteSource(host);
 	return ResolveLocationFor(mode, duid, host, reason, source);
+}
+
+QString Settings::RouteSource(const QString &host)
+{
+	if(!IsLocalAddress(host))
+		return QString();
+	// A subnet router preserves the console's LAN address. Ask the OS which
+	// source address it would use. UDP connect sends no discovery or wake packet.
+	const QHostAddress destination(host.trimmed());
+	if(destination.isNull())
+		return QString();
+	QUdpSocket route;
+	route.setProxy(QNetworkProxy::NoProxy);
+	route.connectToHost(destination, 9302);
+	return route.state() == QAbstractSocket::ConnectedState ? route.localAddress().toString() : QString();
+}
+
+QString Settings::RouteKind(const QString &host, const QString &source)
+{
+	QString kind;
+	ResolveLocationFor(0, QString(), host, &kind, source);
+	return kind;
 }
 
 bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason, const QString &source)
@@ -635,52 +586,587 @@ bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &
 
 static bool StreamProfileTableMatchesUi();
 
-bool Settings::IntelVulkanDecodeChoice(int effective_mode, bool exp_set, bool failed_before, QString *reason)
+bool Settings::IntelVulkanDecodeChoice(const char *override_value, bool failed_before, QString *reason)
 {
-	bool use = false;
+	const bool set = override_value && *override_value;
+	const bool wanted = set && std::strtol(override_value, nullptr, 10) != 0;
 	QString why;
-	if(exp_set)
+	if(failed_before)
 	{
-		use = effective_mode == 1;
-		why = QStringLiteral("CHIAKI_VK_DECODE=%1").arg(use ? 1 : 0);
-	}
-	else if(effective_mode == 1)
-	{
-		use = true;
-		why = QStringLiteral("Vulkan decode set to always");
-	}
-	else if(effective_mode == 2)
-		why = QStringLiteral("Vulkan decode set to never");
-	else if(failed_before)
 		why = QStringLiteral("Vulkan decode lost the GPU device in an earlier session");
+		if(wanted)
+			why += QStringLiteral(", CHIAKI_VK_DECODE=1 is ignored (choose Vulkan as the video decoder to try it again)");
+	}
+	else if(set)
+		why = QStringLiteral("CHIAKI_VK_DECODE=%1").arg(wanted ? 1 : 0);
 	else
 		why = QStringLiteral("default (Direct3D 11 decode + Vulkan bridge; Vulkan decode lost the device on Intel's Windows driver)");
 	if(reason)
 		*reason = why;
-	return use;
+	return wanted && !failed_before;
 }
 
 bool Settings::DecoderSelfTest()
 {
-	struct Case { int mode; bool exp; bool failed; bool want; const char *name; };
+	struct Case { const char *exp; bool failed; bool want; const char *name; };
 	const Case cases[] = {
-		{ 0, false, false, false, "automatic -> d3d11va" },
-		{ 0, false, true, false, "automatic after failure -> d3d11va" },
-		{ 1, false, false, true, "always -> vulkan" },
-		{ 1, false, true, true, "always wins over earlier failure" },
-		{ 2, false, false, false, "never -> d3d11va" },
-		{ 1, true, false, true, "CHIAKI_VK_DECODE=1 -> vulkan" },
-		{ 2, true, false, false, "CHIAKI_VK_DECODE=0 -> d3d11va" },
+		{ nullptr, false, false, "default -> d3d11va" },
+		{ nullptr, true, false, "default after failure -> d3d11va" },
+		{ "", false, false, "empty CHIAKI_VK_DECODE -> d3d11va" },
+		{ "1", false, true, "CHIAKI_VK_DECODE=1 -> vulkan" },
+		{ "0", false, false, "CHIAKI_VK_DECODE=0 -> d3d11va" },
+		// The app restarts itself after the loss: it must not decode with Vulkan again
+		{ "1", true, false, "CHIAKI_VK_DECODE=1 after failure -> d3d11va" },
 	};
 	bool all = true;
 	for(const Case &c : cases)
 	{
 		QString why;
-		const bool got = IntelVulkanDecodeChoice(c.mode, c.exp, c.failed, &why);
+		const bool got = IntelVulkanDecodeChoice(c.exp, c.failed, &why);
 		const bool ok = got == c.want && !why.isEmpty();
 		all = all && ok;
 		CHIAKI_LOGI(NULL, "Decoder selftest %s: %s (%s)", c.name, ok ? "PASS" : "FAIL", qPrintable(why));
 	}
+	return all;
+}
+
+bool Settings::ImportSelfTest()
+{
+	bool all = true;
+	auto report = [&all](const char *name, bool ok) {
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Settings import selftest %s: %s", name, ok ? "PASS" : "FAIL");
+	};
+	QTemporaryDir dir;
+	if(!dir.isValid())
+		return false;
+	auto write = [&dir](const char *name, const QByteArray &content) {
+		const QString path = dir.filePath(QLatin1String(name));
+		QFile f(path);
+		if(f.open(QIODevice::WriteOnly))
+			f.write(content);
+		return path;
+	};
+	report("missing file", !IsSettingsExport(dir.filePath("missing.ini")));
+	report("empty file", !IsSettingsExport(write("empty.ini", "")));
+	report("other text", !IsSettingsExport(write("text.ini", "Dear diary,\n[today]\nversion=2\n")));
+	report("renderer export", !IsSettingsExport(write("placebo.ini", "[placebo_settings]\nversion=1\nupscaler=none\n")));
+	report("export of the default set", IsSettingsExport(write("default.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=\n")));
+	const QString couch = write("couch.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=Couch\n");
+	report("export of another set", IsSettingsExport(couch) && SettingsExportProfile(couch) == QLatin1String("Couch"));
+	report("export of an old version", IsSettingsExport(write("old.ini", "[General]\nversion=2\n\n[settings]\nfps_local_ps5=60\n")));
+	{
+		QSettings store(dir.filePath("store.ini"), QSettings::IniFormat);
+		store.setValue("version", 2);
+		store.setValue("settings/bitrate_local_ps5", 42000);
+		store.setValue("settings/blob", QByteArray("\x00\xff\x01", 3));
+		store.beginWriteArray("registered_hosts");
+		store.setArrayIndex(0);
+		store.setValue("server_nickname", "PS5");
+		store.endArray();
+		const QString path = dir.filePath("backup/new/before.ini"); // folders are created
+		const bool written = BackupSettings(&store, QStringLiteral("Couch"), path);
+		QSettings backup(path, QSettings::IniFormat);
+		bool same = backup.allKeys().size() == store.allKeys().size() + 1;
+		for(const QString &k : store.allKeys())
+			same = same && backup.value(k).toByteArray() == store.value(k).toByteArray();
+		report("backup is complete and importable", written && same && IsSettingsExport(path)
+			&& SettingsExportProfile(path) == QLatin1String("Couch"));
+		report("backup that cannot be written", !BackupSettings(&store, QString(), dir.filePath("empty.ini/x/before.ini")));
+	}
+	{
+		// A whole import, in a store of its own that is removed again
+		const QString org = QCoreApplication::organizationName(), app = QCoreApplication::applicationName();
+		QCoreApplication::setOrganizationName(QLatin1String(test_store_org));
+		QCoreApplication::setApplicationName(QStringLiteral("Import%1").arg(QCoreApplication::applicationPid()));
+		QStandardPaths::setTestModeEnabled(true);
+		const QString name = QCoreApplication::applicationName();
+		auto value = [&name](const QString &set, const char *key) {
+			QSettings s(QCoreApplication::organizationName(), set.isEmpty() ? name : name + QLatin1Char('-') + set);
+			s.setFallbacksEnabled(false);
+			return s.value(QLatin1String(key)).toInt();
+		};
+		QStringList backups;
+		{
+			// The set "Couch" is in use, the file belongs to the default set
+			Settings s(QStringLiteral("Couch"));
+			s.SetCurrentProfile(QStringLiteral("Couch"));
+			s.settings.setValue("settings/bitrate_local_ps5", 11000);
+			s.default_settings.setValue("settings/bitrate_local_ps5", 22000);
+			s.settings.sync();
+			s.default_settings.sync();
+			const QString file = write("import.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=\nbitrate_local_ps5=33000\n");
+			QString backup;
+			report("other files change nothing", !s.ImportSettings(dir.filePath("text.ini"), &backup) && backup.isEmpty()
+				&& value(QString(), "settings/bitrate_local_ps5") == 22000 && s.GetCurrentProfile() == QLatin1String("Couch"));
+			const bool ok = s.ImportSettings(file, &backup);
+			backups.append(backup);
+			report("import replaces the set of the file", ok && value(QString(), "settings/bitrate_local_ps5") == 33000);
+			report("import leaves the set in use alone", value(QStringLiteral("Couch"), "settings/bitrate_local_ps5") == 11000);
+			report("import keeps the list of sets", s.GetCurrentProfile().isEmpty() && value(QString(), "profiles/size") == 1);
+			QString again;
+			const bool undone = s.ImportSettings(backup, &again);
+			backups.append(again);
+			report("importing the backup undoes it", undone && value(QString(), "settings/bitrate_local_ps5") == 22000);
+		}
+		{
+			// Exports: one to share, one with consoles and sign-in for the player's own use
+			const QStringList secrets = { "TESTAUTH", "TESTREFRESH", "TESTACCOUNT", "TESTONLINEID", "TESTREGIST", "TESTRPKEY",
+				"TESTCONSOLE", "98127634", "198.51.100.7", "TESTHEADSET", "TESTMIC" };
+			ChiakiRegisteredHost console = {};
+			console.target = CHIAKI_TARGET_PS5_1;
+			strcpy(console.server_nickname, "TESTCONSOLE");
+			memcpy(console.server_mac, "\x02\x11\x22\x33\x44\x55", 6);
+			memcpy(console.rp_regist_key, "TESTREGIST", 10);
+			memcpy(console.rp_key, "TESTRPKEY1234567", 16);
+			console.console_pin = 98127634;
+			auto fill = [&](Settings &s, const QString &set) {
+				s.SetCurrentProfile(set);
+				s.AddRegisteredHost(RegisteredHost(console));
+				if(s.GetManualHosts().isEmpty())
+					s.SetManualHost(ManualHost(-1, QStringLiteral("198.51.100.7"), false, HostMAC()));
+				s.SetPsnAuthToken(QStringLiteral("TESTAUTH"));
+				s.SetPsnRefreshToken(QStringLiteral("TESTREFRESH"));
+				s.SetPsnAccountId(QStringLiteral("TESTACCOUNT"));
+				s.SetPsnOnlineId(QStringLiteral("TESTONLINEID"));
+				s.settings.setValue("settings/update_repo", "test/mine");
+				s.SetVulkanStartupPending(true);
+				s.SetIntelVkDecodeFailed(true);
+				s.SetUpdateLastCheck(1234567);
+				s.SetUpdateCheckOnStart(false);
+				s.SetUpdateNotifiedVersion(QStringLiteral("v7.7.7"));
+				s.SetAudioOutDevice(QStringLiteral("TESTHEADSET"));
+				s.SetAudioInDevice(QStringLiteral("TESTMIC"));
+				s.settings.setValue("settings/bitrate_local_ps5", 44000);
+				s.Sync();
+			};
+			auto raw = [](const QString &path) {
+				QFile f(path);
+				return f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()) : QString();
+			};
+			// Consoles, sign-in, audio devices, updater repository, state of this PC and set in use, read back from the store
+			auto kept = [&](const QString &set) {
+				Settings s(set);
+				const RegisteredHost host = s.GetRegisteredHost(HostMAC((const uint8_t *)console.server_mac));
+				return s.GetRegisteredHosts().size() == 1 && host.GetServerNickname() == QLatin1String("TESTCONSOLE")
+					&& host.GetRPRegistKey().startsWith("TESTREGIST") && s.GetManualHosts().size() == 1
+					&& s.GetPsnAuthToken() == QLatin1String("TESTAUTH") && s.GetPsnRefreshToken() == QLatin1String("TESTREFRESH")
+					&& s.settings.value("settings/update_repo").toString() == QLatin1String("test/mine") && s.GetVulkanStartupPending() && s.GetIntelVkDecodeFailed()
+					&& s.GetUpdateLastCheck() == 1234567 && !s.GetUpdateCheckOnStart() && s.GetUpdateNotifiedVersion() == QLatin1String("v7.7.7")
+					&& s.GetAudioOutDevice() == QLatin1String("TESTHEADSET") && s.GetAudioInDevice() == QLatin1String("TESTMIC")
+					&& s.GetCurrentProfile() == set;
+			};
+			const QString couch_set = QStringLiteral("Couch");
+			const QString file = dir.filePath("export.ini"), full = dir.filePath("full.ini");
+			for(const QString &set : { QString(), couch_set })
+			{
+				Settings s(set);
+				fill(s, set);
+				const bool wrote_full = s.ExportSettings(file, true) && s.ExportSettings(full, true);
+				bool all_in = true;
+				for(const QString &secret : secrets)
+					all_in = all_in && raw(file).contains(secret);
+				report("export with sign-in is complete", wrote_full && all_in && IsSettingsExport(file) && !SettingsExportWithoutPrivate(file)
+					&& SettingsExportProfile(file) == set);
+				report("export leaves out what belongs to this PC", !raw(file).contains(QLatin1String("vulkan_startup_pending"))
+					&& !raw(file).contains(QLatin1String("intel_vk_decode_failed")) && !raw(file).contains(QLatin1String("update_last_check"))
+					&& !raw(file).contains(QLatin1String("update_notified_version")) && !raw(file).contains(QLatin1String("update_check_on_start")));
+
+				// Over the full export, which must not shine through
+				const bool wrote = s.ExportSettings(file, false);
+				bool none_in = !raw(file).isEmpty();
+				for(const QString &secret : secrets)
+					none_in = none_in && !raw(file).contains(secret);
+				report("export to share has no keys, tokens or addresses", wrote && none_in);
+				report("export to share does not name sets or the updater's repository", !raw(file).contains(QLatin1String("this_profile"))
+					&& !raw(file).contains(couch_set) && !raw(file).contains(QLatin1String("update_repo")));
+				report("export to share can be imported", IsSettingsExport(file) && SettingsExportWithoutPrivate(file));
+				report("export that cannot be written", !s.ExportSettings(dir.filePath("empty.ini/x.ini"), false));
+			}
+			for(const QString &set : { QString(), couch_set })
+			{
+				// From another set, and with private keys someone added by hand
+				Settings s(set);
+				fill(s, set);
+				const QString shared = write("shared.ini", QByteArray("[General]\nversion=2\n\n[export]\nwithout_private=true\n\n"
+					"[registered_hosts]\nsize=0\n\n[settings]\nbitrate_local_ps5=33000\npsn_auth_token=OTHER\nvulkan_startup_pending=false\n"
+					"intel_vk_decode_failed=false\naudio_out_device=OTHER\naudio_in_device=OTHER\n"
+					"this_profile=") + (set.isEmpty() ? "Couch" : "") + "\n");
+				QString backup;
+				const bool ok = s.ImportSettings(shared, &backup);
+				backups.append(backup);
+				report("shared file goes into the set in use", ok && value(set, "settings/bitrate_local_ps5") == 33000);
+				report("shared file keeps consoles, sign-in and set", kept(set));
+			}
+			for(const char *line : { "update_repo=evil/repo\n", "\\update_repo=evil/repo\n", "\n[Settings]\nUpdate_Repo=evil/repo\n" })
+			{
+				Settings s((QString()));
+				fill(s, QString());
+				const QString evil = write("evil.ini", QByteArray("[General]\nversion=2\n\n[settings]\nthis_profile=\n") + line);
+				QString backup;
+				const bool ok = s.ImportSettings(evil, &backup);
+				backups.append(backup);
+				report("import does not redirect the updater", ok
+					&& Settings((QString())).settings.value("settings/update_repo").toString() == QLatin1String("test/mine"));
+			}
+			{
+				// Inside "Couch" the keys have other names, so this would replace its repository and remove its sign-in
+				Settings s(couch_set);
+				fill(s, couch_set);
+				s.SetCurrentProfile(QString());
+				for(const char *set : { "Couch\\\\settings", "Couch\\nsettings", "\\\\Couch" })
+				{
+					const QString evil = write("inside.ini", QByteArray("[General]\nversion=2\nupdate_repo=evil/repo\n\n[settings]\nthis_profile=") + set + "\n");
+					QString backup;
+					report("file of a set inside another set is refused", IsSettingsExport(evil) && !CanImport(evil)
+						&& !s.ImportSettings(evil, &backup) && backup.isEmpty());
+				}
+				s.SetCurrentProfile(couch_set);
+				report("the other set is untouched", kept(couch_set));
+				report("shared file and odd names", CanImport(write("shared.ini", "[General]\nversion=2\n\n[export]\nwithout_private=true\n\n"
+						"[settings]\nthis_profile=Couch\\\\settings\n"))
+					&& CanImport(write("odd.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=Living room (2) - TV\n")));
+			}
+			{
+				Settings s(couch_set);
+				fill(s, couch_set);
+				s.RemoveRegisteredHost(HostMAC((const uint8_t *)console.server_mac));
+				s.SetPsnAuthToken(QString());
+				s.SetPsnRefreshToken(QString());
+				s.settings.setValue("settings/bitrate_local_ps5", 11000);
+				s.Sync();
+				QString backup;
+				const bool ok = s.ImportSettings(full, &backup); // the last full export is the one of "Couch"
+				backups.append(backup);
+				report("export with sign-in restores consoles and sign-in", ok && kept(couch_set)
+					&& value(couch_set, "settings/bitrate_local_ps5") == 44000);
+			}
+		}
+		for(const QString &set : { name, name + QStringLiteral("-Couch") })
+			QSettings(QCoreApplication::organizationName(), set).clear();
+		for(const QString &backup : backups)
+		{
+			if(!backup.isEmpty() && QFile::remove(backup))
+				QDir().rmdir(QFileInfo(backup).absolutePath()); // only if empty
+		}
+		QStandardPaths::setTestModeEnabled(false);
+		QCoreApplication::setOrganizationName(org);
+		QCoreApplication::setApplicationName(app);
+	}
+	return all;
+}
+
+// The one strength against what the three of older versions did, written out as it was
+static bool VibrationSelfTest()
+{
+	bool all = true;
+	const struct { const char *name; uint32_t mul, div; bool on; } rumble[] = {
+		{ "Off", 1, 1, false }, { "Very weak", 1, 5, true }, { "Weak", 1, 2, true }, { "Normal", 1, 1, true },
+		{ "Strong", 2, 1, true }, { "Very Strong", 5, 1, true },
+	};
+	// Haptics to rumble motors, level after the gate
+	for(const auto &r : rumble)
+	{
+		const int percent = Vibration::FromOldSettings(1.0, 1.0, QLatin1String(r.name));
+		for(uint32_t level = 1; level <= 65535; level += 97)
+		{
+			uint32_t old_value = r.on ? qMin<uint32_t>(level * r.mul / r.div, UINT16_MAX) : 0;
+			if(old_value > 0 && old_value < 512)
+				old_value = 512;
+			if(r.mul == 5) // the slider ends at 400 %
+				old_value = qMax<uint32_t>(512, qMin<uint32_t>(level * 4, UINT16_MAX));
+			all = all && Vibration::RumbleFromHaptics(level, percent) == old_value;
+		}
+	}
+	// Haptics of a DualSense: Bluetooth played sample * gain * haptics, USB sample * haptics
+	for(double haptics : { 0.0, 0.25, 0.5, 1.0, 1.3, 2.0, 4.0 })
+	{
+		for(double gain : { 0.1, 0.5, 1.0, 1.7, 4.0 })
+		{
+			for(const auto &r : rumble)
+			{
+				const bool defaults = haptics == 1.0 && gain == 1.0;
+				if(defaults && r.mul != r.div)
+					continue; // the rumble strength decides, tested above
+				const double now = Vibration::FromOldSettings(haptics, gain, QLatin1String(r.name)) / 100.0;
+				if(defaults && !r.on)
+				{
+					all = all && now == 0.0;
+					continue;
+				}
+				const double old_bluetooth = qMin(gain * haptics, 4.0), old_usb = haptics;
+				all = all && qAbs(now - old_bluetooth) <= 0.005 + 1e-9;
+				if(gain == 1.0)
+					all = all && qAbs(now - old_usb) <= 0.005 + 1e-9;
+			}
+		}
+	}
+	// Rumble of the game itself was not scaled: the same at 100 %, nothing at 0 %, never above the end
+	for(int value = 0; value <= 255; value++)
+	{
+		for(float ps5 : { 1.0f, 0.5f, 0.25f })
+		{
+			const uint8_t old_value = value * ps5;
+			all = all && Vibration::GameRumble(value, ps5, 100) == old_value && Vibration::GameRumble(value, ps5, 0) == 0
+				&& Vibration::GameRumble(value, ps5, 400) == qMin(old_value * 4, 255);
+		}
+	}
+	return all && Vibration::RumbleFromHaptics(65535, 0) == 0;
+}
+
+bool Settings::FixedSettingsSelfTest()
+{
+	// One line per setting: the value an older version stored, and what the app has to do with it now
+	struct FixedCase
+	{
+		const char *name;
+		QByteArray stored; // lines of [settings]
+		std::function<bool(const Settings &)> ok;
+	};
+	struct Override
+	{
+		const char *name, *value;
+		std::function<bool(const Settings &)> ok;
+	};
+	const FixedCase fixed[] = {
+		{ "frame pacing is on", "frame_pacing=false", [](const Settings &s) { return s.GetEffectiveFramePacing(); } },
+		{ "pacer hold is automatic", "pacer_hold_us=5000", [](const Settings &s) { return s.GetEffectivePacerHoldUs() == 0; } },
+		{ "Smooth 30 to 60 is off", "smooth_frames=true", [](const Settings &s) { return !s.GetEffectiveSmoothFrames(); } },
+		{ "Intel Super Resolution is off", "intel_vsr_mode=2", [](const Settings &s) { return s.GetEffectiveIntelVsrMode() == 0; } },
+		{ "Intel noise reduction is off", "intel_denoise=40", [](const Settings &s) { return s.GetEffectiveIntelDenoise() == 0; } },
+		{ "Intel sharpening is off", "intel_sharpen=40", [](const Settings &s) { return s.GetEffectiveIntelSharpen() == 0; } },
+		{ "the detail filter is ZeroWave", "sharpen_mode=rcas", [](const Settings &s) { return s.GetEffectiveSharpenMode() == QLatin1String("zerowave"); } },
+		{ "the scaler is lanczos", "balanced_upscaler=ewa_lanczossharp", [](const Settings &s) { return s.GetEffectiveUpscaler() == QLatin1String("lanczos"); } },
+		{ "banding is removed", "balanced_deband=false", [](const Settings &s) { return s.GetEffectiveDeband(); } },
+		{ "chroma keeps chroma-from-luma", "balanced_chroma_lanczos=true", [](const Settings &s) { return !s.GetEffectiveChromaLanczos(); } },
+		{ "PS4 streams run at 60 fps", "fps_local_ps4=30\nfps_remote_ps4=30", [](const Settings &s) {
+			return s.GetVideoProfileLocalPS4().max_fps == 60 && s.GetVideoProfileRemotePS4().max_fps == 60; } },
+		{ "PS4 streams use the bitrate of the resolution", "bitrate_local_ps4=50000\nbitrate_remote_ps4=50000", [](const Settings &s) {
+			ChiakiConnectVideoProfile preset = {};
+			chiaki_connect_video_profile_preset(&preset, CHIAKI_VIDEO_RESOLUTION_PRESET_720p, CHIAKI_VIDEO_FPS_PRESET_60);
+			return s.GetVideoProfileLocalPS4().bitrate == preset.bitrate && s.GetVideoProfileRemotePS4().bitrate == preset.bitrate; } },
+		{ "the audio buffer is 30 ms", "audio_buffer_size=19200", [](const Settings &s) { return s.GetAudioBufferSize() == 5760; } },
+#if CHIAKI_GUI_ENABLE_SPEEX
+		{ "noise is reduced by 6 dB", "noise_suppress_level=40", [](const Settings &s) { return s.GetNoiseSuppressLevel() == 6; } },
+		{ "echo is reduced by 30 dB", "echo_suppress_level=5", [](const Settings &s) { return s.GetEchoSuppressLevel() == 30; } },
+#endif
+		{ "the Wi-Fi warning comes at 3 %", "wifi_dropped_notif_percent=40", [](const Settings &s) { return s.GetWifiDroppedNotif() == 3; } },
+		// no getter left: only the stored value must survive
+		{ "log texts, console search, PS4 rows and the old notice", "log_sanitize=false\nauto_discovery=false\nshow_ps4_settings=true\n"
+			"home_away_notice_shown=false", [](const Settings &) { return true; } },
+		{ "double click, pointer, HDR details and tips", "fullscreen_doubleclick=true\nhide_cursor=false\nshow_stream_hints=false\n"
+			"display_target_prim=3\ndisplay_target_trc=4\ndisplay_target_contrast=1000\ncustom_resolution_width=1280\ncustom_resolution_length=720",
+			[](const Settings &) { return true; } },
+		{ "a brightness that is not in the list stays", "display_target_peak=1234", [](const Settings &s) { return s.GetDisplayTargetPeak() == 1234; } },
+		{ "rumble of the game is on", "rumble_events=false", [](const Settings &s) { return s.GetEffectiveRumbleEvents(); } },
+		{ "the haptics gate is 3000", "haptic_gate=100", [](const Settings &s) { return s.GetEffectiveHapticGate() == 3000; } },
+		{ "no new picture is asked for after a failed repair", "idr_on_fec_failure=true", [](const Settings &s) { return !s.GetEffectiveIdrOnFecFailure(); } },
+		{ "deferred swap is off", "vulkan_deferred_swap=true", [](const Settings &s) { return !s.GetEffectiveDeferredSwap(); } },
+		{ "frames go straight to the renderer", "direct_frame_mapping=false\nplacebo_frame_mixer=cubic", [](const Settings &s) {
+			return !s.GetEffectiveFrameQueue() && s.GetEffectiveFrameMixer() == QLatin1String("none"); } },
+		{ "mouse and keyboard rows", "mouse_y_ratio=2\nmouse_smoothing=0\nmouse_curve=2\nmouse_auto_capture=false\nkbm_walk_scale=0.9\n"
+			"kbm_vehicle_auto=true", [](const Settings &) { return true; } },
+		{ "controller and network rows", "allow_joystick_background_events=false\ndpad_touch_increment=90\naudio_video_disabled=2\n"
+			"packet_loss_reported_max=0.5\npacket_loss_max=0.5\nport_guessing_count=5\nport_guessing_socket_count=5\nvulkan_decode_mode=1",
+			[](const Settings &) { return true; } },
+	};
+	const Override overrides[] = {
+		{ "CHIAKI_EXP_PACING", "0", [](const Settings &s) { return !s.GetEffectiveFramePacing(); } },
+		{ "CHIAKI_EXP_PACER_HOLD_US", "7000", [](const Settings &s) { return s.GetEffectivePacerHoldUs() == 7000; } },
+		{ "CHIAKI_EXP_SMOOTH", "1", [](const Settings &s) { return s.GetEffectiveSmoothFrames(); } },
+		{ "CHIAKI_EXP_INTEL_VSR", "2", [](const Settings &s) { return s.GetEffectiveIntelVsrMode() == 2; } },
+		{ "CHIAKI_EXP_INTEL_DENOISE", "30", [](const Settings &s) { return s.GetEffectiveIntelDenoise() == 30; } },
+		{ "CHIAKI_EXP_INTEL_SHARPEN", "300", [](const Settings &s) { return s.GetEffectiveIntelSharpen() == 100; } },
+		{ "CHIAKI_EXP_SHARPEN_MODE", "rcas", [](const Settings &s) { return s.GetEffectiveSharpenMode() == QLatin1String("rcas"); } },
+		{ "CHIAKI_EXP_UPSCALER", "spline16", [](const Settings &s) { return s.GetEffectiveUpscaler() == QLatin1String("spline16"); } },
+		{ "CHIAKI_EXP_CHROMA_LANCZOS", "1", [](const Settings &s) { return s.GetEffectiveChromaLanczos(); } },
+		{ "CHIAKI_EXP_DEBAND", "0", [](const Settings &s) { return !s.GetEffectiveDeband(); } },
+		{ "CHIAKI_EXP_BT_HAPTICS_GAIN", "2.5", [](const Settings &s) { return s.GetEffectiveBtHapticsGain() == 2.5; } },
+		{ "CHIAKI_EXP_HAPTIC_GATE", "500", [](const Settings &s) { return s.GetEffectiveHapticGate() == 500; } },
+		{ "CHIAKI_EXP_RUMBLE_EVENTS", "0", [](const Settings &s) { return !s.GetEffectiveRumbleEvents(); } },
+		{ "CHIAKI_EXP_IDR_ON_FEC_FAILURE", "1", [](const Settings &s) { return s.GetEffectiveIdrOnFecFailure(); } },
+		{ "CHIAKI_EXP_DEFERRED_SWAP", "1", [](const Settings &s) { return s.GetEffectiveDeferredSwap(); } },
+		{ "CHIAKI_EXP_FRAME_QUEUE", "1", [](const Settings &s) { return s.GetEffectiveFrameQueue(); } },
+		{ "CHIAKI_EXP_FRAME_MIXER", "Cubic", [](const Settings &s) { return s.GetEffectiveFrameMixer() == QLatin1String("cubic"); } },
+		{ "CHIAKI_EXP_UPSCALE_SHARPNESS", "20", [](const Settings &s) { return s.GetEffectiveUpscaleSharpness() == 20; } },
+	};
+
+	bool all = true;
+	auto report = [&all](const char *name, bool ok) {
+		all = all && ok;
+		CHIAKI_LOGI(NULL, "Fixed settings selftest %s: %s", name, ok ? "PASS" : "FAIL");
+	};
+	QTemporaryDir dir;
+	if(!dir.isValid())
+		return false;
+	// A store of its own, removed again
+	const QString org = QCoreApplication::organizationName(), app = QCoreApplication::applicationName();
+	QCoreApplication::setOrganizationName(QLatin1String(test_store_org));
+	QCoreApplication::setApplicationName(QStringLiteral("Fixed%1").arg(QCoreApplication::applicationPid()));
+	QStandardPaths::setTestModeEnabled(true);
+	QStringList backups;
+	// Imports the lines as a file of the default set, then reads them like the app does at start
+	auto with = [&](const QByteArray &lines, const std::function<bool(const Settings &)> &ok) {
+		const QString path = dir.filePath("old.ini");
+		{
+			QFile f(path);
+			if(!f.open(QIODevice::WriteOnly) || f.write("[General]\nversion=2\n\n[settings]\nthis_profile=\n" + lines + "\n") < 0)
+				return false;
+		}
+		QString backup;
+		if(!Settings((QString())).ImportSettings(path, &backup))
+			return false;
+		backups.append(backup);
+		const Settings s((QString()));
+		const QSettings file(path, QSettings::IniFormat);
+		for(const QString &key : file.allKeys()) // an older version still finds its values
+		{
+			if(s.settings.value(key).toString() != file.value(key).toString())
+				return false;
+		}
+		return ok(s);
+	};
+	QByteArray stored;
+	for(const FixedCase &c : fixed)
+		stored += c.stored + '\n';
+	for(const FixedCase &c : fixed)
+		report(c.name, with(stored, c.ok));
+	report("all old values together", with(stored, [&fixed](const Settings &s) {
+		return std::all_of(std::begin(fixed), std::end(fixed), [&s](const FixedCase &c) { return c.ok(s); }); }));
+	report("the Wi-Fi warning stays off", with("wifi_dropped_notif_percent=0", [](const Settings &s) { return s.GetWifiDroppedNotif() == 0; }));
+	report("the PS4 resolution stays a choice", with("resolution_local_ps4=540p\nresolution_remote_ps4=1080p", [](const Settings &s) {
+		return s.GetVideoProfileLocalPS4().height == 540 && s.GetVideoProfileRemotePS4().height == 1080; }));
+	for(const Override &o : overrides)
+	{
+		const QByteArray before = qgetenv(o.name);
+		const bool was_set = qEnvironmentVariableIsSet(o.name);
+		qputenv(o.name, o.value);
+		report(o.name, o.ok(Settings((QString()))));
+		if(was_set)
+			qputenv(o.name, before);
+		else
+			qunsetenv(o.name);
+	}
+	report("sharpness 0 stays 0", with("upscale_sharpness=0", [](const Settings &s) { return s.GetEffectiveUpscaleSharpness() == 0; }));
+
+	report("picture filters are on in a new store", with("", [](const Settings &s) { return s.GetPictureFilters(); }));
+	report("the old Fast preset means filters off", with("placebo_preset=fast", [](const Settings &s) { return !s.GetPictureFilters(); }));
+	for(const char *preset : { "default", "high_quality", "high_quality_spatial", "high_quality_advanced_spatial", "custom", "unknown" })
+		report("any other old preset means filters on", with(QByteArray("placebo_preset=") + preset, [](const Settings &s) { return s.GetPictureFilters(); }));
+	report("the switch wins over the old preset", with("placebo_preset=fast\npicture_filters=true", [](const Settings &s) { return s.GetPictureFilters(); })
+		&& with("placebo_preset=custom\npicture_filters=false", [](const Settings &s) { return !s.GetPictureFilters(); }));
+
+	// One vibration strength for the three of older versions
+	report("vibration is 100 % in a new store", with("", [](const Settings &s) { return s.GetVibrationStrength() == 100; }));
+	const struct { const char *stored; int percent; } vibration[] = {
+		{ "haptic_override=1\nbt_haptics_gain=1\nrumble_haptics_intensity=Normal", 100 },
+		{ "haptic_override=1.5", 150 }, { "haptic_override=0", 0 }, { "bt_haptics_gain=2.5", 250 },
+		{ "haptic_override=0.5\nbt_haptics_gain=3", 150 }, { "haptic_override=2\nbt_haptics_gain=4", 400 },
+		{ "haptic_override=0.5\nbt_haptics_gain=2", 100 }, { "haptic_override=0\nbt_haptics_gain=4", 0 },
+		{ "rumble_haptics_intensity=Off", 0 }, { "rumble_haptics_intensity=Very weak", 20 }, { "rumble_haptics_intensity=Weak", 50 },
+		{ "rumble_haptics_intensity=Strong", 200 }, { "rumble_haptics_intensity=Very Strong", 400 }, { "rumble_haptics_intensity=unknown", 100 },
+		{ "haptic_override=1.5\nrumble_haptics_intensity=Weak", 150 }, { "bt_haptics_gain=2\nrumble_haptics_intensity=Off", 200 },
+		{ "vibration_strength=0\nhaptic_override=2", 0 }, { "vibration_strength=100\nrumble_haptics_intensity=Off", 100 },
+		{ "vibration_strength=900", 400 }, { "vibration_strength=-5", 0 },
+	};
+	for(const auto &v : vibration)
+		report(QByteArray(v.stored).replace('\n', ' ').constData(), with(v.stored, [&v](const Settings &s) { return s.GetVibrationStrength() == v.percent; }));
+	report("vibration", VibrationSelfTest());
+
+	// An old "off" next to the shortcut buttons
+	const auto menu = [](const Settings &s) { return QList<uint>{ s.GetStreamMenuShortcut1(), s.GetStreamMenuShortcut2(), s.GetStreamMenuShortcut3(), s.GetStreamMenuShortcut4() }; };
+	const auto dpad = [](const Settings &s) { return QList<uint>{ s.GetDpadTouchShortcut1(), s.GetDpadTouchShortcut2(), s.GetDpadTouchShortcut3(), s.GetDpadTouchShortcut4() }; };
+	const QList<uint> unused = { 0, 0, 0, 0 };
+	report("shortcuts in a new store", with("", [&](const Settings &s) { return menu(s) == QList<uint>{ 9, 10, 11, 12 } && dpad(s) == QList<uint>{ 9, 10, 7, 0 }; }));
+	report("shortcuts that were on keep their buttons", with("stream_menu_enabled=true\nstream_menu_shortcut1=3\ndpad_touch_enabled=true\ndpad_touch_shortcut4=5",
+		[&](const Settings &s) { return menu(s) == QList<uint>{ 3, 10, 11, 12 } && dpad(s) == QList<uint>{ 9, 10, 7, 5 }; }));
+	report("shortcuts that were off stay off", with("stream_menu_enabled=false\nstream_menu_shortcut1=3\ndpad_touch_enabled=false",
+		[&](const Settings &s) { return menu(s) == unused && dpad(s) == unused; }));
+	{
+		Settings s((QString()));
+		s.SetStreamMenuShortcut2(4);
+		s.SetDpadTouchShortcut1(0);
+		report("a button for a shortcut that was off", menu(s) == QList<uint>{ 0, 4, 0, 0 } && dpad(s) == unused);
+	}
+
+	const struct { const char *stored; bool on; } zero_copy[] = {
+		{ "", true }, { "use_zero_copy=true\nd3d11_vk_bridge=true", true }, { "use_zero_copy=false", false },
+		{ "d3d11_vk_bridge=false", false }, { "use_zero_copy=true\nd3d11_vk_bridge=false", false }, { "use_zero_copy=false\nd3d11_vk_bridge=false", false },
+	};
+	for(const auto &z : zero_copy)
+	{
+		report("zero copy", with(z.stored, [&z](const Settings &s) {
+			return s.GetUseZeroCopy() == z.on && s.GetEffectiveUseZeroCopy() == z.on && s.GetEffectiveD3D11VkBridge() == z.on; }));
+		Settings s((QString()));
+		s.SetUseZeroCopy(true);
+		const bool on = s.GetUseZeroCopy();
+		s.SetUseZeroCopy(false);
+		report("zero copy can be switched", on && !s.GetUseZeroCopy());
+	}
+	{
+		const QByteArray before = qgetenv("CHIAKI_D3D11_VK_BRIDGE");
+		const bool was_set = qEnvironmentVariableIsSet("CHIAKI_D3D11_VK_BRIDGE");
+		qputenv("CHIAKI_D3D11_VK_BRIDGE", "1");
+		report("CHIAKI_D3D11_VK_BRIDGE=1", with("d3d11_vk_bridge=false", [](const Settings &s) { return s.GetEffectiveUseZeroCopy() && s.GetEffectiveD3D11VkBridge(); })
+			&& with("use_zero_copy=false", [](const Settings &s) { return !s.GetEffectiveUseZeroCopy(); }));
+		qputenv("CHIAKI_D3D11_VK_BRIDGE", "off");
+		report("CHIAKI_D3D11_VK_BRIDGE=off", with("", [](const Settings &s) { return s.GetEffectiveUseZeroCopy() && !s.GetEffectiveD3D11VkBridge(); }));
+		if(was_set)
+			qputenv("CHIAKI_D3D11_VK_BRIDGE", before);
+		else
+			qunsetenv("CHIAKI_D3D11_VK_BRIDGE");
+	}
+
+	// Keyboard presets: "menu" is part of "gaming" now, and nobody loses a key
+	const auto keys = [](const QString &json) {
+		QMultiMap<QString, QString> map;
+		for(const KbmBindings::Binding &b : KbmBindings::Parse(json))
+			map.insert(b.input, b.action);
+		return map;
+	};
+	const auto gaming = keys(KbmBindings::DefaultJson(QStringLiteral("gaming")));
+	const struct { const char *input, *action; } old_menu[] = {
+		{ "key:328", "DPAD_UP" }, { "key:336", "DPAD_DOWN" }, { "key:331", "DPAD_LEFT" }, { "key:333", "DPAD_RIGHT" },
+		{ "key:28", "CROSS" }, { "key:284", "CROSS" }, { "key:14", "CIRCLE" }, { "key:1", "OPTIONS" }, { "key:327", "PS" },
+	};
+	for(const auto &k : old_menu)
+		report("Gaming has the keys of Menu", gaming.values(QLatin1String(k.input)) == QStringList(QLatin1String(k.action)));
+	report("no key of Gaming does two things", gaming.uniqueKeys().size() == gaming.size());
+	const auto bindings = [&keys](const Settings &s) { return keys(KbmBindings::EffectiveJson(const_cast<Settings *>(&s))); };
+	report("the Menu preset becomes Gaming", with("kbm_preset=menu", [&](const Settings &s) {
+		return s.GetKbmPreset() == QLatin1String("gaming") && bindings(s) == gaming; }));
+	report("the Gaming preset stays", with("kbm_preset=gaming", [&](const Settings &s) {
+		return s.GetKbmPreset() == QLatin1String("gaming") && bindings(s) == gaming; }));
+	report("the Classic preset stays", with("kbm_preset=classic", [&](const Settings &s) {
+		return s.GetKbmPreset() == QLatin1String("classic") && bindings(s) == keys(KbmBindings::DefaultJson(QStringLiteral("classic"))) && bindings(s) != gaming; }));
+	for(const char *preset : { "menu", "gaming", "classic", "custom" })
+		report("own keys stay", with(QByteArray("kbm_preset=") + preset + "\nkbm_bindings=\"[{\\\"input\\\":\\\"key:30\\\",\\\"action\\\":\\\"CROSS\\\"}]\"",
+			[&](const Settings &s) { return bindings(s) == QMultiMap<QString, QString>{ { "key:30", "CROSS" } }; }));
+
+	const struct { const char *stored; WindowType type; } windows[] = {
+		{ "Selected Resolution", WindowType::Window }, { "Custom Resolution", WindowType::Window }, { "Adjust Manually", WindowType::Window },
+		{ "Fullscreen", WindowType::Fullscreen }, { "Zoom", WindowType::Zoom }, { "Stretch", WindowType::Stretch }, { "unknown", WindowType::Fullscreen },
+	};
+	for(const auto &w : windows)
+		report("window mode", with(QByteArray("window_type=") + w.stored, [&w](const Settings &s) { return s.GetWindowType() == w.type; }));
+
+	int hints = 0;
+	{
+		Settings s((QString()));
+		for(int i = 0; i < 8; i++)
+			hints += s.TakeStreamHint();
+	}
+	report("tips are shown in the first 5 streams", hints == 5 && !Settings((QString())).TakeStreamHint());
+
+	QSettings(QCoreApplication::organizationName(), QCoreApplication::applicationName()).clear();
+	for(const QString &backup : backups)
+	{
+		if(!backup.isEmpty() && QFile::remove(backup))
+			QDir().rmdir(QFileInfo(backup).absolutePath()); // only if empty
+	}
+	QStandardPaths::setTestModeEnabled(false);
+	QCoreApplication::setOrganizationName(org);
+	QCoreApplication::setApplicationName(app);
 	return all;
 }
 
@@ -858,6 +1344,12 @@ bool Settings::HomeAwaySelfTest()
 		const bool forced = !ResolveLocationFor(1, {}, console, &reason, tunnel)
 			&& reason == QLatin1String("forced");
 		report("subnet route", routed && local && forced, QStringLiteral("Tailscale, LAN and manual override"));
+		report("route kind", RouteKind(console, tunnel) == QLatin1String("tailscale")
+			&& RouteKind(console, QStringLiteral("10.1.2.4")) == QLatin1String("lan")
+			&& RouteKind(tunnel, {}) == QLatin1String("tailscale")
+			&& RouteKind(QStringLiteral("203.0.113.10"), {}) == QLatin1String("internet")
+			&& RouteSource(QStringLiteral("203.0.113.10")).isEmpty()
+			&& RouteSource(QStringLiteral("127.0.0.1")).isEmpty(), QStringLiteral("subnet route, LAN, Tailscale, internet"));
 		// 20: ResolveLocation (incl. Tailscale IPv4/IPv6 ranges)
 		QString r1, r2, r3, r4, r5, r6, r7, r8, r9;
 		const bool a = ResolveLocationFor(1, QStringLiteral("abcd"), QString(), &r1);
@@ -930,114 +1422,214 @@ void Settings::SetAbrLast(bool remote, const QVariantMap &last)
 		QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(last)).toJson(QJsonDocument::Compact)));
 }
 
-void Settings::ExportSettings(QString filepath)
+// The registry ignores case, so a key from a file can differ from ours in that and still land on it
+static bool KeyIn(const QString &key, std::initializer_list<const char *> prefixes)
 {
-	// append ini if not already added
-	QFileInfo info(filepath);
-	if(info.suffix().isEmpty())
-		filepath += ".ini";
-	QFile file(filepath);
-	file.open(QIODevice::ReadWrite);
-	file.close();
+	return std::any_of(prefixes.begin(), prefixes.end(), [&key](const char *p) {
+		return key.startsWith(QLatin1String(p), Qt::CaseInsensitive);
+	});
+}
+
+// Consoles with their keys and addresses, the PlayStation sign-in, and audio devices, which are often named after
+// their owner: only in an export the player asked for
+static bool IsPrivateKey(const QString &key)
+{
+	return KeyIn(key, { "registered_hosts/", "hidden_hosts/", "manual_hosts/", "settings/psn_", "settings/auto_connect_mac",
+		"settings/audio_in_device", "settings/audio_out_device" });
+}
+
+// State of this PC and this installation, and whether it may ask GitHub for updates: never exported, never imported
+static bool IsPerPcKey(const QString &key)
+{
+	return KeyIn(key, { "settings/vulkan_startup_pending", "settings/vulkan_startup_failures",
+		"settings/update_last_check", "settings/update_notified_version", "settings/update_check_on_start",
+		"settings/intel_vk_decode_failed" });
+}
+
+// Decides whose program an older version installs, so a file must not set it. This version does not read it.
+static bool IsUpdateRepoKey(const QString &key)
+{
+	return KeyIn(key, { "settings/update_repo" });
+}
+
+bool Settings::ExportSettings(const QString &filepath, bool include_private)
+{
+	// Empty the file first: QSettings merges into one that exists, and the keys of an older export would stay in it
+	{
+		QFile file(filepath);
+		if(!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+			return false;
+	}
 	QSettings settings_backup(filepath, QSettings::IniFormat);
-	SaveRegisteredHosts(&settings_backup);
-	SaveHiddenHosts(&settings_backup);
-	SaveManualHosts(&settings_backup);
+	settings_backup.clear();
+	if(include_private)
+	{
+		SaveRegisteredHosts(&settings_backup);
+		SaveHiddenHosts(&settings_backup);
+		SaveManualHosts(&settings_backup);
+	}
 	SaveControllerMappings(&settings_backup);
-    QStringList keys = settings.allKeys();
-    for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-    {
-        settings_backup.setValue( *i, settings.value( *i ) );
-    }
+	for(const QString &key : settings.allKeys())
+	{
+		// "export/" describes a file; an older version may have imported it into the store
+		if(IsPerPcKey(key) || KeyIn(key, { "export/" }))
+			continue;
+		if(!include_private && (IsPrivateKey(key) || IsUpdateRepoKey(key)
+			|| KeyIn(key, { "profiles/", "settings/current_profile", "settings/this_profile" })))
+			continue;
+		settings_backup.setValue(key, settings.value(key));
+	}
 	// set hw decoder to auto since it's recommended and a platform specific decoder could cause a crash if imported on another platform
 	settings_backup.setValue("settings/hw_decoder", "auto");
-	settings_backup.setValue("settings/this_profile", GetCurrentProfile());
-}
-
-
-void Settings::ExportPlaceboSettings(QString filepath)
-{
-	// append ini if not already added
-	QFileInfo info(filepath);
-	if(info.suffix().isEmpty())
-		filepath += ".ini";
-	// create file if it doesn't exist
-	QFile file(filepath);
-	file.open(QIODevice::ReadWrite);
-	file.close();
-	QSettings settings_backup(filepath, QSettings::IniFormat);
-    QStringList keys = placebo_settings.allKeys();
-    for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-    {
-        settings_backup.setValue( *i, placebo_settings.value( *i ) );
-    }
-}
-
-QMap<QString, QString> Settings::GetPlaceboValues()
-{
-	placebo_settings.beginGroup("placebo_settings");
-	QStringList keys = placebo_settings.allKeys();
-	keys.removeOne("version");
-	QMap<QString, QString> placeboMap;
-	foreach (const QString &key, keys)
-	{
-		placeboMap.insert(key, placebo_settings.value(key).toString());
-	}
-	placebo_settings.endGroup();
-	return placeboMap;
-}
-
-void Settings::ImportSettings(QString filepath)
-{
-	QSettings settings_backup(filepath, QSettings::IniFormat);
-	LoadRegisteredHosts(&settings_backup);
-	LoadHiddenHosts(&settings_backup);
-	LoadManualHosts(&settings_backup);
-	LoadControllerMappings(&settings_backup);
-	QString profile = settings_backup.value("settings/this_profile").toString();
-	if(profile.isEmpty())
-	{
-		settings.clear();
-		SaveRegisteredHosts();
-		SaveHiddenHosts();
-		SaveManualHosts();
-		SaveControllerMappings();
-		QStringList keys = settings_backup.allKeys();
-		for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-		{
-			settings.setValue( *i, settings_backup.value( *i ) );
-		}
-		MigrateLegacyFrameMixerSetting(&settings, &placebo_settings, nullptr, true);
-		SetCurrentProfile(std::move(profile));
-	}
+	if(include_private)
+		settings_backup.setValue("settings/this_profile", GetCurrentProfile());
 	else
-	{
-		QSettings profile_settings(QCoreApplication::organizationName(), QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), profile));
-		profile_settings.clear();
-		SaveRegisteredHosts(&profile_settings);
-		SaveHiddenHosts(&profile_settings);
-		SaveManualHosts(&profile_settings);
-		SaveControllerMappings(&profile_settings);
-		QStringList keys = settings_backup.allKeys();
-		for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
-		{
-			profile_settings.setValue( *i, settings_backup.value( *i ) );
-		}
-		MigrateLegacyFrameMixerSetting(&profile_settings, &placebo_settings, nullptr, true);
-		SetCurrentProfile(std::move(profile));
-	}
+		settings_backup.setValue("export/without_private", true);
+	settings_backup.sync();
+	if(include_private)
+		QFile::setPermissions(filepath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+	return settings_backup.status() == QSettings::NoError;
 }
 
-void Settings::ImportPlaceboSettings(QString filepath)
+bool Settings::IsSettingsExport(const QString &filepath)
 {
-	QSettings settings_backup(filepath, QSettings::IniFormat);
-	placebo_settings.clear();
-	QStringList keys = settings_backup.allKeys();
-	for( QStringList::iterator i = keys.begin(); i != keys.end(); i++ )
+	if(!QFileInfo(filepath).isFile())
+		return false;
+	QSettings file(filepath, QSettings::IniFormat);
+	const QStringList keys = file.allKeys();
+	if(file.status() != QSettings::NoError)
+		return false;
+	// Written by every export since there are settings sets; older ones only have the version
+	return keys.contains(QStringLiteral("settings/this_profile"))
+		|| (keys.contains(QStringLiteral("version"))
+			&& std::any_of(keys.begin(), keys.end(), [](const QString &k) { return k.startsWith(QLatin1String("settings/")); }));
+}
+
+// The name of the set becomes part of a registry path (a file path elsewhere). With a separator in it, the import
+// would land inside another set.
+static bool IsSetName(const QString &name)
+{
+	return std::none_of(name.begin(), name.end(), [](QChar c) {
+#ifndef Q_OS_WIN
+		if(c == QLatin1Char('/'))
+			return true;
+#endif
+		return c == QLatin1Char('\\') || c.category() == QChar::Other_Control;
+	});
+}
+
+bool Settings::CanImport(const QString &filepath)
+{
+	return IsSettingsExport(filepath) && (SettingsExportWithoutPrivate(filepath) || IsSetName(SettingsExportProfile(filepath)));
+}
+
+QString Settings::SettingsExportProfile(const QString &filepath)
+{
+	return QSettings(filepath, QSettings::IniFormat).value(QStringLiteral("settings/this_profile")).toString();
+}
+
+bool Settings::SettingsExportWithoutPrivate(const QString &filepath)
+{
+	return QSettings(filepath, QSettings::IniFormat).value(QStringLiteral("export/without_private")).toBool();
+}
+
+bool Settings::BackupSettings(QSettings *store, const QString &profile, const QString &filepath)
+{
+	if(!QDir().mkpath(QFileInfo(filepath).absolutePath()))
+		return false;
 	{
-		placebo_settings.setValue( *i, settings_backup.value( *i ) );
+		QSettings backup(filepath, QSettings::IniFormat);
+		for(const QString &key : store->allKeys())
+		{
+			if(!KeyIn(key, { "export/" })) // describes a file, see ExportSettings
+				backup.setValue(key, store->value(key));
+		}
+		backup.setValue(QStringLiteral("settings/this_profile"), profile);
+		backup.sync();
+		if(backup.status() != QSettings::NoError)
+			return false;
 	}
-	MigrateLegacyFrameMixerSetting(&settings, &placebo_settings, nullptr, true);
+	// It holds the console keys and the PlayStation sign-in, like the store itself
+	QFile::setPermissions(filepath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+	return IsSettingsExport(filepath);
+}
+
+bool Settings::ImportSettings(const QString &filepath, QString *backup_path)
+{
+	if(!CanImport(filepath))
+	{
+		CHIAKI_LOGE(NULL, "Settings import: the file is not a settings export or names an impossible set, nothing changed");
+		return false;
+	}
+	QSettings settings_backup(filepath, QSettings::IniFormat);
+	// The set the file belongs to, which is not always the one in use. A file without consoles and sign-in belongs to
+	// none: it goes into the set in use, which keeps its own.
+	const bool without_private = SettingsExportWithoutPrivate(filepath);
+	const QString profile = without_private ? GetCurrentProfile() : SettingsExportProfile(filepath);
+	QSettings target(QCoreApplication::organizationName(), profile.isEmpty()
+		? QCoreApplication::applicationName() : QStringLiteral("%1-%2").arg(QCoreApplication::applicationName(), profile));
+	target.setFallbacksEnabled(false);
+
+	if(!target.allKeys().isEmpty())
+	{
+		const QString path = QStringLiteral("%1/settings-backup/before-import-%2.ini")
+			.arg(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
+				QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
+		if(!BackupSettings(&target, profile, path))
+		{
+			CHIAKI_LOGE(NULL, "Settings import: could not back up the current settings, nothing changed");
+			return false;
+		}
+		if(backup_path)
+			*backup_path = path;
+	}
+
+	auto stays = [without_private](const QString &key) {
+		return IsPerPcKey(key) || IsUpdateRepoKey(key) || (without_private && IsPrivateKey(key));
+	};
+	QMap<QString, QVariant> kept;
+	for(const QString &key : target.allKeys())
+	{
+		if(stays(key))
+			kept.insert(key, target.value(key));
+	}
+	if(!without_private)
+	{
+		LoadRegisteredHosts(&settings_backup);
+		LoadHiddenHosts(&settings_backup);
+		LoadManualHosts(&settings_backup);
+	}
+	LoadControllerMappings(&settings_backup);
+	target.clear();
+	if(!without_private)
+	{
+		SaveRegisteredHosts(&target);
+		SaveHiddenHosts(&target);
+		SaveManualHosts(&target);
+	}
+	SaveControllerMappings(&target);
+	for(const QString &key : settings_backup.allKeys())
+	{
+		// The list of sets lives in the default one and describes this PC, not the file
+		if(!KeyIn(key, { "profiles/", "export/" }))
+			target.setValue(key, settings_backup.value(key));
+	}
+	// Checked on what arrived in the store, because it also reads other spellings of a key as the same one
+	for(const QString &key : target.allKeys())
+	{
+		if(stays(key))
+			target.remove(key);
+	}
+	for(auto it = kept.constBegin(); it != kept.constEnd(); it++)
+		target.setValue(it.key(), it.value());
+	target.sync();
+	const bool written = target.status() == QSettings::NoError;
+	if(!written)
+		CHIAKI_LOGE(NULL, "Settings import: the settings could not be written completely");
+	if(profile.isEmpty())
+		SaveProfiles();
+	SetCurrentProfile(profile);
+	return written;
 }
 
 uint32_t Settings::GetLogLevelMask()
@@ -1068,26 +1660,18 @@ void Settings::SetStreamGeometry(QRect geometry)
 	settings.setValue("settings/stream_geometry", geometry);
 }
 
-static const QMap<RumbleHapticsIntensity, QString> intensities = {
-	{ RumbleHapticsIntensity::Off, "Off" },
-	{ RumbleHapticsIntensity::VeryWeak, "Very weak"},
-	{ RumbleHapticsIntensity::Weak, "Weak" },
-	{ RumbleHapticsIntensity::Normal, "Normal" },
-	{ RumbleHapticsIntensity::Strong, "Strong" },
-	{ RumbleHapticsIntensity::VeryStrong, "Very Strong" }
-};
-
-static const RumbleHapticsIntensity intensity_default = RumbleHapticsIntensity::Normal;
-
-RumbleHapticsIntensity Settings::GetRumbleHapticsIntensity() const
+int Settings::GetVibrationStrength() const
 {
-	auto s = settings.value("settings/rumble_haptics_intensity", intensities[intensity_default]).toString();
-	return intensities.key(s, intensity_default);
+	if(settings.contains("settings/vibration_strength"))
+		return qBound(0, settings.value("settings/vibration_strength").toInt(), Vibration::kMaxPercent);
+	return Vibration::FromOldSettings(settings.value("settings/haptic_override", 1.0).toDouble(),
+		settings.value("settings/bt_haptics_gain", 1.0).toDouble(),
+		settings.value("settings/rumble_haptics_intensity").toString());
 }
 
-void Settings::SetRumbleHapticsIntensity(RumbleHapticsIntensity intensity)
+void Settings::SetVibrationStrength(int percent)
 {
-	settings.setValue("settings/rumble_haptics_intensity", intensities[intensity]);
+	settings.setValue("settings/vibration_strength", qBound(0, percent, Vibration::kMaxPercent));
 }
 
 static const QMap<ChiakiVideoResolutionPreset, QString> resolutions = {
@@ -1153,18 +1737,6 @@ static const QMap<ChiakiVideoFPSPreset, int> fps_values = {
 
 static const ChiakiVideoFPSPreset fps_default = CHIAKI_VIDEO_FPS_PRESET_60;
 
-ChiakiVideoFPSPreset Settings::GetFPSLocalPS4() const
-{
-	auto v = settings.value("settings/fps_local_ps4", fps_values[fps_default]).toInt();
-	return fps_values.key(v, fps_default);
-}
-
-ChiakiVideoFPSPreset Settings::GetFPSRemotePS4() const
-{
-	auto v = settings.value("settings/fps_remote_ps4", fps_values[fps_default]).toInt();
-	return fps_values.key(v, fps_default);
-}
-
 ChiakiVideoFPSPreset Settings::GetFPSLocalPS5() const
 {
 	auto v = settings.value("settings/fps_local_ps5", fps_values[fps_default]).toInt();
@@ -1177,16 +1749,6 @@ ChiakiVideoFPSPreset Settings::GetFPSRemotePS5() const
 	return fps_values.key(v, fps_default);
 }
 
-void Settings::SetFPSLocalPS4(ChiakiVideoFPSPreset fps)
-{
-	settings.setValue("settings/fps_local_ps4", fps_values[fps]);
-}
-
-void Settings::SetFPSRemotePS4(ChiakiVideoFPSPreset fps)
-{
-	settings.setValue("settings/fps_remote_ps4", fps_values[fps]);
-}
-
 void Settings::SetFPSLocalPS5(ChiakiVideoFPSPreset fps)
 {
 	settings.setValue("settings/fps_local_ps5", fps_values[fps]);
@@ -1197,16 +1759,6 @@ void Settings::SetFPSRemotePS5(ChiakiVideoFPSPreset fps)
 	settings.setValue("settings/fps_remote_ps5", fps_values[fps]);
 }
 
-unsigned int Settings::GetBitrateLocalPS4() const
-{
-	return settings.value("settings/bitrate_local_ps4", 0).toUInt();
-}
-
-unsigned int Settings::GetBitrateRemotePS4() const
-{
-	return settings.value("settings/bitrate_remote_ps4", 0).toUInt();
-}
-
 unsigned int Settings::GetBitrateLocalPS5() const
 {
 	return settings.value("settings/bitrate_local_ps5", bitrate_default_local_ps5).toUInt();
@@ -1215,16 +1767,6 @@ unsigned int Settings::GetBitrateLocalPS5() const
 unsigned int Settings::GetBitrateRemotePS5() const
 {
 	return settings.value("settings/bitrate_remote_ps5", bitrate_default_remote_ps5).toUInt();
-}
-
-void Settings::SetBitrateLocalPS4(unsigned int bitrate)
-{
-	settings.setValue("settings/bitrate_local_ps4", bitrate);
-}
-
-void Settings::SetBitrateRemotePS4(unsigned int bitrate)
-{
-	settings.setValue("settings/bitrate_remote_ps4", bitrate);
 }
 
 void Settings::SetBitrateLocalPS5(unsigned int bitrate)
@@ -1315,16 +1857,6 @@ void Settings::SetCodecRemotePS5(ChiakiCodec codec)
 	settings.setValue("settings/codec_remote_ps5", codecs[codec]);
 }
 
-unsigned int Settings::GetAudioBufferSizeDefault() const
-{
-	return 5760; // 30 ms (was 50 ms); queued audio target is 2x this
-}
-
-unsigned int Settings::GetAudioBufferSizeRaw() const
-{
-	return settings.value("settings/audio_buffer_size", 0).toUInt();
-}
-
 static const QMap<Decoder, QString> decoder_values = {
 	{ Decoder::Ffmpeg, "ffmpeg" },
 	{ Decoder::Pi, "pi" }
@@ -1345,28 +1877,6 @@ Decoder Settings::GetDecoder() const
 void Settings::SetDecoder(Decoder decoder)
 {
 	settings.setValue("settings/decoder", decoder_values[decoder]);
-}
-
-static const QMap<PlaceboPreset, QString> placebo_preset_values = {
-	{ PlaceboPreset::Fast, "fast" },
-	{ PlaceboPreset::Default, "default" },
-	{ PlaceboPreset::HighQuality, "high_quality" },
-	{ PlaceboPreset::HighQualitySpatial, "high_quality_spatial" },
-	{ PlaceboPreset::HighQualityAdvancedSpatial, "high_quality_advanced_spatial" },
-	{ PlaceboPreset::Custom, "custom" }
-};
-
-static const PlaceboPreset placebo_preset_default = PlaceboPreset::HighQualitySpatial;
-
-PlaceboPreset Settings::GetPlaceboPreset() const
-{
-	auto v = settings.value("settings/placebo_preset", placebo_preset_values[placebo_preset_default]).toString();
-	return placebo_preset_values.key(v, placebo_preset_default);
-}
-
-void Settings::SetPlaceboPreset(PlaceboPreset preset)
-{
-	settings.setValue("settings/placebo_preset", placebo_preset_values[preset]);
 }
 
 static const QMap<RenderBackend, QString> render_backend_values = {
@@ -1395,7 +1905,6 @@ void Settings::Sync()
 {
 	settings.sync();
 	default_settings.sync();
-	placebo_settings.sync();
 }
 
 float Settings::GetZoomFactor() const
@@ -1408,24 +1917,9 @@ void Settings::SetZoomFactor(float factor)
 	settings.setValue("settings/zoom_factor", QString("%1").arg(factor, 0, 'f', 2));
 }
 
-float Settings::GetPacketLossReportedMax() const
-{
-	if (settings.contains("settings/packet_loss_reported_max"))
-		return settings.value("settings/packet_loss_reported_max").toFloat();
-	if (settings.contains("settings/packet_loss_max"))
-		return settings.value("settings/packet_loss_max").toFloat();
-	return 0.05f;
-}
-
-void Settings::SetPacketLossReportedMax(float reported_max)
-{
-	settings.setValue("settings/packet_loss_reported_max", QString("%1").arg(reported_max, 0, 'f', 2));
-}
-
+// The older window modes "Selected Resolution" and "Custom Resolution" are a window as well
 static const QMap<WindowType, QString> window_type_values = {
-	{ WindowType::SelectedResolution, "Selected Resolution" },
-	{ WindowType::CustomResolution, "Custom Resolution"},
-	{ WindowType::AdjustableResolution, "Adjust Manually"},
+	{ WindowType::Window, "Adjust Manually" },
 	{ WindowType::Fullscreen, "Fullscreen" },
 	{ WindowType::Zoom, "Zoom" },
 	{ WindowType::Stretch, "Stretch" }
@@ -1434,32 +1928,14 @@ static const QMap<WindowType, QString> window_type_values = {
 WindowType Settings::GetWindowType() const
 {
 	auto v = settings.value("settings/window_type", window_type_values[WindowType::Fullscreen]).toString();
+	if(v == QLatin1String("Selected Resolution") || v == QLatin1String("Custom Resolution"))
+		return WindowType::Window;
 	return window_type_values.key(v, WindowType::Fullscreen);
 }
 
 void Settings::SetWindowType(WindowType type)
 {
 	settings.setValue("settings/window_type", window_type_values[type]);
-}
-
-uint Settings::GetCustomResolutionWidth() const
-{
-	return settings.value("settings/custom_resolution_width", 1920).toUInt();
-}
-
-void Settings::SetCustomResolutionWidth(uint width)
-{
-	settings.setValue("settings/custom_resolution_width", width);
-}
-
-uint Settings::GetCustomResolutionHeight() const
-{
-	return settings.value("settings/custom_resolution_length", 1080).toUInt();
-}
-
-void Settings::SetCustomResolutionHeight(uint length)
-{
-	settings.setValue("settings/custom_resolution_length", length);
 }
 
 RegisteredHost Settings::GetAutoConnectHost() const
@@ -1493,12 +1969,6 @@ void Settings::SetAudioVolume(int volume)
 	settings.setValue("settings/audio_volume", volume);
 }
 
-unsigned int Settings::GetAudioBufferSize() const
-{
-	unsigned int v = GetAudioBufferSizeRaw();
-	return v ? v : GetAudioBufferSizeDefault();
-}
-
 QString Settings::GetAudioOutDevice() const
 {
 	return settings.value("settings/audio_out_device").toString();
@@ -1519,14 +1989,9 @@ void Settings::SetAudioInDevice(QString device_name)
 	settings.setValue("settings/audio_in_device", device_name);
 }
 
-void Settings::SetAudioBufferSize(unsigned int size)
-{
-	settings.setValue("settings/audio_buffer_size", size);
-}
-
 unsigned int Settings::GetWifiDroppedNotif() const
 {
-	return settings.value("settings/wifi_dropped_notif_percent", 3).toUInt();
+	return settings.value("settings/wifi_dropped_notif_percent", 3).toUInt() > 0 ? 3 : 0; // was a slider up to 100
 }
 
 void Settings::SetWifiDroppedNotif(unsigned int percent)
@@ -1544,30 +2009,6 @@ void Settings::SetPortGuessingEnabled(bool enabled)
 	settings.setValue("settings/port_guessing_enabled", enabled);
 }
 
-int Settings::GetPortGuessCount() const
-{
-	return settings.value("settings/port_guessing_count", PORT_GUESS_COUNT_DEFAULT).toInt();
-}
-
-void Settings::SetPortGuessCount(int count)
-{
-	if(count < 0)
-		count = 0;
-	settings.setValue("settings/port_guessing_count", count);
-}
-
-int Settings::GetPortGuessSocketCount() const
-{
-	return settings.value("settings/port_guessing_socket_count", PORT_GUESS_SOCKS_DEFAULT).toInt();
-}
-
-void Settings::SetPortGuessSocketCount(int count)
-{
-	if(count < 0)
-		count = 0;
-	settings.setValue("settings/port_guessing_socket_count", count);
-}
-
 #if CHIAKI_GUI_ENABLE_SPEEX
 
 bool Settings::GetSpeechProcessingEnabled() const
@@ -1575,30 +2016,11 @@ bool Settings::GetSpeechProcessingEnabled() const
 	return settings.value("settings/enable_speech_processing", false).toBool();
 }
 
-int Settings::GetNoiseSuppressLevel() const
-{
-	return settings.value("settings/noise_suppress_level", 6).toInt();
-}
-
-int Settings::GetEchoSuppressLevel() const
-{
-	return settings.value("settings/echo_suppress_level", 30).toInt();
-}
-
 void Settings::SetSpeechProcessingEnabled(bool enabled)
 {
 	settings.setValue("settings/enable_speech_processing", enabled);
 }
 
-void Settings::SetNoiseSuppressLevel(int reduceby)
-{
-	settings.setValue("settings/noise_suppress_level", reduceby);
-}
-
-void Settings::SetEchoSuppressLevel(int reduceby)
-{
-	settings.setValue("settings/echo_suppress_level", reduceby);
-}
 #endif
 
 QString Settings::GetPsnAuthToken() const
@@ -1667,90 +2089,105 @@ void Settings::SetMouseTouchEnabled(bool enabled)
 }
 
 
-bool Settings::GetDpadTouchEnabled() const
+// Older versions had a switch next to the four buttons. While it is stored as off the buttons read as not used,
+// and the first button that is set takes its place.
+static uint GetShortcutButton(const QSettings &settings, const QString &name, int button, uint def)
 {
-	return settings.value("settings/dpad_touch_enabled", true).toBool();
+	if(!settings.value(QStringLiteral("settings/%1_enabled").arg(name), true).toBool())
+		return 0;
+	return settings.value(QStringLiteral("settings/%1_shortcut%2").arg(name).arg(button), def).toUInt();
 }
 
-void Settings::SetDpadTouchEnabled(bool enabled)
+static void SetShortcutButton(QSettings &settings, const QString &name, int button, uint value)
 {
-	settings.setValue("settings/dpad_touch_enabled", enabled);
+	const QString enabled = QStringLiteral("settings/%1_enabled").arg(name);
+	if(!settings.value(enabled, true).toBool())
+	{
+		for(int i = 1; i <= 4; i++)
+			settings.setValue(QStringLiteral("settings/%1_shortcut%2").arg(name).arg(i), 0);
+		settings.setValue(enabled, true);
+	}
+	settings.setValue(QStringLiteral("settings/%1_shortcut%2").arg(name).arg(button), value);
 }
 
-uint16_t Settings::GetDpadTouchIncrement() const
+uint Settings::GetDpadTouchShortcut1() const
 {
-	return settings.value("settings/dpad_touch_increment", 30).toUInt();
+	return GetShortcutButton(settings, QStringLiteral("dpad_touch"), 1, 9);
 }
 
-void Settings::SetDpadTouchIncrement(uint16_t increment)
+void Settings::SetDpadTouchShortcut1(uint button)
 {
-	settings.setValue("settings/dpad_touch_increment", increment);
+	SetShortcutButton(settings, QStringLiteral("dpad_touch"), 1, button);
 }
 
-uint Settings::GetDpadTouchShortcut1() const {
-	return settings.value("settings/dpad_touch_shortcut1", 9).toUInt();
-}
-void Settings::SetDpadTouchShortcut1(uint button) {
-	settings.setValue("settings/dpad_touch_shortcut1", button);
-}
-
-uint Settings::GetDpadTouchShortcut2() const {
-	return settings.value("settings/dpad_touch_shortcut2", 10).toUInt();
-}
-void Settings::SetDpadTouchShortcut2(uint button) {
-	settings.setValue("settings/dpad_touch_shortcut2", button);
-}
-
-uint Settings::GetDpadTouchShortcut3() const {
-	return settings.value("settings/dpad_touch_shortcut3", 7).toUInt();
-}
-void Settings::SetDpadTouchShortcut3(uint button) {
-	settings.setValue("settings/dpad_touch_shortcut3", button);
-}
-
-uint Settings::GetDpadTouchShortcut4() const {
-	return settings.value("settings/dpad_touch_shortcut4", 0).toUInt();
-}
-void Settings::SetDpadTouchShortcut4(uint button) {
-	settings.setValue("settings/dpad_touch_shortcut4", button);
-}
-
-bool Settings::GetStreamMenuEnabled() const
+uint Settings::GetDpadTouchShortcut2() const
 {
-	return settings.value("settings/stream_menu_enabled", true).toBool();
+	return GetShortcutButton(settings, QStringLiteral("dpad_touch"), 2, 10);
 }
 
-void Settings::SetStreamMenuEnabled(bool enabled)
+void Settings::SetDpadTouchShortcut2(uint button)
 {
-	settings.setValue("settings/stream_menu_enabled", enabled);
+	SetShortcutButton(settings, QStringLiteral("dpad_touch"), 2, button);
 }
 
-uint Settings::GetStreamMenuShortcut1() const {
-	return settings.value("settings/stream_menu_shortcut1", 9).toUInt();
-}
-void Settings::SetStreamMenuShortcut1(uint button) {
-	settings.setValue("settings/stream_menu_shortcut1", button);
+uint Settings::GetDpadTouchShortcut3() const
+{
+	return GetShortcutButton(settings, QStringLiteral("dpad_touch"), 3, 7);
 }
 
-uint Settings::GetStreamMenuShortcut2() const {
-	return settings.value("settings/stream_menu_shortcut2", 10).toUInt();
-}
-void Settings::SetStreamMenuShortcut2(uint button) {
-	settings.setValue("settings/stream_menu_shortcut2", button);
+void Settings::SetDpadTouchShortcut3(uint button)
+{
+	SetShortcutButton(settings, QStringLiteral("dpad_touch"), 3, button);
 }
 
-uint Settings::GetStreamMenuShortcut3() const {
-	return settings.value("settings/stream_menu_shortcut3", 11).toUInt();
-}
-void Settings::SetStreamMenuShortcut3(uint button) {
-	settings.setValue("settings/stream_menu_shortcut3", button);
+uint Settings::GetDpadTouchShortcut4() const
+{
+	return GetShortcutButton(settings, QStringLiteral("dpad_touch"), 4, 0);
 }
 
-uint Settings::GetStreamMenuShortcut4() const {
-	return settings.value("settings/stream_menu_shortcut4", 12).toUInt();
+void Settings::SetDpadTouchShortcut4(uint button)
+{
+	SetShortcutButton(settings, QStringLiteral("dpad_touch"), 4, button);
 }
-void Settings::SetStreamMenuShortcut4(uint button) {
-	settings.setValue("settings/stream_menu_shortcut4", button);
+
+uint Settings::GetStreamMenuShortcut1() const
+{
+	return GetShortcutButton(settings, QStringLiteral("stream_menu"), 1, 9);
+}
+
+void Settings::SetStreamMenuShortcut1(uint button)
+{
+	SetShortcutButton(settings, QStringLiteral("stream_menu"), 1, button);
+}
+
+uint Settings::GetStreamMenuShortcut2() const
+{
+	return GetShortcutButton(settings, QStringLiteral("stream_menu"), 2, 10);
+}
+
+void Settings::SetStreamMenuShortcut2(uint button)
+{
+	SetShortcutButton(settings, QStringLiteral("stream_menu"), 2, button);
+}
+
+uint Settings::GetStreamMenuShortcut3() const
+{
+	return GetShortcutButton(settings, QStringLiteral("stream_menu"), 3, 11);
+}
+
+void Settings::SetStreamMenuShortcut3(uint button)
+{
+	SetShortcutButton(settings, QStringLiteral("stream_menu"), 3, button);
+}
+
+uint Settings::GetStreamMenuShortcut4() const
+{
+	return GetShortcutButton(settings, QStringLiteral("stream_menu"), 4, 12);
+}
+
+void Settings::SetStreamMenuShortcut4(uint button)
+{
+	SetShortcutButton(settings, QStringLiteral("stream_menu"), 4, button);
 }
 
 QString Settings::GetPsnAccountId() const
@@ -1763,24 +2200,20 @@ void Settings::SetPsnAccountId(QString account_id)
 	settings.setValue("settings/psn_account_id", account_id);
 }
 
-ChiakiConnectVideoProfile Settings::GetVideoProfileLocalPS4()
+ChiakiConnectVideoProfile Settings::GetVideoProfileLocalPS4() const
 {
 	ChiakiConnectVideoProfile profile = {};
-	chiaki_connect_video_profile_preset(&profile, GetResolutionLocalPS4(), GetFPSLocalPS4());
-	unsigned int bitrate = GetBitrateLocalPS4();
-	if(bitrate)
-		profile.bitrate = bitrate;
+	// 60 fps carries 30 fps games too; the bitrate is the one of the resolution
+	chiaki_connect_video_profile_preset(&profile, GetResolutionLocalPS4(), CHIAKI_VIDEO_FPS_PRESET_60);
 	profile.codec = GetCodecPS4();
 	return profile;
 }
 
-ChiakiConnectVideoProfile Settings::GetVideoProfileRemotePS4()
+ChiakiConnectVideoProfile Settings::GetVideoProfileRemotePS4() const
 {
 	ChiakiConnectVideoProfile profile = {};
-	chiaki_connect_video_profile_preset(&profile, GetResolutionRemotePS4(), GetFPSRemotePS4());
-	unsigned int bitrate = GetBitrateRemotePS4();
-	if(bitrate)
-		profile.bitrate = bitrate;
+	// 60 fps carries 30 fps games too; the bitrate is the one of the resolution
+	chiaki_connect_video_profile_preset(&profile, GetResolutionRemotePS4(), CHIAKI_VIDEO_FPS_PRESET_60);
 	profile.codec = GetCodecPS4();
 	return profile;
 }
@@ -1844,16 +2277,6 @@ void Settings::SetSuspendAction(SuspendAction action)
 	settings.setValue("settings/suspend_action", suspend_action_values[action]);
 }
 
-int Settings::GetDisplayTargetContrast() const
-{
-	return settings.value("settings/display_target_contrast", 0).toInt();
-}
-
-void Settings::SetDisplayTargetContrast(int contrast)
-{
-	settings.setValue("settings/display_target_contrast", contrast);
-}
-
 int Settings::GetDisplayTargetPeak() const
 {
 	return settings.value("settings/display_target_peak", 0).toInt();
@@ -1862,923 +2285,6 @@ int Settings::GetDisplayTargetPeak() const
 void Settings::SetDisplayTargetPeak(int peak)
 {
 	settings.setValue("settings/display_target_peak", peak);
-}
-
-int Settings::GetDisplayTargetTrc() const
-{
-	return settings.value("settings/display_target_trc", 0).toInt();
-}
-
-void Settings::SetDisplayTargetTrc(int trc)
-{
-	settings.setValue("settings/display_target_trc", trc);
-}
-
-int Settings::GetDisplayTargetPrim() const
-{
-	return settings.value("settings/display_target_prim", 0).toInt();
-}
-
-void Settings::SetDisplayTargetPrim(int prim)
-{
-	settings.setValue("settings/display_target_prim", prim);
-}
-
-
-static const QMap<PlaceboUpscaler, QString> placebo_upscaler_values = {
-	{ PlaceboUpscaler::None, "none" },
-	{ PlaceboUpscaler::Nearest, "nearest" },
-	{ PlaceboUpscaler::Bilinear, "bilinear" },
-	{ PlaceboUpscaler::Oversample, "oversample" },
-	{ PlaceboUpscaler::Bicubic, "bicubic" },
-	{ PlaceboUpscaler::Gaussian, "gaussian" },
-	{ PlaceboUpscaler::CatmullRom, "catmull_rom" },
-	{ PlaceboUpscaler::Lanczos, "lanczos" },
-	{ PlaceboUpscaler::EwaLanczos, "ewa_lanczos" },
-	{ PlaceboUpscaler::EwaLanczosSharp, "ewa_lanczossharp" },
-	{ PlaceboUpscaler::EwaLanczos4Sharpest, "ewa_lanczos4sharpest" },
-	{ PlaceboUpscaler::FSR, "fsr" },
-	{ PlaceboUpscaler::FSRCNNX8, "fsrcnnx_x2_8_0_4_1" },
-	{ PlaceboUpscaler::FSRCNNX16, "fsrcnnx_x2_16_0_4_1" },
-};
-
-static const PlaceboUpscaler placebo_upscaler_default = PlaceboUpscaler::EwaLanczosSharp;
-
-PlaceboUpscaler Settings::GetPlaceboUpscaler() const
-{
-	auto v = placebo_settings.value("placebo_settings/upscaler", placebo_upscaler_values[placebo_upscaler_default]).toString();
-	return placebo_upscaler_values.key(v, placebo_upscaler_default);
-}
-
-void Settings::SetPlaceboUpscaler(PlaceboUpscaler upscaler)
-{
-	placebo_settings.setValue("placebo_settings/upscaler", placebo_upscaler_values[upscaler]);
-}
-
-static const PlaceboUpscaler placebo_plane_upscaler_default = PlaceboUpscaler::None;
-
-PlaceboUpscaler Settings::GetPlaceboPlaneUpscaler() const
-{
-	auto v = placebo_settings.value("placebo_settings/plane_upscaler", placebo_upscaler_values[placebo_plane_upscaler_default]).toString();
-	return placebo_upscaler_values.key(v, placebo_plane_upscaler_default);
-}
-
-void Settings::SetPlaceboPlaneUpscaler(PlaceboUpscaler upscaler)
-{
-	placebo_settings.setValue("placebo_settings/plane_upscaler", placebo_upscaler_values[upscaler]);
-}
-
-static const QMap<PlaceboDownscaler, QString> placebo_downscaler_values = {
-	{ PlaceboDownscaler::None, "none" },
-	{ PlaceboDownscaler::Box, "box" },
-	{ PlaceboDownscaler::Hermite, "hermite" },
-	{ PlaceboDownscaler::Bilinear, "bilinear" },
-	{ PlaceboDownscaler::Bicubic, "bicubic" },
-	{ PlaceboDownscaler::Gaussian, "gaussian" },
-	{ PlaceboDownscaler::CatmullRom, "catmull_rom" },
-	{ PlaceboDownscaler::Mitchell, "mitchell" },
-	{ PlaceboDownscaler::Lanczos, "lanczos" },
-};
-
-static const PlaceboDownscaler placebo_downscaler_default = PlaceboDownscaler::Hermite;
-
-PlaceboDownscaler Settings::GetPlaceboDownscaler() const
-{
-	auto v = placebo_settings.value("placebo_settings/downscaler", placebo_downscaler_values[placebo_downscaler_default]).toString();
-	return placebo_downscaler_values.key(v, placebo_downscaler_default);
-}
-
-void Settings::SetPlaceboDownscaler(PlaceboDownscaler downscaler)
-{
-	placebo_settings.setValue("placebo_settings/downscaler", placebo_downscaler_values[downscaler]);
-}
-
-static const PlaceboDownscaler placebo_plane_downscaler_default = PlaceboDownscaler::None;
-
-PlaceboDownscaler Settings::GetPlaceboPlaneDownscaler() const
-{
-	auto v = placebo_settings.value("placebo_settings/plane_downscaler", placebo_downscaler_values[placebo_plane_downscaler_default]).toString();
-	return placebo_downscaler_values.key(v, placebo_plane_downscaler_default);
-}
-
-void Settings::SetPlaceboPlaneDownscaler(PlaceboDownscaler downscaler)
-{
-	placebo_settings.setValue("placebo_settings/plane_downscaler", placebo_downscaler_values[downscaler]);
-}
-
-PlaceboFrameMixer Settings::GetPlaceboFrameMixer() const
-{
-	auto v = settings.value(frame_mixer_key, placebo_frame_mixer_values[placebo_frame_mixer_default]).toString().toLower();
-	return placebo_frame_mixer_lookup.value(v, placebo_frame_mixer_default);
-}
-
-void Settings::SetPlaceboFrameMixer(PlaceboFrameMixer frame_mixer)
-{
-	settings.setValue(frame_mixer_key, placebo_frame_mixer_values[frame_mixer]);
-}
-
-bool Settings::GetPlaceboDeinterlaceEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/deinterlace", "no").toString().toLower();
-	return value == "yes";
-}
-
-void Settings::SetPlaceboDeinterlaceEnabled(bool enabled)
-{
-	placebo_settings.setValue("placebo_settings/deinterlace", enabled ? "yes" : "no");
-}
-
-PlaceboDeinterlacePreset Settings::GetPlaceboDeinterlacePreset() const
-{
-	auto v = placebo_settings.value("placebo_settings/deinterlace_preset", placebo_deinterlace_preset_values[placebo_deinterlace_preset_default]).toString();
-	return placebo_deinterlace_preset_lookup.value(v, placebo_deinterlace_preset_default);
-}
-
-void Settings::SetPlaceboDeinterlacePreset(PlaceboDeinterlacePreset preset)
-{
-	placebo_settings.setValue("placebo_settings/deinterlace_preset", placebo_deinterlace_preset_values[preset]);
-}
-
-PlaceboDeinterlaceAlgorithm Settings::GetPlaceboDeinterlaceAlgorithm() const
-{
-	auto v = placebo_settings.value("placebo_settings/deinterlace_algo", placebo_deinterlace_algo_values[placebo_deinterlace_algo_default]).toString();
-	return placebo_deinterlace_algo_lookup.value(v, placebo_deinterlace_algo_default);
-}
-
-void Settings::SetPlaceboDeinterlaceAlgorithm(PlaceboDeinterlaceAlgorithm algorithm)
-{
-	placebo_settings.setValue("placebo_settings/deinterlace_algo", placebo_deinterlace_algo_values[algorithm]);
-}
-
-bool Settings::GetPlaceboDeinterlaceSkipSpatial() const
-{
-	QString value = placebo_settings.value("placebo_settings/deinterlace_skip_spatial", "no").toString().toLower();
-	return value == "yes";
-}
-
-void Settings::SetPlaceboDeinterlaceSkipSpatial(bool skip)
-{
-	placebo_settings.setValue("placebo_settings/deinterlace_skip_spatial", skip ? "yes" : "no");
-}
-
-QString Settings::GetPlaceboDeinterlacePresetValue() const
-{
-	return placebo_settings.value("placebo_settings/deinterlace_preset", placebo_deinterlace_preset_values[placebo_deinterlace_preset_default]).toString();
-}
-
-QString Settings::GetPlaceboDeinterlaceAlgorithmValue() const
-{
-	return placebo_settings.value("placebo_settings/deinterlace_algo", placebo_deinterlace_algo_values[placebo_deinterlace_algo_default]).toString();
-}
-
-float Settings::GetPlaceboAntiringingStrength() const
-{
-	return placebo_settings.value("placebo_settings/antiringing_strength", 0.0).toFloat();
-}
-
-void Settings::SetPlaceboAntiringingStrength(float strength)
-{
-	placebo_settings.setValue("placebo_settings/antiringing_strength", QString("%1").arg(strength, 0, 'f', 2));
-}
-
-bool Settings::GetPlaceboDebandEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/deband", "yes").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboDebandEnabled(bool enabled)
-{
-	placebo_settings.setValue("placebo_settings/deband", enabled ? "yes" : "no");
-}
-
-static const QMap<PlaceboDebandPreset, QString> placebo_deband_preset_values = {
-	{ PlaceboDebandPreset::None, "" },
-	{ PlaceboDebandPreset::Default, "default" },
-};
-
-static const PlaceboDebandPreset placebo_deband_preset_default = PlaceboDebandPreset::None;
-
-PlaceboDebandPreset Settings::GetPlaceboDebandPreset() const
-{
-	auto v = placebo_settings.value("placebo_settings/deband_preset", placebo_deband_preset_values[placebo_deband_preset_default]).toString();
-	return placebo_deband_preset_values.key(v, placebo_deband_preset_default);
-}
-
-void Settings::SetPlaceboDebandPreset(PlaceboDebandPreset preset)
-{
-	if(placebo_deband_preset_values[preset].isEmpty())
-		placebo_settings.remove("placebo_settings/deband_preset");
-	else
-		placebo_settings.setValue("placebo_settings/deband_preset", placebo_deband_preset_values[preset]);
-}
-
-int Settings::GetPlaceboDebandIterations() const
-{
-	return placebo_settings.value("placebo_settings/deband_iterations", 1).toInt();
-}
-
-void Settings::SetPlaceboDebandIterations(int iterations)
-{
-	placebo_settings.setValue("placebo_settings/deband_iterations", iterations);
-}
-
-float Settings::GetPlaceboDebandThreshold() const
-{
-	return placebo_settings.value("placebo_settings/deband_threshold", 3.0).toFloat();
-}
-
-void Settings::SetPlaceboDebandThreshold(float threshold)
-{
-	placebo_settings.setValue("placebo_settings/deband_threshold",QString("%1").arg(threshold, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboDebandRadius() const
-{
-	return placebo_settings.value("placebo_settings/deband_radius", 16.0).toFloat();
-}
-
-void Settings::SetPlaceboDebandRadius(float radius)
-{
-	placebo_settings.setValue("placebo_settings/deband_radius", QString("%1").arg(radius, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboDebandGrain() const
-{
-	return placebo_settings.value("placebo_settings/deband_grain", 4.0).toFloat();
-}
-
-void Settings::SetPlaceboDebandGrain(float grain)
-{
-	placebo_settings.setValue("placebo_settings/deband_grain", QString("%1").arg(grain, 0, 'f', 1));
-}
-
-bool Settings::GetPlaceboSigmoidEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/sigmoid", "yes").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboSigmoidEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/sigmoid", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/sigmoid", "no");
-}
-
-static const QMap<PlaceboSigmoidPreset, QString> placebo_sigmoid_preset_values = {
-	{ PlaceboSigmoidPreset::None, "" },
-	{ PlaceboSigmoidPreset::Default, "default" },
-};
-
-static const PlaceboSigmoidPreset placebo_sigmoid_preset_default = PlaceboSigmoidPreset::None;
-
-PlaceboSigmoidPreset Settings::GetPlaceboSigmoidPreset() const
-{
-	auto v = placebo_settings.value("placebo_settings/sigmoid_preset", placebo_sigmoid_preset_values[placebo_sigmoid_preset_default]).toString();
-	return placebo_sigmoid_preset_values.key(v, placebo_sigmoid_preset_default);
-}
-
-void Settings::SetPlaceboSigmoidPreset(PlaceboSigmoidPreset preset)
-{
-	if(placebo_sigmoid_preset_values[preset].isEmpty())
-		placebo_settings.remove("placebo_settings/sigmoid_preset");
-	else
-		placebo_settings.setValue("placebo_settings/sigmoid_preset", placebo_sigmoid_preset_values[preset]);
-}
-
-float Settings::GetPlaceboSigmoidCenter() const
-{
-	return placebo_settings.value("placebo_settings/sigmoid_center", 0.75).toFloat();
-}
-
-void Settings::SetPlaceboSigmoidCenter(float center)
-{
-	placebo_settings.setValue("placebo_settings/sigmoid_center", QString("%1").arg(center, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboSigmoidSlope() const
-{
-	return placebo_settings.value("placebo_settings/sigmoid_slope", 6.5).toFloat();
-}
-
-void Settings::SetPlaceboSigmoidSlope(float slope)
-{
-	placebo_settings.setValue("placebo_settings/sigmoid_slope", QString("%1").arg(slope, 0, 'f', 1));
-}
-
-bool Settings::GetPlaceboColorAdjustmentEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/color_adjustment", "yes").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboColorAdjustmentEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/color_adjustment", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/color_adjustment", "no");
-}
-
-static const QMap<PlaceboColorAdjustmentPreset, QString> placebo_color_adjustment_preset_values = {
-	{ PlaceboColorAdjustmentPreset::None, "" },
-	{ PlaceboColorAdjustmentPreset::Neutral, "neutral" },
-};
-
-static const PlaceboColorAdjustmentPreset placebo_color_adjustment_preset_default = PlaceboColorAdjustmentPreset::None;
-
-PlaceboColorAdjustmentPreset Settings::GetPlaceboColorAdjustmentPreset() const
-{
-	auto v = placebo_settings.value("placebo_settings/color_adjustment_preset", placebo_color_adjustment_preset_values[placebo_color_adjustment_preset_default]).toString();
-	return placebo_color_adjustment_preset_values.key(v, placebo_color_adjustment_preset_default);
-}
-
-void Settings::SetPlaceboColorAdjustmentPreset(PlaceboColorAdjustmentPreset preset)
-{
-	if(placebo_color_adjustment_preset_values[preset].isEmpty())
-		placebo_settings.remove("placebo_settings/color_adjustment_preset");
-	else
-		placebo_settings.setValue("placebo_settings/color_adjustment_preset", placebo_color_adjustment_preset_values[preset]);
-}
-
-float Settings::GetPlaceboColorAdjustmentBrightness() const
-{
-	return placebo_settings.value("placebo_settings/brightness", 0.0).toFloat();
-}
-
-void Settings::SetPlaceboColorAdjustmentBrightness(float brightness)
-{
-	placebo_settings.setValue("placebo_settings/brightness", QString("%1").arg(brightness, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboColorAdjustmentContrast() const
-{
-	return placebo_settings.value("placebo_settings/contrast", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboColorAdjustmentContrast(float contrast)
-{
-	placebo_settings.setValue("placebo_settings/contrast", QString("%1").arg(contrast, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboColorAdjustmentSaturation() const
-{
-	return placebo_settings.value("placebo_settings/saturation", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboColorAdjustmentSaturation(float saturation)
-{
-	placebo_settings.setValue("placebo_settings/saturation", QString("%1").arg(saturation, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboColorAdjustmentHue() const
-{
-	return placebo_settings.value("placebo_settings/hue", 0.0).toFloat();
-}
-
-void Settings::SetPlaceboColorAdjustmentHue(float hue)
-{
-	placebo_settings.setValue("placebo_settings/hue", QString("%1").arg(hue, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboColorAdjustmentGamma() const
-{
-	return placebo_settings.value("placebo_settings/gamma", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboColorAdjustmentGamma(float gamma)
-{
-	placebo_settings.setValue("placebo_settings/gamma", QString("%1").arg(gamma, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboColorAdjustmentTemperature() const
-{
-	return placebo_settings.value("placebo_settings/temperature", 0.0).toFloat();
-}
-
-void Settings::SetPlaceboColorAdjustmentTemperature(float temperature)
-{
-	placebo_settings.setValue("placebo_settings/temperature", QString("%1").arg(temperature, 0, 'f', 3));
-}
-
-bool Settings::GetPlaceboPeakDetectionEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/peak_detect", "yes").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboPeakDetectionEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/peak_detect", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/peak_detect", "no");
-}
-
-static const QMap<PlaceboPeakDetectionPreset, QString> placebo_peak_detection_preset_values = {
-	{ PlaceboPeakDetectionPreset::None, "" },
-	{ PlaceboPeakDetectionPreset::Default, "default" },
-	{ PlaceboPeakDetectionPreset::HighQuality, "high_quality" },
-};
-
-static const PlaceboPeakDetectionPreset placebo_peak_detection_preset_default = PlaceboPeakDetectionPreset::None;
-
-PlaceboPeakDetectionPreset Settings::GetPlaceboPeakDetectionPreset() const
-{
-	auto v = placebo_settings.value("placebo_settings/peak_detect_preset", placebo_peak_detection_preset_values[placebo_peak_detection_preset_default]).toString();
-	return placebo_peak_detection_preset_values.key(v, placebo_peak_detection_preset_default);
-}
-
-void Settings::SetPlaceboPeakDetectionPreset(PlaceboPeakDetectionPreset preset)
-{
-	if(placebo_peak_detection_preset_values[preset].isEmpty())
-		placebo_settings.remove("placebo_settings/peak_detect_preset");
-	else
-		placebo_settings.setValue("placebo_settings/peak_detect_preset", placebo_peak_detection_preset_values[preset]);
-}
-
-float Settings::GetPlaceboPeakDetectionPeakSmoothingPeriod() const
-{
-	return placebo_settings.value("placebo_settings/peak_smoothing_period", 20.0).toFloat();
-}
-
-void Settings::SetPlaceboPeakDetectionPeakSmoothingPeriod(float period)
-{
-	placebo_settings.setValue("placebo_settings/peak_smoothing_period", QString("%1").arg(period, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboPeakDetectionSceneThresholdLow() const
-{
-	return placebo_settings.value("placebo_settings/scene_threshold_low", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboPeakDetectionSceneThresholdLow(float threshold_low)
-{
-	placebo_settings.setValue("placebo_settings/scene_threshold_low", QString("%1").arg(threshold_low, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboPeakDetectionSceneThresholdHigh() const
-{
-	return placebo_settings.value("placebo_settings/scene_threshold_high", 3.0).toFloat();
-}
-
-void Settings::SetPlaceboPeakDetectionSceneThresholdHigh(float threshold_high)
-{
-	placebo_settings.setValue("placebo_settings/scene_threshold_high", QString("%1").arg(threshold_high, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboPeakDetectionPeakPercentile() const
-{
-	return placebo_settings.value("placebo_settings/peak_percentile", 100.0).toFloat();
-}
-
-void Settings::SetPlaceboPeakDetectionPeakPercentile(float peak)
-{
-	placebo_settings.setValue("placebo_settings/peak_percentile", QString("%1").arg(peak, 0, 'f', 3));
-}
-
-float Settings::GetPlaceboPeakDetectionBlackCutoff() const
-{
-	return placebo_settings.value("placebo_settings/black_cutoff", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboPeakDetectionBlackCutoff(float cutoff)
-{
-	placebo_settings.setValue("placebo_settings/black_cutoff", QString("%1").arg(cutoff, 0, 'f', 1));
-}
-
-bool Settings::GetPlaceboPeakDetectionAllowDelayedPeak() const
-{
-	bool allowed;
-	QString value = placebo_settings.value("placebo_settings/allow_delayed_peak", "no").toString();
-	if(value == "yes")
-		allowed = true;
-	else
-		allowed = false;
-	return allowed;
-}
-
-void Settings::SetPlaceboPeakDetectionAllowDelayedPeak(bool allowed)
-{
-	if(allowed)
-		placebo_settings.setValue("placebo_settings/allow_delayed_peak", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/allow_delayed_peak", "no");
-}
-
-bool Settings::GetPlaceboColorMappingEnabled() const
-{
-	bool enabled;
-	QString value = placebo_settings.value("placebo_settings/color_map", "yes").toString();
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboColorMappingEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/color_map", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/color_map", "no");
-}
-
-static const QMap<PlaceboColorMappingPreset, QString> placebo_color_mapping_preset_values = {
-	{ PlaceboColorMappingPreset::None, "" },
-	{ PlaceboColorMappingPreset::Default, "default" },
-	{ PlaceboColorMappingPreset::HighQuality, "high_quality" },
-};
-
-static const PlaceboColorMappingPreset placebo_color_mapping_default = PlaceboColorMappingPreset::None;
-
-PlaceboColorMappingPreset Settings::GetPlaceboColorMappingPreset() const
-{
-	auto v = placebo_settings.value("placebo_settings/color_map_preset", placebo_color_mapping_preset_values[placebo_color_mapping_default]).toString();
-	return placebo_color_mapping_preset_values.key(v, placebo_color_mapping_default);
-}
-
-void Settings::SetPlaceboColorMappingPreset(PlaceboColorMappingPreset preset)
-{
-	if(placebo_color_mapping_preset_values[preset].isEmpty())
-		placebo_settings.remove("placebo_settings/color_map_preset");
-	else
-		placebo_settings.setValue("placebo_settings/color_map_preset", placebo_color_mapping_preset_values[preset]);
-}
-
-static const QMap<PlaceboGamutMappingFunction, QString> placebo_gamut_mapping_function_values = {
-	{ PlaceboGamutMappingFunction::Clip, "clip" },
-	{ PlaceboGamutMappingFunction::Perceptual, "perceptual" },
-	{ PlaceboGamutMappingFunction::SoftClip, "softclip" },
-	{ PlaceboGamutMappingFunction::Relative, "relative" },
-	{ PlaceboGamutMappingFunction::Saturation, "saturation" },
-	{ PlaceboGamutMappingFunction::Absolute, "absolute" },
-	{ PlaceboGamutMappingFunction::Desaturate, "desaturate" },
-	{ PlaceboGamutMappingFunction::Darken, "darken" },
-	{ PlaceboGamutMappingFunction::Highlight, "highlight" },
-	{ PlaceboGamutMappingFunction::Linear, "linear" },
-};
-
-static const PlaceboGamutMappingFunction placebo_gamut_mapping_function_default = PlaceboGamutMappingFunction::Perceptual;
-
-PlaceboGamutMappingFunction Settings::GetPlaceboGamutMappingFunction() const
-{
-	auto v = placebo_settings.value("placebo_settings/gamut_mapping", placebo_gamut_mapping_function_values[placebo_gamut_mapping_function_default]).toString();
-	return placebo_gamut_mapping_function_values.key(v, placebo_gamut_mapping_function_default);
-}
-
-void Settings::SetPlaceboGamutMappingFunction(PlaceboGamutMappingFunction function)
-{
-	placebo_settings.setValue("placebo_settings/gamut_mapping", placebo_gamut_mapping_function_values[function]);
-}
-
-float Settings::GetPlaceboGamutMappingPerceptualDeadzone() const
-{
-	return placebo_settings.value("placebo_settings/perceptual_deadzone", 0.30).toFloat();
-}
-
-void Settings::SetPlaceboGamutMappingPerceptualDeadzone(float deadzone)
-{
-	placebo_settings.setValue("placebo_settings/perceptual_deadzone", QString("%1").arg(deadzone, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboGamutMappingPerceptualStrength() const
-{
-	return placebo_settings.value("placebo_settings/perceptual_strength", 0.80).toFloat();
-}
-
-void Settings::SetPlaceboGamutMappingPerceptualStrength(float strength)
-{
-	placebo_settings.setValue("placebo_settings/perceptual_strength", QString("%1").arg(strength, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboGamutMappingColorimetricGamma() const
-{
-	return placebo_settings.value("placebo_settings/colorimetric_gamma", 1.80).toFloat();
-}
-
-void Settings::SetPlaceboGamutMappingColorimetricGamma(float gamma)
-{
-	placebo_settings.setValue("placebo_settings/colorimetric_gamma", QString("%1").arg(gamma, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboGamutMappingSoftClipKnee() const
-{
-	return placebo_settings.value("placebo_settings/softclip_knee", 0.70).toFloat();
-}
-
-void Settings::SetPlaceboGamutMappingSoftClipKnee(float knee)
-{
-	placebo_settings.setValue("placebo_settings/softclip_knee", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboGamutMappingSoftClipDesat() const
-{
-	return placebo_settings.value("placebo_settings/softclip_desat", 0.35).toFloat();
-}
-
-void Settings::SetPlaceboGamutMappingSoftClipDesat(float strength)
-{
-	placebo_settings.setValue("placebo_settings/softclip_desat", QString("%1").arg(strength, 0, 'f', 2));
-}
-
-int Settings::GetPlaceboGamutMappingLut3dSizeI() const
-{
-	return placebo_settings.value("placebo_settings/lut3d_size_I", 48).toInt();
-}
-
-void Settings::SetPlaceboGamutMappingLut3dSizeI(int size)
-{
-	placebo_settings.setValue("placebo_settings/lut3d_size_I", size);
-}
-
-int Settings::GetPlaceboGamutMappingLut3dSizeC() const
-{
-	return placebo_settings.value("placebo_settings/lut3d_size_C", 32).toInt();
-}
-
-void Settings::SetPlaceboGamutMappingLut3dSizeC(int size)
-{
-	placebo_settings.setValue("placebo_settings/lut3d_size_C", size);
-}
-
-int Settings::GetPlaceboGamutMappingLut3dSizeH() const
-{
-	return placebo_settings.value("placebo_settings/lut3d_size_h", 256).toInt();
-}
-
-void Settings::SetPlaceboGamutMappingLut3dSizeH(int size)
-{
-	placebo_settings.setValue("placebo_settings/lut3d_size_h", size);
-}
-
-bool Settings::GetPlaceboGamutMappingLut3dTricubicEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/lut3d_tricubic", "no").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboGamutMappingLut3dTricubicEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/lut3d_tricubic", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/lut3d_tricubic", "no");
-}
-
-bool Settings::GetPlaceboGamutMappingGamutExpansionEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/gamut_expansion", "no").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboGamutMappingGamutExpansionEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/gamut_expansion", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/gamut_expansion", "no");
-}
-
-static const QMap<PlaceboToneMappingFunction, QString> placebo_tone_mapping_function_values = {
-	{ PlaceboToneMappingFunction::Clip, "clip" },
-	{ PlaceboToneMappingFunction::Spline, "spline" },
-	{ PlaceboToneMappingFunction::St209440, "st2094-40" },
-	{ PlaceboToneMappingFunction::St209410, "st2094-10" },
-	{ PlaceboToneMappingFunction::Bt2390, "bt2390" },
-	{ PlaceboToneMappingFunction::Bt2446a, "bt2446a" },
-	{ PlaceboToneMappingFunction::Reinhard, "reinhard" },
-	{ PlaceboToneMappingFunction::Mobius, "mobius" },
-	{ PlaceboToneMappingFunction::Hable, "hable" },
-	{ PlaceboToneMappingFunction::Gamma, "gamma" },
-	{ PlaceboToneMappingFunction::Linear, "linear" },
-	{ PlaceboToneMappingFunction::LinearLight, "linearlight" },
-};
-
-static const PlaceboToneMappingFunction placebo_tone_mapping_function_default = PlaceboToneMappingFunction::Spline;
-
-PlaceboToneMappingFunction Settings::GetPlaceboToneMappingFunction() const
-{
-	auto v = placebo_settings.value("placebo_settings/tone_mapping", placebo_tone_mapping_function_values[placebo_tone_mapping_function_default]).toString();
-	return placebo_tone_mapping_function_values.key(v, placebo_tone_mapping_function_default);
-}
-
-void Settings::SetPlaceboToneMappingFunction(PlaceboToneMappingFunction function)
-{
-	placebo_settings.setValue("placebo_settings/tone_mapping", placebo_tone_mapping_function_values[function]);
-}
-
-float Settings::GetPlaceboToneMappingKneeAdaptation() const
-{
-	return placebo_settings.value("placebo_settings/knee_adaptation", 0.4).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingKneeAdaptation(float knee)
-{
-	placebo_settings.setValue("placebo_settings/knee_adaptation", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingKneeMinimum() const
-{
-	return placebo_settings.value("placebo_settings/knee_minimum", 0.1).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingKneeMinimum(float knee)
-{
-	placebo_settings.setValue("placebo_settings/knee_minimum", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingKneeMaximum() const
-{
-	return placebo_settings.value("placebo_settings/knee_maximum", 0.8).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingKneeMaximum(float knee)
-{
-	placebo_settings.setValue("placebo_settings/knee_maximum", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingKneeDefault() const
-{
-	return placebo_settings.value("placebo_settings/knee_default", 0.4).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingKneeDefault(float knee)
-{
-	placebo_settings.setValue("placebo_settings/knee_default", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingKneeOffset() const
-{
-	return placebo_settings.value("placebo_settings/knee_offset", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingKneeOffset(float knee)
-{
-	placebo_settings.setValue("placebo_settings/knee_offset", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingSlopeTuning() const
-{
-	return placebo_settings.value("placebo_settings/slope_tuning", 1.5).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingSlopeTuning(float slope)
-{
-	placebo_settings.setValue("placebo_settings/slope_tuning", QString("%1").arg(slope, 0, 'f', 1));
-}
-
-float Settings::GetPlaceboToneMappingSlopeOffset() const
-{
-	return placebo_settings.value("placebo_settings/slope_offset", 0.2).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingSlopeOffset(float offset)
-{
-	placebo_settings.setValue("placebo_settings/slope_offset", QString("%1").arg(offset, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingSplineContrast() const
-{
-	return placebo_settings.value("placebo_settings/spline_contrast", 0.5).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingSplineContrast(float contrast)
-{
-	placebo_settings.setValue("placebo_settings/spline_contrast", QString("%1").arg(contrast, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingReinhardContrast() const
-{
-	return placebo_settings.value("placebo_settings/reinhard_contrast", 0.5).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingReinhardContrast(float contrast)
-{
-	placebo_settings.setValue("placebo_settings/reinhard_contrast", QString("%1").arg(contrast, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingLinearKnee() const
-{
-	return placebo_settings.value("placebo_settings/linear_knee", 0.3).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingLinearKnee(float knee)
-{
-	placebo_settings.setValue("placebo_settings/linear_knee", QString("%1").arg(knee, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingExposure() const
-{
-	return placebo_settings.value("placebo_settings/exposure", 1.0).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingExposure(float exposure)
-{
-	placebo_settings.setValue("placebo_settings/exposure", QString("%1").arg(exposure, 0, 'f', 1));
-}
-
-bool Settings::GetPlaceboToneMappingInverseToneMappingEnabled() const
-{
-	QString value = placebo_settings.value("placebo_settings/inverse_tone_mapping", "no").toString();
-	bool enabled;
-	if(value == "yes")
-		enabled = true;
-	else
-		enabled = false;
-	return enabled;
-}
-
-void Settings::SetPlaceboToneMappingInverseToneMappingEnabled(bool enabled)
-{
-	if(enabled)
-		placebo_settings.setValue("placebo_settings/inverse_tone_mapping", "yes");
-	else
-		placebo_settings.setValue("placebo_settings/inverse_tone_mapping", "no");
-}
-
-static const QMap<PlaceboToneMappingMetadata, QString> placebo_tone_mapping_metadata_values = {
-	{ PlaceboToneMappingMetadata::Any, "any" },
-	{ PlaceboToneMappingMetadata::None, "none" },
-	{ PlaceboToneMappingMetadata::Hdr10, "hdr10" },
-	{ PlaceboToneMappingMetadata::Hdr10Plus, "hdr10plus" },
-	{ PlaceboToneMappingMetadata::CieY, "cie_y" },
-};
-
-static const PlaceboToneMappingMetadata placebo_tone_mapping_metadata_default = PlaceboToneMappingMetadata::Any;
-
-PlaceboToneMappingMetadata Settings::GetPlaceboToneMappingMetadata() const
-{
-	auto v = placebo_settings.value("placebo_settings/tone_map_metadata", placebo_tone_mapping_metadata_values[placebo_tone_mapping_metadata_default]).toString();
-	return placebo_tone_mapping_metadata_values.key(v, placebo_tone_mapping_metadata_default);
-}
-
-void Settings::SetPlaceboToneMappingMetadata(PlaceboToneMappingMetadata function)
-{
-	placebo_settings.setValue("placebo_settings/tone_map_metadata", placebo_tone_mapping_metadata_values[function]);
-}
-
-int Settings::GetPlaceboToneMappingToneLutSize() const
-{
-	return placebo_settings.value("placebo_settings/tone_lut_size", 256).toInt();
-}
-
-void Settings::SetPlaceboToneMappingToneLutSize(int size)
-{
-	placebo_settings.setValue("placebo_settings/tone_lut_size", size);
-}
-
-float Settings::GetPlaceboToneMappingContrastRecovery() const
-{
-	return placebo_settings.value("placebo_settings/contrast_recovery", 0.0).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingContrastRecovery(float recovery)
-{
-	placebo_settings.setValue("placebo_settings/contrast_recovery", QString("%1").arg(recovery, 0, 'f', 2));
-}
-
-float Settings::GetPlaceboToneMappingContrastSmoothness() const
-{
-	return placebo_settings.value("placebo_settings/contrast_smoothness", 3.5).toFloat();
-}
-
-void Settings::SetPlaceboToneMappingContrastSmoothness(float smoothness)
-{
-	placebo_settings.setValue("placebo_settings/contrast_smoothness", QString("%1").arg(smoothness, 0, 'f', 1));
 }
 
 void Settings::LoadProfiles()
@@ -3183,13 +2689,6 @@ QMap<Qt::Key, int> Settings::GetControllerMappingForDecoding()
 
 // ---- UI overhaul settings (see settings.h) --------------------------------------------------
 
-void Settings::SetShowStreamStats(bool enabled)
-{
-	const int level = GetStatsLevel();
-	settings.setValue("settings/show_stream_stats", enabled);
-	settings.setValue("settings/stats_level", enabled ? qMax(1, level) : 0);
-}
-
 int Settings::GetStatsLevel() const
 {
 	if(!settings.contains("settings/stats_level"))
@@ -3221,14 +2720,14 @@ bool Settings::GetEffectiveFramePacing() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_PACING"))
 		return std::strtol(e, nullptr, 10) != 0;
-	return GetFramePacing();
+	return true;
 }
 
 int Settings::GetEffectivePacerHoldUs() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_PACER_HOLD_US"))
 		return static_cast<int>(qBound(0LL, std::strtoll(e, nullptr, 10), 20000LL));
-	return GetPacerHoldUs();
+	return 0;
 }
 
 bool Settings::GetEffectiveAudioLowLatency() const
@@ -3249,68 +2748,155 @@ double Settings::GetEffectiveBtHapticsGain() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_BT_HAPTICS_GAIN"))
 		return qBound(0.1, std::strtod(e, nullptr), 4.0);
-	return GetBtHapticsGain();
+	return 1.0;
 }
 
 int Settings::GetEffectiveHapticGate() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_HAPTIC_GATE"))
 		return static_cast<int>(qBound(0L, std::strtol(e, nullptr, 10), 60000L));
-	return GetHapticGate();
+	return 3000;
 }
 
 bool Settings::GetEffectiveRumbleEvents() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_RUMBLE_EVENTS"))
 		return std::strtol(e, nullptr, 10) != 0;
-	return GetRumbleEvents();
+	return true;
 }
 
-int Settings::GetEffectiveVulkanDecodeMode() const
+bool Settings::GetEffectiveIdrOnFecFailure() const
 {
-	if(const char *e = ExpValue("CHIAKI_VK_DECODE"))
-		return std::strtol(e, nullptr, 10) != 0 ? 1 : 2;
-	return GetVulkanDecodeMode();
+	if(const char *e = ExpValue("CHIAKI_EXP_IDR_ON_FEC_FAILURE"))
+		return std::strtol(e, nullptr, 10) != 0;
+	return false;
+}
+
+bool Settings::GetEffectiveDeferredSwap() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_DEFERRED_SWAP"))
+		return std::strtol(e, nullptr, 10) != 0;
+	return false;
+}
+
+bool Settings::GetEffectiveFrameQueue() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_FRAME_QUEUE"))
+		return std::strtol(e, nullptr, 10) != 0;
+	return false;
+}
+
+QString Settings::GetEffectiveFrameMixer() const
+{
+	if(const char *e = ExpValue("CHIAKI_EXP_FRAME_MIXER"))
+		return QString::fromLatin1(e).trimmed().toLower();
+	return QStringLiteral("none");
+}
+
+bool Settings::GetUseZeroCopy() const
+{
+	return settings.value("settings/use_zero_copy", true).toBool() && settings.value("settings/d3d11_vk_bridge", true).toBool();
+}
+
+void Settings::SetUseZeroCopy(bool enabled)
+{
+	settings.setValue("settings/use_zero_copy", enabled);
+	if(enabled && !settings.value("settings/d3d11_vk_bridge", true).toBool())
+		settings.setValue("settings/d3d11_vk_bridge", true); // or it would keep zero copy off
+}
+
+static QString BridgeOverride()
+{
+	const char *e = ExpValue("CHIAKI_D3D11_VK_BRIDGE");
+	return e ? QString::fromLatin1(e).trimmed().toLower() : QString();
+}
+
+bool Settings::GetEffectiveUseZeroCopy() const
+{
+	return BridgeOverride().isEmpty() ? GetUseZeroCopy() : settings.value("settings/use_zero_copy", true).toBool();
 }
 
 bool Settings::GetEffectiveD3D11VkBridge() const
 {
 	// Same rules as D3D11VkBridge::EnabledBySwitch: "0", "off", "false", "no" (any case) turn it off,
 	// anything else set turns it on.
-	if(const char *e = ExpValue("CHIAKI_D3D11_VK_BRIDGE"))
-	{
-		const QString v = QString::fromLatin1(e).trimmed().toLower();
-		if(v.isEmpty())
-			return GetD3D11VkBridge();
-		return !(v == QLatin1String("0") || v == QLatin1String("off") || v == QLatin1String("false") || v == QLatin1String("no"));
-	}
-	return GetD3D11VkBridge();
+	const QString v = BridgeOverride();
+	if(v.isEmpty())
+		return GetUseZeroCopy();
+	return !(v == QLatin1String("0") || v == QLatin1String("off") || v == QLatin1String("false") || v == QLatin1String("no"));
 }
 
-QString Settings::GetEffectiveBalancedUpscaler() const
+QString Settings::GetKbmPreset() const
+{
+	const QString preset = settings.value("settings/kbm_preset", QStringLiteral("gaming")).toString();
+	return preset == QLatin1String("menu") ? QStringLiteral("gaming") : preset;
+}
+
+bool Settings::GetPictureFilters() const
+{
+	if(settings.contains("settings/picture_filters"))
+		return settings.value("settings/picture_filters").toBool();
+	return settings.value("settings/placebo_preset").toString() != QLatin1String("fast");
+}
+
+QString Settings::GetEffectiveUpscaler() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_UPSCALER"))
 		return QString::fromLatin1(e);
-	const QString v = GetBalancedUpscaler().trimmed();
-	return v.isEmpty() ? QStringLiteral("spline16") : v;
+	return QStringLiteral("lanczos");
 }
 
-bool Settings::GetEffectiveBalancedChromaLanczos() const
+bool Settings::GetEffectiveChromaLanczos() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_CHROMA_LANCZOS"))
 		return *e == '1';
-	// The separate chroma scaling row is gone: ignore any old stored value.
 	return false;
 }
 
-bool Settings::GetEffectiveBalancedDeband() const
+bool Settings::GetEffectiveDeband() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_DEBAND"))
 		return *e == '1';
-	return GetBalancedDeband();
+	return true;
 }
 
-// DEFAULT Balanced sharpening in percent (0..100, step 5). THIS IS THE ONE PLACE TO CHANGE IT.
+static int ExpInt(const char *name, int max)
+{
+	const char *e = ExpValue(name);
+	return e ? static_cast<int>(qBound(0L, std::strtol(e, nullptr, 10), static_cast<long>(max))) : 0;
+}
+
+int Settings::GetEffectiveIntelVsrMode() const
+{
+	return ExpInt("CHIAKI_EXP_INTEL_VSR", 2);
+}
+
+int Settings::GetEffectiveIntelDenoise() const
+{
+	return ExpInt("CHIAKI_EXP_INTEL_DENOISE", 100);
+}
+
+int Settings::GetEffectiveIntelSharpen() const
+{
+	return ExpInt("CHIAKI_EXP_INTEL_SHARPEN", 100);
+}
+
+bool Settings::GetEffectiveSmoothFrames() const
+{
+	return ExpInt("CHIAKI_EXP_SMOOTH", 1) != 0;
+}
+
+bool Settings::TakeStreamHint()
+{
+	static constexpr int kStreams = 5;
+	const int shown = settings.value("settings/stream_hints_shown", 0).toInt();
+	if(shown >= kStreams)
+		return false;
+	settings.setValue("settings/stream_hints_shown", shown + 1);
+	return true;
+}
+
+// DEFAULT sharpness in percent (0..100, step 5). THIS IS THE ONE PLACE TO CHANGE IT.
 //   100 = RCAS SHARPNESS 0.0: the behaviour before this setting existed (strongest).
 //    50 = RCAS SHARPNESS 1.0: matched a true 1440p picture's edge sharpness in the offline test.
 // QML reads it via Chiaki.settings.upscaleSharpnessDefault, so the Settings page, the F1 panel
@@ -3347,29 +2933,15 @@ int Settings::GetEffectiveUpscaleSharpness() const
 	return GetUpscaleSharpness();
 }
 
-static QString NormalizeSharpenMode(const QString &mode)
-{
-	const QString m = mode.trimmed().toLower();
-	if(m == QLatin1String("rcas") || m == QLatin1String("classic"))
-		return QStringLiteral("rcas");
-	return QStringLiteral("zerowave");
-}
-
-QString Settings::GetSharpenMode() const
-{
-	return NormalizeSharpenMode(settings.value("settings/sharpen_mode", QStringLiteral("zerowave")).toString());
-}
-
-void Settings::SetSharpenMode(const QString &mode)
-{
-	settings.setValue("settings/sharpen_mode", NormalizeSharpenMode(mode));
-}
-
 QString Settings::GetEffectiveSharpenMode() const
 {
 	if(const char *e = ExpValue("CHIAKI_EXP_SHARPEN_MODE"))
-		return NormalizeSharpenMode(QString::fromLatin1(e));
-	return GetSharpenMode();
+	{
+		const QString m = QString::fromLatin1(e).trimmed().toLower();
+		if(m == QLatin1String("rcas") || m == QLatin1String("classic"))
+			return QStringLiteral("rcas");
+	}
+	return QStringLiteral("zerowave");
 }
 
 QByteArray Settings::UpscaleSharpnessToRcasDefine(int pct)

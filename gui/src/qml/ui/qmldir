@@ -2,6 +2,7 @@ singleton Theme 1.0 Theme.qml
 AppButton 1.0 AppButton.qml
 GlyphHint 1.0 GlyphHint.qml
 HintBar 1.0 HintBar.qml
+HdrBrightnessCombo 1.0 HdrBrightnessCombo.qml
 NotificationHost 1.0 NotificationHost.qml
 ConsoleCard 1.0 ConsoleCard.qml
 ConnectOverlay 1.0 ConnectOverlay.qml

@@ -642,14 +642,14 @@ static MunitResult test_seq_wrap(const MunitParameter params[], void *user)
 
 static MunitResult test_queue_overflow(const MunitParameter params[], void *user)
 {
-	// gap early in a big frame: the full 64-slot queue already releases it, same as today
+	// gap early in a frame of more than 64 packets: everything behind it is handed over ahead of order
 	Sim *s = run(&cfg_30fps_s100, mod_s100_u10, false, 160000);
 	expect_frame(s, 501, 43333, RES_FEC);
-	munit_assert_uint64(s->q.dispatched_ahead, ==, 63);
+	munit_assert_uint64(s->q.dispatched_ahead, ==, 90);
 	munit_assert_uint64(s->q.dropped, ==, 0);
 	sim_free(s);
 	s = run(&cfg_30fps_s100, mod_s100_u10, true, 160000);
-	expect_frame(s, 501, 43333, RES_FEC);
+	expect_frame(s, 501, 51324, RES_FEC); // the plain queue waits for its timeout
 	sim_free(s);
 
 	// gap in the last 63 units
@@ -660,6 +660,59 @@ static MunitResult test_queue_overflow(const MunitParameter params[], void *user
 	s = run(&cfg_30fps_s100, mod_s100_u80, true, 160000);
 	expect_frame(s, 501, 57624, RES_FEC);
 	sim_free(s);
+	return MUNIT_OK;
+}
+
+static void mod_two_holes(Sim *s)
+{
+	for(int u = 110; u <= 119; u++)
+		lose(s, 1, u);
+	for(int u = 0; u <= 2; u++)
+		lose(s, 2, u);
+	for(int u = 60; u <= 74; u++)
+		lose(s, 2, u);
+}
+
+// Two bursts of loss shortly after each other, as on a mobile or VPN connection. What arrived between them must not
+// be thrown away to make room for what comes after: the frame has 18 units missing and 20 FEC units.
+static MunitResult test_two_holes(const MunitParameter params[], void *user)
+{
+	static const Cfg cfg = { .S = 100, .R = 20, .pi0 = 100, .fi0 = 1, .interval = 16667, .spacing = 20, .frames = 5 };
+	for(int legacy = 0; legacy < 2; legacy++)
+	{
+		Sim *s = run(&cfg, mod_two_holes, legacy, 200000);
+		munit_assert_uint64(s->q.dropped, ==, 0);
+		for(int frame = 1; frame <= 5; frame++)
+			munit_assert_int(find_ev(s, frame)->result, ==, frame == 3 ? RES_FEC : RES_OK);
+		sim_free(s);
+	}
+	return MUNIT_OK;
+}
+
+static void mod_many_holes(Sim *s)
+{
+	for(int u = 5; u < 60; u += 10)
+		lose(s, 1, u);
+}
+
+// Six separate packets of one frame are lost, more than its 4 FEC units can replace. Their waits run at the same
+// time, not one after another: the frames behind it must not come later than they arrive.
+static MunitResult test_many_holes(const MunitParameter params[], void *user)
+{
+	static const Cfg cfg = { .S = 60, .R = 4, .pi0 = 100, .fi0 = 1, .interval = 16667, .spacing = 50, .frames = 5 };
+	for(int legacy = 0; legacy < 2; legacy++)
+	{
+		Sim *s = run(&cfg, mod_many_holes, legacy, 300000);
+		munit_assert_uint64(s->q.dropped, ==, 0);
+		munit_assert_int(find_ev(s, 2)->result, ==, RES_FAIL);
+		for(int frame = 3; frame <= 5; frame++)
+		{
+			FlushEv *e = find_ev(s, frame);
+			munit_assert_int(e->result, ==, RES_OK);
+			munit_assert_int64(e->t, <=, 1000 + (frame - 1) * cfg.interval + 63 * cfg.spacing);
+		}
+		sim_free(s);
+	}
 	return MUNIT_OK;
 }
 
@@ -702,6 +755,151 @@ static MunitResult test_burst_across_frames(const MunitParameter params[], void 
 		sim_free(s);
 		sim_free(legacy);
 	}
+	return MUNIT_OK;
+}
+
+#define OUTAGE_UNITS 12
+
+typedef struct
+{
+	ChiakiTakionVideoQueue q;
+	int64_t now;
+	uint16_t frame_index;
+	int delivered;
+	uint16_t first_frame_index; // of what was delivered since delivered was 0
+	uint16_t last_packet_index;
+	uint16_t last_frame_index;
+} OutageSim;
+
+static void outage_cb(ChiakiTakionAVPacket *p, void *user)
+{
+	OutageSim *s = user;
+	if(s->delivered++ == 0)
+		s->first_frame_index = p->frame_index;
+	s->last_packet_index = p->packet_index;
+	s->last_frame_index = p->frame_index;
+}
+
+static void outage_push(OutageSim *s, uint16_t frame_index, uint16_t packet_index, uint16_t unit_index)
+{
+	ChiakiTakionAVPacket p;
+	memset(&p, 0, sizeof(p));
+	p.is_video = true;
+	p.packet_index = packet_index;
+	p.frame_index = frame_index;
+	p.unit_index = unit_index;
+	p.units_in_frame_total = OUTAGE_UNITS;
+	p.units_in_frame_fec = 2;
+	uint8_t *buf = malloc(1);
+	munit_assert_not_null(buf);
+	chiaki_takion_video_queue_push(&s->q, &p, buf, 1, s->now);
+}
+
+/** Pushes whole frames in order, the first packet being packet_index. Returns the index after the last one. */
+static uint16_t outage_push_frames(OutageSim *s, uint16_t packet_index, int frames)
+{
+	for(int k = 0; k < frames; k++, s->frame_index++)
+		for(uint16_t u = 0; u < OUTAGE_UNITS; u++, s->now += 100)
+			outage_push(s, s->frame_index, packet_index++, u);
+	return packet_index;
+}
+
+// The network is gone for some seconds while the console keeps sending. The 16 bit packet index has then moved on by
+// any amount, also by more than half its range, where the new packets look older than the last one. The picture
+// must be back with the first new frame, not when the index has come round far enough.
+static MunitResult test_outage(const MunitParameter params[], void *user)
+{
+	static const uint16_t lost[] = { 20000, 32767, 32768, 32769, 40000, 65000, 65535 - 64 };
+	for(int legacy = 0; legacy < 2; legacy++)
+	{
+		for(size_t i = 0; i < sizeof(lost) / sizeof(lost[0]); i++)
+		{
+			OutageSim s;
+			memset(&s, 0, sizeof(s));
+			s.now = 1000;
+			chiaki_takion_video_queue_init(&s.q, get_test_log(), outage_cb, &s);
+			chiaki_takion_video_queue_set_legacy(&s.q, legacy);
+			uint16_t next = outage_push_frames(&s, 60000, 20);
+			munit_assert_int(s.delivered, ==, 20 * OUTAGE_UNITS);
+
+			s.now += 8000000;
+			s.frame_index += 480;
+			next = (uint16_t)(next + lost[i]);
+			for(int k = 1; k <= 10; k++)
+			{
+				next = outage_push_frames(&s, next, 1);
+				if(s.delivered != (20 + k) * OUTAGE_UNITS)
+					munit_errorf("%s, %u packets lost: %d packets delivered after new frame %d", legacy ? "legacy" : "fec-aware",
+						(unsigned int)lost[i], s.delivered - 20 * OUTAGE_UNITS, k);
+			}
+			munit_assert_uint16(s.last_packet_index, ==, (uint16_t)(next - 1));
+			munit_assert_uint64(s.q.dropped, ==, 0);
+			chiaki_takion_video_queue_fini(&s.q);
+		}
+	}
+	return MUNIT_OK;
+}
+
+// The end of the old packets was still on the way when the network came back. They count as a sign of life, so the
+// new ones are dropped until 500 ms after the last old one, but no longer. From then on every frame is complete.
+static MunitResult test_outage_with_leftovers(const MunitParameter params[], void *user)
+{
+	for(int legacy = 0; legacy < 2; legacy++)
+	{
+		OutageSim s;
+		memset(&s, 0, sizeof(s));
+		s.now = 1000;
+		chiaki_takion_video_queue_init(&s.q, get_test_log(), outage_cb, &s);
+		chiaki_takion_video_queue_set_legacy(&s.q, legacy);
+		uint16_t next = outage_push_frames(&s, 0, 20);
+		s.now += 8000000;
+		next = outage_push_frames(&s, next, 3);
+		munit_assert_int(s.delivered, ==, 23 * OUTAGE_UNITS);
+
+		s.delivered = 0;
+		s.frame_index += 480;
+		const uint16_t first_new = s.frame_index;
+		next = (uint16_t)(next + 40000);
+		for(int k = 0; k < 60; k++) // one second at 60 fps
+		{
+			next = outage_push_frames(&s, next, 1);
+			s.now += 16667 - OUTAGE_UNITS * 100;
+		}
+		munit_assert_int(s.delivered, >, 0);
+		const int frames_dropped = (uint16_t)(s.first_frame_index - first_new);
+		munit_assert_int(frames_dropped, <=, 30); // 500 ms
+		munit_assert_int(s.delivered, ==, (60 - frames_dropped) * OUTAGE_UNITS);
+		munit_assert_uint16(s.last_packet_index, ==, (uint16_t)(next - 1));
+		chiaki_takion_video_queue_fini(&s.q);
+	}
+	return MUNIT_OK;
+}
+
+// While packets arrive, an old one is just late: it is dropped and the queue stays where it is.
+static MunitResult test_late_packet_dropped(const MunitParameter params[], void *user)
+{
+	OutageSim s;
+	memset(&s, 0, sizeof(s));
+	s.now = 1000;
+	chiaki_takion_video_queue_init(&s.q, get_test_log(), outage_cb, &s);
+	uint16_t next = outage_push_frames(&s, 0, 20);
+	int delivered = s.delivered;
+
+	s.now += 5000;
+	outage_push(&s, (uint16_t)(s.frame_index - 9), (uint16_t)(next - 100), (next - 100) % OUTAGE_UNITS);
+	munit_assert_int(s.delivered, ==, delivered);
+	munit_assert_uint64(s.q.dropped, ==, 1);
+	munit_assert_uint64(s.q.queue.begin, ==, next);
+
+	// After a pause too, if it is only a little late
+	s.now += 1000000;
+	outage_push(&s, (uint16_t)(s.frame_index - 1), (uint16_t)(next - 1), OUTAGE_UNITS - 1);
+	munit_assert_int(s.delivered, ==, delivered);
+	munit_assert_uint64(s.q.queue.begin, ==, next);
+
+	outage_push_frames(&s, next, 1);
+	munit_assert_int(s.delivered, ==, delivered + OUTAGE_UNITS);
+	chiaki_takion_video_queue_fini(&s.q);
 	return MUNIT_OK;
 }
 
@@ -860,8 +1058,13 @@ MunitTest tests_takion_video_queue[] = {
 	TEST("/reorder_cross_frame", test_reorder_cross_frame),
 	TEST("/seq_wrap", test_seq_wrap),
 	TEST("/queue_overflow", test_queue_overflow),
+	TEST("/two_holes", test_two_holes),
+	TEST("/many_holes", test_many_holes),
 	TEST("/duplicate", test_duplicate),
 	TEST("/burst_across_frames", test_burst_across_frames),
+	TEST("/outage", test_outage),
+	TEST("/outage_with_leftovers", test_outage_with_leftovers),
+	TEST("/late_packet_dropped", test_late_packet_dropped),
 	TEST("/timeout_api", test_timeout_api),
 	TEST("/random_vs_legacy", test_random_vs_legacy),
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

@@ -6,6 +6,7 @@
 #include <math.h>
 #include <string.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(__SWITCH__)
@@ -30,6 +31,7 @@ static uint16_t get_then_increase_counter(RudpInstance *rudp);
 static ChiakiErrorCode chiaki_rudp_message_parse(uint8_t *serialized_msg, size_t msg_size, RudpMessage *message);
 static void rudp_message_serialize(RudpMessage *message, uint8_t *serialized_msg, size_t *msg_size);
 static void print_rudp_message_type(RudpInstance *rudp, RudpPacketType type);
+static void log_packet(RudpInstance *rudp, const char *direction, const uint8_t *buf, size_t buf_size);
 static bool assign_submessage_to_message(RudpMessage *message);
 
 
@@ -209,6 +211,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_ack_message(RudpInstance *rudp, u
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_ctrl_message(RudpInstance *rudp, uint8_t *ctrl_message, size_t ctrl_message_size)
 {
+    if(ctrl_message_size > CHIAKI_RUDP_CTRL_MESSAGE_SIZE_MAX)
+        return CHIAKI_ERR_BUF_TOO_SMALL;
     RudpMessage message;
     uint16_t counter = get_then_increase_counter(rudp);
     uint16_t counter_ack = rudp->counter;
@@ -374,18 +378,42 @@ CHIAKI_EXPORT uint16_t chiaki_rudp_get_local_counter(RudpInstance *rudp)
     return rudp->counter;
 }
 
+/** Whether sending failed only for the moment: the socket doesn't block, so a full network queue is an error. */
+static bool rudp_send_error_transient(int err)
+{
+#ifdef _WIN32
+    return err == WSAEWOULDBLOCK || err == WSAENOBUFS || err == WSAEINTR;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS || err == EINTR;
+#endif
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_raw(RudpInstance *rudp, uint8_t *buf, size_t buf_size)
 {
     if(CHIAKI_SOCKET_IS_INVALID(rudp->sock))
     {
         return CHIAKI_ERR_DISCONNECTED;
     }
-    CHIAKI_LOGV(rudp->log, "Sending Message:");
-    chiaki_log_hexdump(rudp->log, CHIAKI_LOG_VERBOSE, buf, buf_size);
+    log_packet(rudp, "sending", buf, buf_size);
 	int sent = send(rudp->sock, (CHIAKI_SOCKET_BUF_TYPE) buf, buf_size, 0);
 	if(sent < 0)
 	{
-		CHIAKI_LOGE(rudp->log, "Rudp raw failed to send packet: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+		// Read before anything is logged, which can change it
+#ifdef _WIN32
+		int send_err = WSAGetLastError();
+#else
+		int send_err = errno;
+#endif
+		if(rudp_send_error_transient(send_err))
+		{
+			CHIAKI_LOGV(rudp->log, "Rudp could not send a packet right now (error %d), it counts as lost", send_err);
+			return CHIAKI_ERR_SUCCESS;
+		}
+#ifdef _WIN32
+		CHIAKI_LOGE(rudp->log, "Rudp raw failed to send packet: %d", send_err);
+#else
+		CHIAKI_LOGE(rudp->log, "Rudp raw failed to send packet: %s", strerror(send_err));
+#endif
 		return CHIAKI_ERR_NETWORK;
 	}
 	return CHIAKI_ERR_SUCCESS;
@@ -412,8 +440,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_select_recv(RudpInstance *rudp, size_t
 			CHIAKI_LOGE(rudp->log, "Rudp recv returned less than the required 8 byte RUDP header");
 		return CHIAKI_ERR_NETWORK;
 	}
-    CHIAKI_LOGV(rudp->log, "Receiving message:");
-    chiaki_log_hexdump(rudp->log, CHIAKI_LOG_VERBOSE, buf, received_sz);
+    log_packet(rudp, "received", buf, received_sz);
 
     err = chiaki_rudp_message_parse(buf, received_sz, message);
     
@@ -432,8 +459,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_recv_only(RudpInstance *rudp, size_t b
 			CHIAKI_LOGE(rudp->log, "Rudp recv returned less than the required 8 byte RUDP header");
 		return CHIAKI_ERR_NETWORK;
 	}
-    CHIAKI_LOGV(rudp->log, "Receiving message:");
-    chiaki_log_hexdump(rudp->log, CHIAKI_LOG_VERBOSE, buf, received_sz);
+    log_packet(rudp, "received", buf, received_sz);
 
     ChiakiErrorCode err = chiaki_rudp_message_parse(buf, received_sz, message);
 
@@ -593,9 +619,6 @@ CHIAKI_EXPORT void chiaki_rudp_print_message(RudpInstance *rudp, RudpMessage *me
     CHIAKI_LOGI(rudp->log, "Rudp Message Subtype: 0x%02x", message->subtype);
     CHIAKI_LOGI(rudp->log, "Rudp Message Size: %02x", message->size);
     CHIAKI_LOGI(rudp->log, "Rudp Message Data Size: %zu", message->data_size);
-    CHIAKI_LOGI(rudp->log, "-----Rudp Message Data ---");
-    if(message->data)
-        chiaki_log_hexdump(rudp->log, CHIAKI_LOG_INFO, message->data, message->data_size);
     CHIAKI_LOGI(rudp->log, "Rudp Message Remote Counter: %u", message->remote_counter);
     if(message->subMessage)
         chiaki_rudp_print_message(rudp, message->subMessage);
@@ -681,3 +704,15 @@ static void print_rudp_message_type(RudpInstance *rudp, RudpPacketType type)
     }
 }
 
+/** Logs what a packet is, but never what is in it: the session and registration requests carry keys. */
+static void log_packet(RudpInstance *rudp, const char *direction, const uint8_t *buf, size_t buf_size)
+{
+    if(buf_size < 10)
+    {
+        CHIAKI_LOGV(rudp->log, "Rudp %s %zu bytes", direction, buf_size);
+        return;
+    }
+    CHIAKI_LOGV(rudp->log, "Rudp %s %zu bytes, type %#06x, counter %u", direction, buf_size,
+        (unsigned int)ntohs(*(chiaki_unaligned_uint16_t *)(buf + 6)),
+        (unsigned int)ntohs(*(chiaki_unaligned_uint16_t *)(buf + 8)));
+}

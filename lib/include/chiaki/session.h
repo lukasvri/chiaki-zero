@@ -107,13 +107,82 @@ typedef enum {
 	CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED,
 	CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN, // like REMOTE_DISCONNECTED, but because the server shut down
 	CHIAKI_QUIT_REASON_PSN_REGIST_FAILED,
+	CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST, // the stream was running, then the console could not be reached anymore
 } ChiakiQuitReason;
 
 CHIAKI_EXPORT const char *chiaki_quit_reason_string(ChiakiQuitReason reason);
 
+/**
+ * Why a session ends after chiaki_stream_connection_run() returned err.
+ */
+CHIAKI_EXPORT ChiakiQuitReason chiaki_quit_reason_from_stream_connection(ChiakiErrorCode err, const ChiakiStreamConnection *stream_connection);
+
 static inline bool chiaki_quit_reason_is_error(ChiakiQuitReason reason)
 {
 	return reason != CHIAKI_QUIT_REASON_STOPPED && reason != CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN;
+}
+
+typedef enum {
+	CHIAKI_CONNECT_PHASE_FIRST, // never connected yet
+	CHIAKI_CONNECT_PHASE_RUNNING, // the stream was running
+	CHIAKI_CONNECT_PHASE_AGAIN, // the stream was running and lost, connecting again
+} ChiakiConnectPhase;
+
+// How long the attempts to connect are repeated: the console may still be starting up or releasing the previous session
+#define CHIAKI_CONNECT_WINDOW_MS 20000
+// The same after a lost connection: time for a router to restart its Wi-Fi
+#define CHIAKI_RECONNECT_WINDOW_MS 45000
+// A connection that brought data for this long was good, so its loss starts a new window. Shorter ones share it.
+#define CHIAKI_RECONNECT_STABLE_MS 60000
+
+/**
+ * Whether another attempt to connect should follow after a session has ended.
+ * @param can_restart false for sessions over PSN, see chiaki_session_restart()
+ * @param elapsed_ms since the first attempt to connect or, once a connection was lost, chiaki_reconnect_window_used_ms()
+ */
+static inline bool chiaki_session_should_retry(ChiakiConnectPhase phase, ChiakiQuitReason reason, bool can_restart, uint64_t elapsed_ms)
+{
+	if(!can_restart || !chiaki_quit_reason_is_error(reason))
+		return false;
+	if(phase == CHIAKI_CONNECT_PHASE_RUNNING && reason != CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST)
+		return false; // the console ended the stream itself
+	if(reason == CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH)
+		return false; // stays the same however often we ask
+	return elapsed_ms < (phase == CHIAKI_CONNECT_PHASE_FIRST ? CHIAKI_CONNECT_WINDOW_MS : CHIAKI_RECONNECT_WINDOW_MS);
+}
+
+/**
+ * The time spent on connecting again, for chiaki_session_should_retry(). Losses soon after each other share one window,
+ * so that a stream that comes and goes ends after a while. While a connection holds, the window stands still. That
+ * includes the silence before a loss is reported, which is most of the window's length.
+ * Starts zeroed. now_ms: chiaki_time_now_monotonic_ms()
+ */
+typedef struct chiaki_reconnect_window_t
+{
+	uint64_t used_ms; // up to changed_ms
+	uint64_t changed_ms; // when the connection was made, or reported as lost
+	bool lost;
+} ChiakiReconnectWindow;
+
+static inline uint64_t chiaki_reconnect_window_used_ms(const ChiakiReconnectWindow *window, uint64_t now_ms)
+{
+	return window->used_ms + (window->lost ? now_ms - window->changed_ms : 0);
+}
+
+static inline void chiaki_reconnect_window_connected(ChiakiReconnectWindow *window, uint64_t now_ms)
+{
+	window->used_ms = chiaki_reconnect_window_used_ms(window, now_ms);
+	window->changed_ms = now_ms;
+	window->lost = false;
+}
+
+/** @param silence_ms how long nothing had come when the loss was reported, see chiaki_stream_connection_get_silence_ms() */
+static inline void chiaki_reconnect_window_lost(ChiakiReconnectWindow *window, uint64_t now_ms, uint64_t silence_ms)
+{
+	if(now_ms - window->changed_ms > silence_ms + CHIAKI_RECONNECT_STABLE_MS)
+		window->used_ms = 0;
+	window->changed_ms = now_ms;
+	window->lost = true;
 }
 
 typedef struct chiaki_quit_event_t
@@ -150,7 +219,8 @@ typedef struct chiaki_trigger_effects_event_t
 typedef struct chiaki_video_fec_failure_event_t
 {
 	int32_t frame_index;
-	bool idr_request_sent;
+	bool idr_mode; // the session asks for an IDR frame on such a failure (enable_idr_on_fec_failure)
+	bool idr_request_sent; // only with idr_mode
 } ChiakiVideoFecFailureEvent;
 
 typedef enum {
@@ -278,12 +348,25 @@ typedef struct chiaki_session_t
 
 	ChiakiStreamConnection stream_connection;
 
+	struct senkusha_t *senkusha; // the network test while it runs, protected by state_mutex
+
 	ChiakiControllerState controller_state;
 } ChiakiSession;
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_init(ChiakiSession *session, ChiakiConnectInfo *connect_info, ChiakiLog *log);
 CHIAKI_EXPORT void chiaki_session_fini(ChiakiSession *session);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_start(ChiakiSession *session);
+
+/**
+ * Starts a new attempt after the previous one has sent CHIAKI_EVENT_QUIT: waits for its thread, forgets its
+ * state and starts again. A stop requested in between is kept, the new attempt then quits right away with
+ * CHIAKI_QUIT_REASON_STOPPED. Must not be called from the event callback.
+ *
+ * Not possible for a session over hole punched sockets, which are used up by the first attempt.
+ *
+ * @return on error no thread is running and nothing is left to join
+ */
+CHIAKI_EXPORT ChiakiErrorCode chiaki_session_restart(ChiakiSession *session);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session);
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_join(ChiakiSession *session);
 

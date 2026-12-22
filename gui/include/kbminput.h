@@ -24,18 +24,12 @@ struct KbmConfig
 	QString bindings_json;				// effective bindings (KbmBindings::EffectiveJson)
 	bool mouse_aim_enabled = true;		// settings/mouse_aim
 	double sensitivity = 1.0;			// 0.1 - 10.0
-	double y_ratio = 1.0;				// 0.25 - 4.0
 	bool invert_y = false;
-	double curve = 1.0;					// 0.5 - 2.0 (1 = linear, > 1 = accelerated)
 	double boost = 0.0;					// 0 - 2: flick boost above half speed (0 = off)
 	double anti_deadzone = 0.15;		// 0 - 0.5
-	double smoothing_ms = 8.0;			// 0 - 20: mouse speed measured over at least this time (0 = per tick)
-	bool auto_capture = true;			// capture the mouse on a click in the picture
-	double walk_scale = 0.5;			// left stick scale while WALK is held
 	// Vehicle layer: sparse overrides on top of the bindings (KbmBindings::EffectiveVehicleJson)
 	QString vehicle_json;
 	QString vehicle_toggle_input = QStringLiteral("key:58");	// Caps Lock; empty = no toggle key
-	bool vehicle_auto_switch = false;	// the Triangle-bound input also switches the layer
 
 	// Mouse aim only exists with the presets that bind the mouse (gaming / custom), and where the
 	// pointer can be captured (KbmBindings::MouseAimSupported: not on Wayland).
@@ -54,13 +48,12 @@ struct KbmConfig
 // - Stick directions use a last-input-wins stack per axis: holding D, pressing A and releasing A goes
 //   back to D instead of centring the stick.
 // - Mouse aim: raw counts -> velocity (counts/s, measured from report to report over at least
-//   smoothing_ms (default 8 ms), held for max(12 ms, 1.5 x the report interval), then 0)
+//   8 ms, held for max(12 ms, 1.5 x the report interval), then 0)
 //   -> right stick on a 4 ms timer: full deflection at 2400 counts/s (9.6 counts per 4 ms tick) x
-//   sensitivity, Y x y_ratio (inverted if invert_y), flick boost above half speed, radial curve
-//   |v|^curve on [0,1], anti-deadzone adz + (1 - adz) * |v|. The timer stops when the mouse is idle.
+//   sensitivity, Y inverted if invert_y, flick boost above half speed, anti-deadzone
+//   adz + (1 - adz) * |v|. The timer stops when the mouse is idle.
 // - Layers: "on foot" (the bindings) and "vehicle" (sparse overrides; inputs without an override fall
-//   through). The toggle input (Caps Lock by default) or, optionally, the Triangle-bound input switches
-//   the layer. Held inputs are re-mapped to the new layer at once, so nothing stays pressed; a toggle
+//   through). The toggle input (Caps Lock by default) switches the layer. Held inputs are re-mapped to the new layer at once, so nothing stays pressed; a toggle
 //   that is on stays on only while its input still reaches it in the new layer (so it can be switched
 //   off again), otherwise the switch turns it off.
 // Everything runs on the GUI thread; StateChanged() asks the session to send the merged state.
@@ -152,7 +145,6 @@ class KbmInput : public QObject
 			quint64 order = 0;			// press order (layer switch keeps last-input-wins)
 			ulong timestamp = 0;
 			bool suppressed = false;	// swallowed (fake Ctrl, release combo, layer toggle): no bindings
-			bool pinned = false;		// keeps its bindings across the layer switch it triggers (auto-switch)
 		};
 
 		ChiakiLog *log;

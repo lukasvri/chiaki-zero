@@ -1,98 +1,32 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 
 import org.streetpea.chiaking
 
 import "ui"
 
-// In-stream overlays (display / placebo / colour mapping settings, and pages such as the key binding
-// editor), extracted from Main.qml. On the Vulkan backend they are panels over the stream; on OpenGL
-// (runtimeRendererBackend 1) with a session they are separate frameless windows.
+// In-stream overlay for pages such as the key binding editor. On the Vulkan backend it is a panel over the
+// stream; on OpenGL (runtimeRendererBackend 1) with a session it is a separate frameless window.
 //
 // Interface (decision A8):
-//   required displayComponent / placeboComponent / colorMappingComponent - the dialog Components,
-//       declared in Main.qml so the dialogs keep resolving `root` from Main's context
-//   openDisplaySettings(), openPlaceboSettings()
-//   openColorMapping(): bool  - opens the colour mapping overlay when the placebo overlay is open,
-//       returns false otherwise (the caller pushes the full-page dialog instead)
 //   openPanel(url, props): bool - shows a page (e.g. settings/KeyboardMousePage.qml) in a centred
 //       overlay panel with a title bar; Esc / Circle / the close button close it
 //   closeTop(): bool          - closes the open overlay; false when none was open
-//   closeAll()                - closes any overlay without reopening another (going home)
 //   anyOpen                   - true while an overlay is shown
 //   grabInputRequested(item) / releaseInputRequested() - Main forwards these to root.grabInput /
 //       root.releaseInput (they are emitted synchronously, in the same order as before)
 Item {
     id: host
 
-    required property Component displayComponent
-    required property Component placeboComponent
-    required property Component colorMappingComponent
-
     readonly property bool preferSeparateWindows: Chiaki.window.runtimeRendererBackend === 1 && Chiaki.session
     property bool useSeparateWindows: false
-    readonly property bool anyOpen: displaySettingsRect.opacity > 0 || placeboSettingsRect.opacity > 0
-                                    || colorMappingSettingsRect.opacity > 0 || pageRect.opacity > 0
+    readonly property bool anyOpen: pageRect.opacity > 0
 
-    // Responsive overlay size: up to 1100 px wide (48 px margin each side), at most 85 % of the height.
+    // Up to 1100 px wide (48 px margin each side)
     readonly property real overlayWidth: Math.max(320, Math.min(host.width - 96, 1100))
-    function overlayHeight(natural) {
-        return Math.max(200, Math.min(host.height * 0.85, natural));
-    }
 
     signal grabInputRequested(Item item)
     signal releaseInputRequested()
-
-    function focusLoaderItem(loader) {
-        if (!loader.item.restoreFocusItem) {
-            let item = loader.item.mainItem.nextItemInFocusChain();
-            if (item)
-                item.forceActiveFocus(Qt.TabFocusReason);
-        } else {
-            loader.item.restoreFocusItem.forceActiveFocus(Qt.TabFocusReason);
-            loader.item.restoreFocusItem = null;
-        }
-    }
-
-    function openDisplaySettings() {
-        useSeparateWindows = preferSeparateWindows;
-        const loader = useSeparateWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
-        if (loader.status == Loader.Ready) {
-            if (anyOpen)
-                closeTop();
-            displaySettingsRect.opacity = 0.8;
-            grabInputRequested(loader);
-            focusLoaderItem(loader);
-        }
-    }
-
-    function openPlaceboSettings() {
-        if (!anyOpen)
-            useSeparateWindows = preferSeparateWindows;
-        const loader = useSeparateWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
-        if (loader.status == Loader.Ready) {
-            if (anyOpen)
-                closeTop();
-            placeboSettingsRect.opacity = 0.8;
-            grabInputRequested(loader);
-            focusLoaderItem(loader);
-        }
-    }
-
-    function openColorMapping() {
-        if (!placeboSettingsRect.opacity)
-            return false;
-        closeTop();
-        useSeparateWindows = preferSeparateWindows;
-        const loader = useSeparateWindows ? separateColorMappingSettingsLoader : colorMappingSettingsLoader;
-        if (loader.status == Loader.Ready) {
-            grabInputRequested(loader);
-            colorMappingSettingsRect.opacity = 0.8;
-            focusLoaderItem(loader);
-        }
-        return true;
-    }
 
     // Page panel ------------------------------------------------------------------------------
     property string pageTitle: ""
@@ -158,109 +92,10 @@ Item {
     }
 
     function closeTop() {
-        if (pageRect.opacity) {
-            closePage();
-            return true;
-        }
-        if (displaySettingsRect.opacity) {
-            displaySettingsRect.opacity = 0.0;
-            const loader = useSeparateWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInputRequested();
-            useSeparateWindows = false;
-            return true;
-        }
-        if (placeboSettingsRect.opacity) {
-            placeboSettingsRect.opacity = 0.0;
-            const loader = useSeparateWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInputRequested();
-            useSeparateWindows = false;
-            return true;
-        }
-        if (colorMappingSettingsRect.opacity) {
-            releaseInputRequested();
-            colorMappingSettingsRect.opacity = 0.0;
-            const loader = useSeparateWindows ? separateColorMappingSettingsLoader : colorMappingSettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            openPlaceboSettings();
-            return true;
-        }
-        return false;
-    }
-
-    function closeAll() {
-        if (pageRect.opacity)
-            closePage();
-        else if (displaySettingsRect.opacity) {
-            displaySettingsRect.opacity = 0.0;
-            const loader = useSeparateWindows ? separateDisplaySettingsLoader : displaySettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInputRequested();
-            useSeparateWindows = false;
-        }
-        else if (placeboSettingsRect.opacity) {
-            placeboSettingsRect.opacity = 0.0;
-            const loader = useSeparateWindows ? separatePlaceboSettingsLoader : placeboSettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInputRequested();
-            useSeparateWindows = false;
-        }
-        else if (colorMappingSettingsRect.opacity) {
-            colorMappingSettingsRect.opacity = 0.0;
-            const loader = useSeparateWindows ? separateColorMappingSettingsLoader : colorMappingSettingsLoader;
-            loader.item.restoreFocusItem = Window.window.activeFocusItem;
-            releaseInputRequested();
-            useSeparateWindows = false;
-        }
-    }
-
-    // A dialog overlay over the stream: centred, responsive, rounded.
-    component OverlayRect: Rectangle {
-        property real naturalHeight: 600
-        anchors.centerIn: parent
-        width: host.overlayWidth
-        height: host.overlayHeight(naturalHeight)
-        radius: Theme.radiusL
-        clip: true
-        color: Material.background
-        border.width: 1
-        border.color: Theme.cardBorder
-    }
-
-    OverlayRect {
-        id: placeboSettingsRect
-        opacity: 0.0
-        visible: opacity && !host.useSeparateWindows
-        naturalHeight: 650
-        Loader {
-            anchors.fill: parent
-            id: placeboSettingsLoader
-            sourceComponent: host.placeboComponent
-        }
-    }
-    OverlayRect {
-        id: displaySettingsRect
-        opacity: 0.0
-        naturalHeight: displaySettingsLoader.item && displaySettingsLoader.item.gridHeight > 0
-                       ? Math.max(500, displaySettingsLoader.item.gridHeight + 140) : 500
-        visible: opacity && !host.useSeparateWindows
-        Loader {
-            anchors.fill: parent
-            id: displaySettingsLoader
-            sourceComponent: host.displayComponent
-        }
-    }
-    OverlayRect {
-        id: colorMappingSettingsRect
-        opacity: 0.0
-        naturalHeight: 600
-        visible: opacity && !host.useSeparateWindows
-        Loader {
-            anchors.fill: parent
-            id: colorMappingSettingsLoader
-            sourceComponent: host.colorMappingComponent
-        }
+        if (!pageRect.opacity)
+            return false;
+        closePage();
+        return true;
     }
 
     // Dimmed backdrop behind the page panel; a click outside closes it.
@@ -370,96 +205,6 @@ Item {
             id: inScenePage
             anchors.fill: parent
             onCloseClicked: host.closeTop()
-        }
-    }
-
-    Window {
-        id: separateDisplaySettingsWindow
-        visible: host.useSeparateWindows && displaySettingsRect.opacity > 0.0
-        transientParent: Chiaki.window
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        color: Material.background
-        modality: Qt.NonModal
-        x: Math.round(host.mapToGlobal(0, 0).x)
-        y: Math.round(host.mapToGlobal(0, 0).y)
-        width: Math.round(host.width)
-        height: separateDisplaySettingsLoader.item ? Math.min(Math.round(host.height), Math.round(separateDisplaySettingsLoader.item.gridHeight + 140)) : 500
-        onVisibleChanged: if (visible) requestActivate()
-
-        Shortcut {
-            sequence: "Ctrl+O"
-            onActivated: host.closeTop()
-        }
-
-        Shortcut {
-            sequences: [StandardKey.Cancel]
-            onActivated: host.closeTop()
-        }
-
-        Loader {
-            anchors.fill: parent
-            id: separateDisplaySettingsLoader
-            sourceComponent: host.displayComponent
-        }
-    }
-
-    Window {
-        id: separatePlaceboSettingsWindow
-        visible: host.useSeparateWindows && placeboSettingsRect.opacity > 0.0
-        transientParent: Chiaki.window
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        color: Material.background
-        modality: Qt.NonModal
-        x: Math.round(host.mapToGlobal(0, 0).x)
-        y: Math.round(host.mapToGlobal(0, 0).y)
-        width: Math.round(host.width)
-        height: Math.min(Math.round(host.height), 650)
-        onVisibleChanged: if (visible) requestActivate()
-
-        Shortcut {
-            sequence: "Ctrl+O"
-            onActivated: host.closeTop()
-        }
-
-        Shortcut {
-            sequences: [StandardKey.Cancel]
-            onActivated: host.closeTop()
-        }
-
-        Loader {
-            anchors.fill: parent
-            id: separatePlaceboSettingsLoader
-            sourceComponent: host.placeboComponent
-        }
-    }
-
-    Window {
-        id: separateColorMappingSettingsWindow
-        visible: host.useSeparateWindows && colorMappingSettingsRect.opacity > 0.0
-        transientParent: Chiaki.window
-        flags: Qt.Dialog | Qt.FramelessWindowHint
-        color: Material.background
-        modality: Qt.NonModal
-        x: Math.round(host.mapToGlobal(0, 0).x)
-        y: Math.round(host.mapToGlobal(0, 0).y)
-        width: Math.round(host.width)
-        height: Math.min(Math.round(host.height), 600)
-        onVisibleChanged: if (visible) requestActivate()
-
-        Shortcut {
-            sequence: "Ctrl+O"
-            onActivated: host.closeTop()
-        }
-
-        Shortcut {
-            sequences: [StandardKey.Cancel]
-            onActivated: host.closeTop()
-        }
-
-        Loader {
-            anchors.fill: parent
-            id: separateColorMappingSettingsLoader
-            sourceComponent: host.colorMappingComponent
         }
     }
 

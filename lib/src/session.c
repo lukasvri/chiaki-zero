@@ -162,12 +162,32 @@ CHIAKI_EXPORT const char *chiaki_quit_reason_string(ChiakiQuitReason reason)
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED:
 			return "Remote has disconnected from Stream Connection";
 		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN:
-			return "Remote has disconnected from Stream Connection the because Server shut down";
+			return "Remote has disconnected from Stream Connection because the Server shut down";
 		case CHIAKI_QUIT_REASON_PSN_REGIST_FAILED:
 			return "The Console Registration using PSN has failed";
+		case CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST:
+			return "The connection to the console was lost";
 		case CHIAKI_QUIT_REASON_NONE:
 		default:
 			return "Unknown";
+	}
+}
+
+CHIAKI_EXPORT ChiakiQuitReason chiaki_quit_reason_from_stream_connection(ChiakiErrorCode err, const ChiakiStreamConnection *stream_connection)
+{
+	switch(err)
+	{
+		case CHIAKI_ERR_SUCCESS:
+		case CHIAKI_ERR_CANCELED:
+			return CHIAKI_QUIT_REASON_STOPPED;
+		case CHIAKI_ERR_DISCONNECTED:
+			return strcmp(stream_connection->remote_disconnect_reason, "Server shutting down") == 0
+				? CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN
+				: CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED;
+		default:
+			return stream_connection->lost
+				? CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST
+				: CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN;
 	}
 }
 
@@ -312,6 +332,40 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_start(ChiakiSession *session)
 	return err;
 }
 
+CHIAKI_EXPORT ChiakiErrorCode chiaki_session_restart(ChiakiSession *session)
+{
+	ChiakiErrorCode err = chiaki_session_join(session);
+	if(err != CHIAKI_ERR_SUCCESS)
+		return err;
+	if(session->holepunch_session)
+		return CHIAKI_ERR_INVALID_DATA;
+
+	chiaki_ctrl_reset(&session->ctrl);
+	chiaki_stream_connection_reset(&session->stream_connection);
+
+	err = chiaki_mutex_lock(&session->state_mutex);
+	assert(err == CHIAKI_ERR_SUCCESS);
+	// should_stop and stop_pipe are left alone: a stop requested between the attempts must end this one too
+	session->ctrl_failed = false;
+	session->ctrl_session_id_received = false;
+	session->ctrl_login_pin_requested = false;
+	session->ctrl_login_succeeded = false;
+	session->ctrl_first_heartbeat_received = false;
+	session->login_pin_entered = false;
+	free(session->login_pin);
+	session->login_pin = NULL;
+	session->login_pin_size = 0;
+	session->stream_connection_switch_received = false;
+	session->target = session->connect_info.ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10;
+	session->dontfrag = true;
+	session->quit_reason = CHIAKI_QUIT_REASON_NONE;
+	free(session->quit_reason_str);
+	session->quit_reason_str = NULL;
+	chiaki_mutex_unlock(&session->state_mutex);
+
+	return chiaki_session_start(session);
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session)
 {
 	ChiakiErrorCode err = chiaki_mutex_lock(&session->state_mutex);
@@ -321,6 +375,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session)
 	chiaki_stop_pipe_stop(&session->stop_pipe);
 	chiaki_cond_signal(&session->state_cond);
 
+	if(session->senkusha)
+		chiaki_senkusha_stop(session->senkusha);
 	chiaki_stream_connection_stop(&session->stream_connection);
 
 	chiaki_mutex_unlock(&session->state_mutex);
@@ -334,7 +390,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_join(ChiakiSession *session)
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_request_idr(ChiakiSession *session)
 {
-	return stream_connection_send_idr_request(&session->stream_connection);
+	return chiaki_stream_connection_request_idr(&session->stream_connection);
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_session_set_controller_state(ChiakiSession *session, ChiakiControllerState *state)
@@ -434,7 +490,8 @@ static bool session_check_state_pred_regist(void *user)
 	ChiakiSession *session = user;
 	return session->should_stop
 		|| session->ctrl_failed
-		|| session->psn_regist_succeeded;
+		|| session->psn_regist_succeeded
+		|| session->quit_reason == CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
 }
 
 #define ENABLE_SENKUSHA
@@ -467,6 +524,9 @@ static void *session_thread_func(void *arg)
 		{
 			CHIAKI_LOGE(session->log, "Initializing rudp failed");
 			CHECK_STOP(quit);
+			// Without it nothing can be registered, and a PSN session has no other way to the console
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
 		}
 	}
 	// PSN Connection
@@ -484,11 +544,27 @@ static void *session_thread_func(void *arg)
 		memcpy(info.psn_account_id, session->connect_info.psn_account_id, CHIAKI_PSN_ACCOUNT_ID_SIZE);
 		info.rudp = session->rudp;
 		info.target = session->connect_info.ps5 ? CHIAKI_TARGET_PS5_1 : CHIAKI_TARGET_PS4_10;
-		chiaki_regist_start(&regist, session->log, &info, regist_cb, session);
+		ChiakiErrorCode regist_err = chiaki_regist_start(&regist, session->log, &info, regist_cb, session);
+		if(regist_err != CHIAKI_ERR_SUCCESS)
+		{
+			// Nothing runs, so there is nothing to wait for, stop or clean up
+			CHIAKI_LOGE(session->log, "Starting PSN regist failed: %s", chiaki_error_string(regist_err));
+			CHECK_STOP(quit);
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
+		}
 		chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, 10000, session_check_state_pred_regist, session);
+		// regist_cb, which this waits for, needs the lock when the time ran out or the session was stopped
+		chiaki_mutex_unlock(&session->state_mutex);
 		chiaki_regist_stop(&regist);
 		chiaki_regist_fini(&regist);
+		chiaki_mutex_lock(&session->state_mutex);
 		CHECK_STOP(quit);
+		if(!session->psn_regist_succeeded)
+		{
+			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+			QUIT(quit);
+		}
 	}
 	if(session->auto_regist)
 	{
@@ -635,7 +711,14 @@ ctrl_failed:
 	if(err != CHIAKI_ERR_SUCCESS)
 		QUIT(quit_ctrl);
 
+	// Without the lock, which chiaki_session_stop() (GUI thread) and the ctrl thread need meanwhile
+	session->senkusha = &senkusha;
+	if(session->should_stop)
+		chiaki_senkusha_stop(&senkusha);
+	chiaki_mutex_unlock(&session->state_mutex);
 	err = chiaki_senkusha_run(&senkusha, &session->mtu_in, &session->mtu_out, &session->rtt_us, data_sock);
+	chiaki_mutex_lock(&session->state_mutex);
+	session->senkusha = NULL;
 	chiaki_senkusha_fini(&senkusha);
 	CHECK_STOP(quit_ctrl);
 	if(session->ctrl_failed)
@@ -693,25 +776,16 @@ ctrl_failed:
 	chiaki_mutex_unlock(&session->state_mutex);
 	err = chiaki_stream_connection_run(&session->stream_connection, data_sock);
 	chiaki_mutex_lock(&session->state_mutex);
+	session->quit_reason = chiaki_quit_reason_from_stream_connection(err, &session->stream_connection);
 	if(err == CHIAKI_ERR_DISCONNECTED)
 	{
 		CHIAKI_LOGE(session->log, "Remote disconnected from StreamConnection");
-		if(!strcmp(session->stream_connection.remote_disconnect_reason, "Server shutting down"))
-			session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN;
-		else
-			session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED;
 		session->quit_reason_str = strdup(session->stream_connection.remote_disconnect_reason);
 	}
 	else if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED)
-	{
 		CHIAKI_LOGE(session->log, "StreamConnection run failed");
-		session->quit_reason = CHIAKI_QUIT_REASON_STREAM_CONNECTION_UNKNOWN;
-	}
 	else
-	{
 		CHIAKI_LOGI(session->log, "StreamConnection completed successfully");
-		session->quit_reason = CHIAKI_QUIT_REASON_STOPPED;
-	}
 
 	chiaki_mutex_unlock(&session->state_mutex);
 	chiaki_ecdh_fini(&session->ecdh);
@@ -964,7 +1038,7 @@ static ChiakiErrorCode session_thread_request_session(ChiakiSession *session, Ch
 	}
 
 	CHIAKI_LOGI(session->log, "Sending session request");
-	chiaki_log_hexdump(session->log, CHIAKI_LOG_VERBOSE, (uint8_t *)send_buf, request_len);
+	chiaki_log_http(session->log, CHIAKI_LOG_VERBOSE, send_buf, request_len);
 	if(!session->rudp)
 	{
 		chiaki_mutex_unlock(&session->state_mutex);
@@ -1028,7 +1102,7 @@ static ChiakiErrorCode session_thread_request_session(ChiakiSession *session, Ch
 
 	ChiakiHttpResponse http_response;
 	CHIAKI_LOGV(session->log, "Session Response Header:");
-	chiaki_log_hexdump(session->log, CHIAKI_LOG_VERBOSE, (const uint8_t *)buf, header_size);
+	chiaki_log_http(session->log, CHIAKI_LOG_VERBOSE, buf, header_size);
 	err = chiaki_http_response_parse(&http_response, buf, header_size);
 	if(err != CHIAKI_ERR_SUCCESS)
 	{
@@ -1146,7 +1220,6 @@ static void regist_cb(ChiakiRegistEvent *event, void *user)
 			CHIAKI_LOGI(session->log, "PSN regist was canceled, exiting...");
 			chiaki_mutex_lock(&session->state_mutex);
 			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
-			session->should_stop = true;
 			chiaki_mutex_unlock(&session->state_mutex);
 			chiaki_cond_signal(&session->state_cond);
 			break;
@@ -1154,7 +1227,6 @@ static void regist_cb(ChiakiRegistEvent *event, void *user)
 			CHIAKI_LOGI(session->log, "PSN regist failed, exiting...");
 			chiaki_mutex_lock(&session->state_mutex);
 			session->quit_reason = CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
-			session->should_stop = true;
 			chiaki_mutex_unlock(&session->state_mutex);
 			chiaki_cond_signal(&session->state_cond);
 		default:

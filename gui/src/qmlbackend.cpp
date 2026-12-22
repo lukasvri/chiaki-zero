@@ -12,6 +12,8 @@
 #include "controllermanager.h"
 #include "psnaccountid.h"
 #include "psntoken.h"
+#include "playererror.h"
+#include "playertext.h"
 #include "systemdinhibit.h"
 #include "chiaki/remote/holepunch.h"
 #ifdef Q_OS_MACOS
@@ -37,6 +39,8 @@
 #include <QImageReader>
 #include <QProcessEnvironment>
 #include <QDesktopServices>
+#include <QNetworkInterface>
+#include <QProcess>
 #include <QtConcurrent>
 #include <QTimer>
 #include <QScreen>
@@ -274,6 +278,11 @@ static void msg_handler(QtMsgType type, const QMessageLogContext &context, const
     chiaki_log(chiaki_log_ctx, chiaki_level, "%s", qPrintable(msg));
 }
 
+static void sanitizedLogCb(ChiakiLogLevel level, const char *msg, void *user)
+{
+    chiaki_log_cb_print(level, SanitizeLogMessage(QString::fromUtf8(msg)).toUtf8().constData(), user);
+}
+
 QmlRegist::QmlRegist(const ChiakiRegistInfo &regist_info, uint32_t log_mask, QObject *parent)
     : QObject(parent)
 {
@@ -301,9 +310,10 @@ void QmlRegist::Stop()
 
 void QmlRegist::log_cb(ChiakiLogLevel level, const char *msg, void *user)
 {
-    chiaki_log_cb_print(level, msg, nullptr);
     auto r = static_cast<QmlRegist*>(user);
-    QMetaObject::invokeMethod(r, std::bind(&QmlRegist::log, r, level, QString::fromUtf8(msg)), Qt::QueuedConnection);
+    const QString line = SanitizeLogMessage(QString::fromUtf8(msg));
+    chiaki_log_cb_print(level, line.toUtf8().constData(), nullptr);
+    QMetaObject::invokeMethod(r, std::bind(&QmlRegist::log, r, level, line), Qt::QueuedConnection);
 }
 
 void QmlRegist::regist_cb(ChiakiRegistEvent *event, void *user)
@@ -332,9 +342,11 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     , settings(settings)
     , settings_qml(new QmlSettings(settings, this))
     , updater(new AppUpdater(settings, this))
+    , update_notice(new UpdateNotice(updater, settings, [this]() { return streamRunningOrStarting(); }, this))
     , window(window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
+    updater->setBusyCheck([this]() { return streamRunningOrStarting(); });
 
     const char *uri = "org.streetpea.chiaking";
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
@@ -364,28 +376,28 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     });
     psn_connection_thread.start();
 
+    connect(update_notice, &UpdateNotice::found, this, [this](const QString &version) {
+        emit notice(QStringLiteral("info"), tr("Update available"),
+                    tr("Version %1 is out. You can get it under Settings > About.").arg(version), QStringLiteral("openSettings:about"));
+    });
+
     setConnectState(PsnConnectState::NotStarted);
     connect(settings_qml, &QmlSettings::audioVolumeChanged, this, &QmlBackend::updateAudioVolume);
-    connect(settings_qml, &QmlSettings::placeboChanged, window, &QmlMainWindow::updatePlacebo);
-    // The render thread reads the Balanced scaler from a cache (C6); refresh it when these change live.
-    connect(settings_qml, &QmlSettings::balancedUpscalerChanged, window, &QmlMainWindow::updatePlacebo);
-    connect(settings_qml, &QmlSettings::balancedChromaLanczosChanged, window, &QmlMainWindow::updatePlacebo);
-    connect(settings_qml, &QmlSettings::balancedDebandChanged, window, &QmlMainWindow::updatePlacebo);
-    // Balanced sharpening: debounced in the window, the RCAS hook is rebuilt on the render thread.
+    connect(settings_qml, &QmlSettings::audioOutDeviceChanged, this, [this]() {
+        if (session)
+            session->SetAudioOutDevice(this->settings->GetAudioOutDevice());
+    });
+    // Host names that are addresses follow streamer mode at once
+    connect(settings_qml, &QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged);
+    connect(settings_qml, &QmlSettings::pictureFiltersChanged, window, &QmlMainWindow::updatePictureFilters);
+    // Debounced in the window, the hook is rebuilt on the render thread
     connect(settings_qml, &QmlSettings::upscaleSharpnessChanged, window, &QmlMainWindow::updateUpscaleSharpness);
-    // Settings import re-emits videoPresetChanged: the renderer follows the imported preset.
-    connect(settings_qml, &QmlSettings::videoPresetChanged, window, &QmlMainWindow::syncVideoPresetFromSettings);
+    connect(settings_qml, &QmlSettings::mouseTouchEnabledChanged, window, &QmlMainWindow::updateStreamCursor);
         connect(settings_qml,
             &QmlSettings::vSyncEnabledChanged,
             window,
             &QmlMainWindow::updateVSync,
             Qt::QueuedConnection);
-    connect(settings_qml,
-            &QmlSettings::vulkanDeferredSwapChanged,
-            window,
-            &QmlMainWindow::updateVulkanDeferredSwap,
-            Qt::QueuedConnection);
-    connect(settings_qml, &QmlSettings::streamMenuEnabledChanged, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut1Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut2Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut3Changed, this, &QmlBackend::updateStreamShortcut);
@@ -408,7 +420,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::psnDevicesChanged);
     connect(this, &QmlBackend::hostsChanged, this, &QmlBackend::tryPlayAfter, Qt::QueuedConnection);
     discovery_manager.SetSettings(settings);
-    // The user's "search automatically" choice (settings/auto_discovery); wake and auto-connect force it on.
     applyDiscoveryState();
     resetProgress();
     abr_timer = new QTimer(this);
@@ -418,6 +429,12 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         AbrSelfTest();
         Settings::HomeAwaySelfTest();
     }
+    // A page that does not load never reports back
+    if (InTestStore() && chiaki_exp_get("CHIAKI_SETTINGS_SELFTEST"))
+        QTimer::singleShot(60 * 1000, this, [this]() {
+            qCWarning(chiakiGui) << "Settings selftest: FAIL (no result after 60 s)";
+            finishSelfTest(false);
+        });
     countdown_timer = new QTimer(this);
     countdown_timer->setInterval(1000);
     connect(countdown_timer, &QTimer::timeout, this, [this]() {
@@ -435,7 +452,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
             return;
         qCWarning(chiakiGui) << "Linked console" << play_after_id << "did not show up within 30 s, not starting the stream";
         play_after_id.clear();
-        applyDiscoveryState();
         failConnect(tr("The console was linked, but it could not be found to start playing. Try Play on its card."), true);
     });
     psn_signin_timer = new QTimer(this);
@@ -451,12 +467,6 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
             checkClipboardForPsnRedirect();
     });
     connect(ControllerManager::GetInstance(), &ControllerManager::AvailableControllersUpdated, this, &QmlBackend::updateControllers);
-    connect(settings_qml, &QmlSettings::allowJoystickBackgroundEventsChanged, this, &QmlBackend::setAllowJoystickBackgroundEvents);
-    connect(window, &QmlMainWindow::activeChanged, this, &QmlBackend::setIsAppActive);
-    connect(this, &QmlBackend::sessionChanged, this, &QmlBackend::setIsAppActive);
-    setAllowJoystickBackgroundEvents();
-    setIsAppActive();
-    ControllerManager::GetInstance()->SetIsAppActive(window->isActive());
     updateControllers();
     updateControllerMappings();
     connect(settings, &Settings::ControllerMappingsUpdated, this, &QmlBackend::updateControllerMappings);
@@ -513,11 +523,13 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
 
     if (frame.frame->format == AV_PIX_FMT_NONE)
         return false;
+    frame_filter = FrameFilter::None;
 
 #ifdef Q_OS_WIN
     if (zc_new_session.fetchAndStoreRelaxed(0) != 0) {
         // First frame of a session: pick up the zero-copy bridge, restart its self-check
         zc_path_logged = false;
+        zc_cpu_reason.clear();
         zc_bridge = zc_bridge_wanted.loadRelaxed() ? window->d3d11VkBridge() : nullptr;
         if (zc_bridge)
             zc_bridge->BeginSession();
@@ -532,18 +544,19 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
     }
 
 #ifdef Q_OS_WIN
-    // Original view (Ctrl+R): the PS5 frame untouched, so no Smooth in-between frames and no Intel VSR /
+    // Picture filters off (Ctrl+R): the PS5 frame untouched, so no Smooth in-between frames and no Intel VSR /
     // denoise / sharpen either. Smooth restarts from scratch afterwards (no stale previous frame).
-    const bool original_view = window && window->originalView();
-    if (original_view != original_view_last) {
-        original_view_last = original_view;
+    const bool filters_off = window && !window->pictureFilters();
+    if (filters_off != filters_off_last) {
+        filters_off_last = filters_off;
         frame_interp->Reset();
     }
     // Smooth 30 -> 60: our own motion-compensated in-between frames (D3D11 compute), replaces the
     // plain GPU->CPU transfer. Falls through to the normal path when it is off or fails.
-    if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
+    if (!filters_off && frame.frame->format == AV_PIX_FMT_D3D11 && frame_interp->Enabled()) {
         AVFrame *processed = nullptr;
         if (frame_interp->Process(frame.frame, &processed)) {
+            frame_filter = FrameFilter::Smooth;
             av_frame_free(&frame.frame);
             frame.frame = processed;
             zeroCopyLogPathOnce(QStringLiteral("path=Smooth 30->60 (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
@@ -556,9 +569,10 @@ bool QmlBackend::prepareFrameForPresentation(ChiakiFfmpegFrame &frame, bool use_
         }
     }
     // Intel driver VSR / noise reduction: replaces the plain GPU->CPU transfer with a processed frame.
-    if (!original_view && frame.frame->format == AV_PIX_FMT_D3D11) {
+    if (!filters_off && frame.frame->format == AV_PIX_FMT_D3D11) {
         AVFrame *processed = nullptr;
         if (intel_vpp->Process(frame.frame, &processed)) {
+            frame_filter = FrameFilter::IntelVpp;
             av_frame_free(&frame.frame);
             frame.frame = processed;
             zeroCopyLogPathOnce(QStringLiteral("path=Intel VPP (its own GPU->CPU copy), D3D11->Vulkan bridge not used"));
@@ -652,19 +666,22 @@ bool QmlBackend::tryD3D11VkBridge(ChiakiFfmpegFrame &frame)
             why = zc_off_reason;
         else
             why = QStringLiteral("bridge unavailable");
+        zc_cpu_reason = why;
         zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge off: %1)").arg(why));
         return false;
     }
     if (!zc_bridge->Active()) {
+        zc_cpu_reason = QString::fromStdString(zc_bridge->DisabledReason());
         zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge disabled: %1)")
-                                .arg(QString::fromStdString(zc_bridge->DisabledReason())));
+                                .arg(zc_cpu_reason));
         return false;
     }
     std::string why_not;
     AVFrame *ticket = zc_bridge->Submit(frame.frame, &why_not);
     if (!ticket) {
+        zc_cpu_reason = QString::fromStdString(why_not);
         zeroCopyLogPathOnce(QStringLiteral("path=CPU readback of d3d11 frames (D3D11->Vulkan bridge: %1)")
-                                .arg(QString::fromStdString(why_not)));
+                                .arg(zc_cpu_reason));
         return false;
     }
 
@@ -772,6 +789,13 @@ void QmlBackend::teardownSession()
     session_started = false;
 }
 
+bool QmlBackend::streamRunningOrStarting() const
+{
+    const QString phase = connect_progress.value(QStringLiteral("phase")).toString();
+    return session || autoConnect() || reconnecting_session || resume_session || !play_after_id.isEmpty()
+        || (phase != QLatin1String("idle") && phase != QLatin1String("failed") && phase != QLatin1String("registered"));
+}
+
 QmlMainWindow *QmlBackend::qmlWindow() const
 {
     return window;
@@ -866,10 +890,11 @@ void QmlBackend::profileChanged()
     connect(settings, &Settings::ControllerMappingsUpdated, this, &QmlBackend::updateControllerMappings);
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hostsChanged);
     settings_qml->setSettings(settings);
+    updater->setSettings(settings);
+    update_notice->setSettings(settings);
     discovery_manager.SetSettings(settings);
     window->setSettings(settings);
-    setupPsnTimers(); // also restores this profile's discovery choice
-    emit discoveryEnabledChanged();
+    setupPsnTimers();
     emit psnTokenChanged();
     sleep_inhibit->deleteLater();
     sleep_inhibit = new SystemdInhibit(QGuiApplication::applicationName(), tr("Remote Play session"), "sleep", "delay", this);
@@ -892,19 +917,6 @@ void QmlBackend::profileChanged()
     emit hiddenHostsChanged();
 }
 
-bool QmlBackend::discoveryEnabled() const
-{
-    return settings->GetDiscoveryEnabled();
-}
-
-void QmlBackend::setDiscoveryEnabled(bool enabled)
-{
-    if (settings->GetDiscoveryEnabled() != enabled)
-        settings->SetDiscoveryEnabled(enabled);
-    applyDiscoveryState();
-    emit discoveryEnabledChanged();
-}
-
 bool QmlBackend::discoveryActive() const
 {
     return discovery_manager.GetActive();
@@ -912,32 +924,22 @@ bool QmlBackend::discoveryActive() const
 
 void QmlBackend::applyDiscoveryState()
 {
-    // The user's choice, forced on while something needs the LAN view: waking a console (the wake waits for
-    // the "ready" answer), auto-connect at startup, starting play after linking, and screens that hold it
-    // (the add-console wizard). Off while a stream is connected and during a PSN connect, as before.
-    // A LAN connect in progress also needs it (E5): the wake / rest-mode paths wait for the console's
-    // discovery answer, also for a saved address, so "search off" must not break "Wake and play".
-    const QString phase = connect_progress.value(QStringLiteral("phase")).toString();
-    const bool lan_connecting = phase == QLatin1String("starting") || phase == QLatin1String("waking")
-                                || phase == QLatin1String("waitingForConsole");
-    bool want = settings->GetDiscoveryEnabled() || wakeup_start || !wakeup_nickname.isEmpty() || autoConnect()
-                || !play_after_id.isEmpty() || !discovery_holds.isEmpty() || lan_connecting;
-    if (session && (session->IsConnected() || !session_info.duid.isEmpty()))
+    // Always on: finding consoles, telling Home from Away, waking and connecting all need it. Off while a stream is
+    // connected and during a PSN connect.
+    bool want = !(session && (session->IsConnected() || session->IsReconnecting() || !session_info.duid.isEmpty()));
+    if (InTestStore()) // a check sends nothing to the network
         want = false;
     if (discovery_manager.GetActive() == want)
         return;
     qCInfo(chiakiGui) << "Console discovery" << (want ? "on" : "off");
     discovery_manager.SetActive(want);
-    emit discoveryEnabledChanged();
+    emit discoveryActiveChanged();
 }
 
-void QmlBackend::holdDiscovery(const QString &reason, bool on)
+void QmlBackend::finishSelfTest(bool ok)
 {
-    if (on)
-        discovery_holds.insert(reason);
-    else
-        discovery_holds.remove(reason);
-    applyDiscoveryState();
+    if (InTestStore())
+        QTimer::singleShot(0, qApp, [ok]() { QCoreApplication::exit(ok ? 0 : 1); });
 }
 
 QmlBackend::PsnConnectState QmlBackend::connectState() const
@@ -1123,7 +1125,8 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
         if (entries) {
             QVariantMap m = entry_for(server);
             m["manual"] = true;
-            m["name"] = server.registered ? server.registered_host.GetServerNickname() : host.GetHost();
+            m["name"] = PlayerVisibleName(server.registered ? server.registered_host.GetServerNickname() : QString(),
+                                          host.GetHost(), settings->GetStreamerMode());
             m["address"] = host.GetHost();
             m["canWake"] = server.registered;
             m["canHide"] = false;
@@ -1311,44 +1314,6 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &err)
     }
 }
 
-void AbrSampler::reset()
-{
-    counted.clear();
-    tail.clear();
-    last_rx = last_lost = 0;
-    have_base = false;
-    seen = 0;
-}
-
-void AbrSampler::tick(quint64 rx, quint64 lost, int fec, double mbps)
-{
-    if (!have_base || rx < last_rx || lost < last_lost) {
-        // first tick, or the stream connection restarted (totals start again at 0): new baseline, no sample
-        have_base = true;
-        last_rx = rx;
-        last_lost = lost;
-        return;
-    }
-    const quint64 d_rx = rx - last_rx, d_lost = lost - last_lost;
-    last_rx = rx;
-    last_lost = lost;
-    if (!AbrIntervalPlausible(d_rx, d_lost))
-        return; // impossible loss count (16-bit sequence wrap in the packet stats): new baseline, no sample
-    if (++seen <= kSkipFirst)
-        return; // startup: IDR, display mode switch
-    if (d_rx + d_lost == 0)
-        return;
-    AbrSample x;
-    x.units = static_cast<unsigned>(qMin<quint64>(d_rx + d_lost, 0xffffffffu));
-    x.loss = static_cast<float>(static_cast<double>(d_lost) / static_cast<double>(d_rx + d_lost));
-    x.fec = fec;
-    x.mbps = std::isfinite(mbps) ? static_cast<float>(mbps) : 0.0f;
-    // The last kDropLast samples before quit are never counted (quit, network teardown).
-    tail.append(x);
-    if (tail.size() > kDropLast)
-        counted.append(tail.takeFirst());
-}
-
 void QmlBackend::abrFirstFrame()
 {
     if (!session)
@@ -1373,6 +1338,11 @@ void QmlBackend::abrTick()
 {
     if (!session) {
         abr_timer->stop();
+        return;
+    }
+    if (session->IsReconnecting()) {
+        abr.interrupted();
+        session->TakeFecFailures();
         return;
     }
     quint64 rx = 0, lost = 0;
@@ -1430,6 +1400,7 @@ void QmlBackend::evaluateAutoBitrate()
     const bool on = remote ? settings->GetAutoBitrateRemote() : settings->GetAutoBitrateLocal();
     AbrInputs in;
     in.s = abr.counted; // the tail (last samples before quit) is dropped
+    in.early = abr.early;
     in.cap_kbps = abr_cap_kbps;
     in.used_kbps = abr_used_kbps;
     abr.reset();
@@ -1470,7 +1441,14 @@ void QmlBackend::evaluateAutoBitrate()
             break;
         }
         case AbrDecision::Clear:
-            settings->ClearAbrState(remote);
+            if (AbrStartKbps(remote, abr_cap_kbps) < abr_cap_kbps) {
+                // Without a stored value the next stream would start low again
+                st.kbps = abr_cap_kbps;
+                st.reason = d.reason;
+                settings->SetAbrState(remote, st);
+            } else {
+                settings->ClearAbrState(remote);
+            }
             break;
         default:
             // NoChange from a session that streamed at the stored value: it still needs it, so restart its age
@@ -1488,8 +1466,7 @@ void QmlBackend::evaluateAutoBitrate()
     unsigned next = abr_cap_kbps;
     if (on && abr_cap_kbps) {
         const AbrState st = settings->GetAbrState(remote);
-        if (st.kbps)
-            next = st.kbps;
+        next = st.kbps ? st.kbps : AbrStartKbps(remote, abr_cap_kbps);
     }
 
     QVariantMap last;
@@ -1549,12 +1526,13 @@ void QmlBackend::startSession(bool emit_session_changed)
             window->requestOverlayUpdate();
         }
         teardownSession();
-        const QString why = tr("Failed to start Stream Session: %1").arg(e.what());
+        qCWarning(chiakiGui).noquote() << "Failed to start Stream Session:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
         if (reconnecting_session)
             setReconnecting(false);
-        failConnect(why, true);
+        failConnect(why.text, true);
         emit sessionChanged(nullptr);
-        emit error(tr("Stream failed"), why);
+        emit error(why.title, why.text);
         return;
     }
     session_started = true;
@@ -1581,7 +1559,7 @@ void QmlBackend::setupFramePacer(unsigned int stream_fps)
     frame_pacer.reset();
     // The pacer also helps without Smooth: over the internet frames arrive in clumps, and the
     // window keeps only the newest one, so a real game frame is thrown away (visible hitch).
-    // On by default (settings/frame_pacing); CHIAKI_EXP_PACING=0 in chiaki_exp.txt still turns it off.
+    // Always on; only CHIAKI_EXP_PACING=0 in chiaki_exp.txt turns it off.
     // Smooth 30->60 always needs it.
     chiaki_exp_reload();
     const bool pacing_wanted = smooth_frames_wanted || settings->GetEffectiveFramePacing();
@@ -1686,6 +1664,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             detail = QStringLiteral("automatic bitrate, nothing to adapt");
         } else {
             const AbrState st = settings->GetAbrState(abr_location_remote);
+            session_info.video_profile.bitrate = AbrStartKbps(abr_location_remote, abr_cap_kbps);
             if (!st.kbps) {
                 detail = QStringLiteral("cap %1, nothing stored").arg(abr_cap_kbps);
             } else {
@@ -1709,7 +1688,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         abr_first_frame_pending.storeRelaxed(1);
     }
     window->setStreamMaxFPS(connect_info.video_profile.max_fps);
-    disable_zero_copy = !settings->GetUseZeroCopy();
+    disable_zero_copy = !settings->GetEffectiveUseZeroCopy();
     {
         QMutexLocker locker(&hw_transfer_state_mutex);
         logged_hw_transfer_formats.clear();
@@ -1776,12 +1755,12 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #ifdef Q_OS_WIN
     bool intel_auto_vulkan_decode = false;
     {
-        // Intel driver post-processing needs d3d11va frames. On an Intel GPU with it enabled,
+        // Intel driver post-processing (experiment, CHIAKI_EXP_INTEL_*) needs d3d11va frames. With it enabled,
         // "auto" picks d3d11va instead of vulkan.
         IntelVppConfig vpp_cfg;
-        vpp_cfg.vsr_mode = static_cast<IntelVsrMode>(settings->GetIntelVsrMode());
-        vpp_cfg.denoise_percent = settings->GetIntelDenoise();
-        vpp_cfg.sharpen_percent = settings->GetIntelSharpen();
+        vpp_cfg.vsr_mode = static_cast<IntelVsrMode>(settings->GetEffectiveIntelVsrMode());
+        vpp_cfg.denoise_percent = settings->GetEffectiveIntelDenoise();
+        vpp_cfg.sharpen_percent = settings->GetEffectiveIntelSharpen();
         if (window && window->screen()) {
             const QSize px = window->screen()->size() * window->screen()->devicePixelRatio();
             vpp_cfg.display_width = px.width();
@@ -1795,7 +1774,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         }
         intel_vpp->SetConfig(vpp_cfg);
         // Smooth 30 -> 60 works on d3d11va frames.
-        smooth_frames_wanted = settings->GetSmoothFrames();
+        smooth_frames_wanted = settings->GetEffectiveSmoothFrames();
         frame_interp->Reset();
         frame_interp->SetEnabled(smooth_frames_wanted);
         setupFramePacer(connect_info.video_profile.max_fps);
@@ -1806,14 +1785,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         // Intel Windows, decoder "auto": Direct3D 11 decode with the D3D11 -> Vulkan bridge (frames stay on the
         // GPU). Vulkan video decode lost the device on the first frame on 2026-12-04 (fixed then with
         // VK_EXT_host_image_copy) and again on an Intel laptop with v2.1.1 on 2026-12-21, so it is opt-in:
-        // settings/vulkan_decode_mode 1 (always) or CHIAKI_VK_DECODE=1 in chiaki_exp.txt (or the environment).
+        // CHIAKI_VK_DECODE=1 in chiaki_exp.txt (or the environment), until it loses the device.
         // See Settings::IntelVulkanDecodeChoice. Only inside this guard: Smooth / VPP keep d3d11va anyway.
         if (intelRenderGpu() && !intel_vpp->Enabled() && session_info.hw_decoder == "auto"
             && availableDecoders.contains("d3d11va")) {
-            const char *vk_decode_exp = chiaki_exp_get("CHIAKI_VK_DECODE");
             QString reason;
-            const bool use_vulkan_decode = Settings::IntelVulkanDecodeChoice(settings->GetEffectiveVulkanDecodeMode(),
-                vk_decode_exp && *vk_decode_exp, settings->GetIntelVkDecodeFailed(), &reason);
+            const bool use_vulkan_decode = Settings::IntelVulkanDecodeChoice(chiaki_exp_get("CHIAKI_VK_DECODE"),
+                settings->GetIntelVkDecodeFailed(), &reason);
             if (use_vulkan_decode && !use_opengl_renderer && availableDecoders.contains("vulkan")) {
                 qCInfo(chiakiGui) << "Intel GPU: Vulkan video decode (zero copy)," << reason;
                 session_info.hw_decoder = "vulkan";
@@ -1844,8 +1822,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         const bool explicit_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
         const char *file_or_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
         const bool explicit_min_bw = explicit_setting || (file_or_env && *file_or_env);
-        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0
-            && !(session_info.audio_video_disabled & CHIAKI_VIDEO_DISABLED)) {
+        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0) {
             chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(session_info.video_profile.bitrate).constData());
             qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << session_info.video_profile.bitrate << "kbps (PS5 default)";
         }
@@ -1951,12 +1928,12 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
 #ifdef Q_OS_WIN
     {
-        // D3D11 -> Vulkan zero-copy bridge (default on, settings/d3d11_vk_bridge). CHIAKI_D3D11_VK_BRIDGE=0
-        // (chiaki_exp.txt or the environment, also off/false/no) or the zero copy setting turn it off.
-        const bool env_on = settings->GetEffectiveD3D11VkBridge();
-        const bool wanted = env_on && !disable_zero_copy && !use_opengl_renderer;
-        zc_off_reason = !env_on ? QStringLiteral("D3D11->Vulkan bridge is off (setting, chiaki_exp.txt or environment)")
-                      : disable_zero_copy ? QStringLiteral("zero copy is turned off in the settings")
+        // D3D11 -> Vulkan zero-copy bridge (on with zero copy). CHIAKI_D3D11_VK_BRIDGE=0
+        // (chiaki_exp.txt or the environment, also off/false/no) turns off only the bridge.
+        const bool bridge_on = settings->GetEffectiveD3D11VkBridge();
+        const bool wanted = bridge_on && !disable_zero_copy && !use_opengl_renderer;
+        zc_off_reason = disable_zero_copy ? QStringLiteral("zero copy is turned off in the settings")
+                      : !bridge_on ? QStringLiteral("D3D11->Vulkan bridge is off (CHIAKI_D3D11_VK_BRIDGE)")
                       : use_opengl_renderer ? QStringLiteral("OpenGL renderer") : QString();
         zc_bridge_wanted.storeRelaxed(wanted ? 1 : 0);
         // The decoder's D3D11 device on the Vulkan adapter so its frames can be shared. Smooth 30->60 and
@@ -1969,30 +1946,19 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #endif
     active_decoder = session_info.hw_decoder.isEmpty() ? QStringLiteral("software") : session_info.hw_decoder;
     {
-        // Human-readable decode / present path for the settings and stream panels.
-        QString text;
-        const QString dec = session_info.hw_decoder;
-        if (dec.isEmpty())
-            text = tr("Software decode");
-        else if (dec == QLatin1String("vulkan"))
-            text = tr("Vulkan video decode, zero copy");
+        // Decode / present path for the settings and stream panels: the plan until frames are counted
+        video_path = {};
+        video_path.decoder = session_info.hw_decoder;
+        video_path.hdr = chiaki_codec_is_hdr(session_info.video_profile.codec);
+        video_path.zero_copy = !disable_zero_copy;
 #ifdef Q_OS_WIN
-        else if (dec == QLatin1String("d3d11va")) {
-            if (smooth_frames_wanted)
-                text = tr("Direct3D 11 + Smooth 30→60 (own GPU copy)");
-            else if (intel_vpp->Enabled())
-                text = tr("Direct3D 11 + Intel VSR / noise reduction (own GPU copy)");
-            else if (zc_bridge_wanted.loadRelaxed() && session_info.hw_device_ctx)
-                text = tr("Direct3D 11 + D3D11→Vulkan bridge (zero copy)");
-            else
-                text = tr("Direct3D 11, CPU copy (%1)").arg(zc_off_reason.isEmpty() ? tr("bridge not available") : zc_off_reason);
-        }
+        video_path.smooth = smooth_frames_wanted;
+        video_path.vpp = intel_vpp->Enabled();
+        if (video_path.decoder == QLatin1String("d3d11va"))
+            video_path.zero_copy = zc_bridge_wanted.loadRelaxed() && session_info.hw_device_ctx;
+        video_path.cpu_reason = zc_off_reason;
 #endif
-        else if (dec == QLatin1String("cuda"))
-            text = tr("NVIDIA CUDA decode");
-        else
-            text = tr("Hardware decode (%1)").arg(dec);
-        setLastVideoPipeline(text);
+        setLastVideoPipeline(VideoPathText(video_path));
     }
     stream_stats.clear();
     emit streamStatsChanged();
@@ -2000,13 +1966,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     try {
         session = new StreamSession(session_info, this);
     } catch (const Exception &e) {
-        const QString why = tr("Failed to initialize Stream Session: %1").arg(e.what());
+        qCWarning(chiakiGui).noquote() << "Failed to initialize Stream Session:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
         if (reconnecting_session) {
-            reconnectFailed(why);
+            reconnectFailed(why.text);
         } else {
-            failConnect(why, true);
+            failConnect(why.text, true);
         }
-        emit error(tr("Stream failed"), why);
+        emit error(why.title, why.text);
         return;
     }
     // 2 ms precise controller poll and [input] statistics while the session exists (teardownSession undoes it).
@@ -2015,7 +1982,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         updater->setStreamActive(true);
     connect(session, &StreamSession::FecFailure, this, [this]() { fec_failures++; });
 
-    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer]() {
+    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, path_counts = VideoPathState()]() mutable {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {
             qCCritical(chiakiGui) << "Session has no FFmpeg decoder";
@@ -2134,6 +2101,15 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             if (!win_start_us)
                 win_start_us = prepare_end_us;
             const qint64 prep_us = prepare_end_us - prepare_begin_us;
+            // Counted per session, unlike the statics above, so the last frames of the session before do not
+            // decide the first video path text of this one.
+            path_counts.frames++;
+            if (D3D11VkBridge::IsTicket(frame.frame) || frame.frame->hw_frames_ctx)
+                path_counts.gpu_frames++;
+            if (frame_filter == FrameFilter::Smooth)
+                path_counts.smooth_frames++;
+            else if (frame_filter == FrameFilter::IntelVpp)
+                path_counts.vpp_frames++;
             if (D3D11VkBridge::IsTicket(frame.frame)) {
                 sum_zc_prep_us += prep_us;
                 n_zc++;
@@ -2164,8 +2140,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 {
                     static thread_local uint64_t last_interp = 0, last_frames = 0;
                     const FrameInterpStats fs = frame_interp->Stats();
-                    // Picture mode 1/2 (Ctrl+R) bypasses Smooth: not "on" then, so no overlay claims it.
-                    const bool on = frame_interp->Enabled() && !(window && window->originalView());
+                    // Picture filters off bypasses Smooth: not "on" then, so no overlay claims it.
+                    const bool on = frame_interp->Enabled() && (!window || window->pictureFilters());
                     stats["smoothOn"] = on;
                     stats["smoothActive"] = on && fs.active;
                     const uint64_t df = fs.frames - last_frames, di = fs.interpolated - last_interp;
@@ -2183,9 +2159,21 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 #endif
                 stats["width"] = frame.frame->width;
                 stats["height"] = frame.frame->height;
-                QMetaObject::invokeMethod(this, [this, stats, log_now]() mutable {
+                QString cpu_reason;
+#ifdef Q_OS_WIN
+                cpu_reason = zc_cpu_reason;
+#endif
+                QMetaObject::invokeMethod(this, [this, stats, log_now, path_counts, cpu_reason]() mutable {
                     // Network numbers live on the main thread with the session object.
                     if (session) {
+                        VideoPathState path = video_path;
+                        path.frames = path_counts.frames;
+                        path.gpu_frames = path_counts.gpu_frames;
+                        path.smooth_frames = path_counts.smooth_frames;
+                        path.vpp_frames = path_counts.vpp_frames;
+                        if (!cpu_reason.isEmpty())
+                            path.cpu_reason = cpu_reason;
+                        setLastVideoPipeline(VideoPathText(path));
                         stats["mbps"] = session->GetMeasuredBitrate();
                         stats["packetLoss"] = session->GetAveragePacketLoss();
                         stats["rttMs"] = session->GetRttMs();
@@ -2249,6 +2237,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 sum_decode_us = max_decode_us = sum_prep_us = max_prep_us = 0;
                 sum_zc_prep_us = sum_other_prep_us = 0;
                 n = lost = n_zc = 0;
+                path_counts = {};
             }
         }
         if (prepare_end_us >= prepare_begin_us && prepare_end_us - prepare_begin_us >= 5000) {
@@ -2261,14 +2250,14 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             frame.recovered = true;
         }
 
-        if (frame_pacer && !frame.recovered) {
-            frame_pacer->Push({frame, frames_lost});
-            return;
-        }
-        const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        // Recovered frames too: sent directly, they would overtake an older frame that still waits in the pacer
+        // and the picture would step back.
         QmlMainWindow *target_window = window;
-        QMetaObject::invokeMethod(target_window, [target_window, frame, frames_lost, delivery_us]() mutable {
-            target_window->presentFrame(frame, frames_lost, delivery_us);
+        FramePacer::Deliver(frame_pacer.get(), {frame, frames_lost}, [target_window](FramePacer::Item &item) {
+            const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+            QMetaObject::invokeMethod(target_window, [target_window, frame = item.frame, frames_lost = item.frames_lost, delivery_us]() mutable {
+                target_window->presentFrame(frame, frames_lost, delivery_us);
+            });
         });
     }, Qt::QueuedConnection); // queued also from the frame thread itself, so frames held by the decoder keep their order
 
@@ -2282,17 +2271,18 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             // reconnectSession(): this quit is ours, no error dialog
             qCInfo(chiakiGui) << "Session stopped for reconnect";
         } else if (chiaki_quit_reason_is_error(reason)) {
-            QString m = tr("%1 session has quit").arg(AppDisplayName()) + ":\n" + chiaki_quit_reason_string(reason);
-            if (!reason_str.isEmpty())
-                m += "\n" + tr("Reason") + ": \"" + reason_str + "\"";
-            emit sessionError(tr("Session has quit"), m);
-            QString plain = QString::fromUtf8(chiaki_quit_reason_string(reason));
-            if (!reason_str.isEmpty())
-                plain += QStringLiteral(" (%1)").arg(reason_str);
+            // The player gets plain text; the technical reason is only in the log
+            qCWarning(chiakiGui).noquote() << "Session quit:" << chiaki_quit_reason_string(reason)
+                                           << "reason from the console:" << (reason_str.isEmpty() ? QStringLiteral("none") : reason_str);
+            const PlayerError why = PlayerErrorForQuit(reason, !session->IsConnecting(), auto_regist_pending);
+            emit sessionError(why.title, why.text);
             if (reconnecting_session)
-                reconnectFailed(plain);
+                reconnectFailed(why.text);
             else
-                failConnect(plain, true);
+                failConnect(why.text, true);
+        } else if (auto_regist_pending) {
+            // Linking ended without a result. A player who cancels has cleared this already.
+            failConnect(PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false, true).text, true);
         } else if (!auto_regist_running && !reconnecting_session) {
             resetProgress();
         }
@@ -2341,7 +2331,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         else
             windows_wake_sleep->setWakeState(WindowsWakeState::Sleeping);
 #endif
-    });
+    }, Qt::QueuedConnection); // also when emitted on this thread: teardownSession() disconnects the receivers after this one
 
     connect(session, &StreamSession::LoginPINRequested, this, [this, connect_info](bool incorrect) {
         if (!connect_info.initial_login_pin.isEmpty() && incorrect == false)
@@ -2459,7 +2449,7 @@ bool QmlBackend::deleteHostId(const QString &id)
     if (!server.registered || server.registered_host.GetServerMAC().GetValue() == 0)
         return false;
     const HostMAC mac = server.registered_host.GetServerMAC();
-    qCInfo(chiakiGui) << "Removing registered console" << server.registered_host.GetServerNickname() << mac.ToString();
+    qCInfo(chiakiGui) << "Removing registered console" << server.registered_host.GetServerNickname();
     for (const auto &manual_host : settings->GetManualHosts()) {
         if (manual_host.GetRegistered() && manual_host.GetMAC() == mac)
             settings->RemoveManualHost(manual_host.GetID());
@@ -2514,7 +2504,7 @@ bool QmlBackend::wakeUpHostId(const QString &id)
         return false;
     }
     emit notice(QStringLiteral("info"), tr("Wake-up sent"),
-                tr("%1 is starting. This can take up to half a minute.").arg(nickname.isEmpty() ? server.GetHostAddr() : nickname), QString());
+                tr("%1 is starting. This can take up to half a minute.").arg(displayNameOf(server)), QString());
     return true;
 }
 
@@ -2579,7 +2569,7 @@ QString QmlBackend::addManualHostAddress(const QString &address_in, const QStrin
     }
     ManualHost host(-1, address, registered, registered ? hmac : HostMAC());
     const int id = settings->SetManualHost(host);
-    qCInfo(chiakiGui) << "Saved console address" << address << (registered ? "linked to" : "") << (registered ? hmac.ToString() : QString());
+    qCInfo(chiakiGui) << "Saved console address" << address << (registered ? "of a linked console" : "");
     return QStringLiteral("manual:%1").arg(id);
 }
 
@@ -2643,29 +2633,6 @@ QVariantList QmlBackend::hiddenHosts() const
 
 // ---- Registration ---------------------------------------------------------------------------------------
 
-// Reason for a failed PIN registration, from the library's log lines (regist.c / session.c texts).
-static QString registReasonFromLog(const QString &msg)
-{
-    if (msg.contains(QLatin1String("probably invalid PIN")))
-        return QStringLiteral("wrongPin");
-    if (msg.contains(QLatin1String("Invalid PSN ID")))
-        return QStringLiteral("psnFailed");
-    if (msg.contains(QLatin1String("HTTP code 403")))
-        return QStringLiteral("wrongPin");
-    if (msg.contains(QLatin1String("refused the registration search"))
-        || msg.contains(QLatin1String("timed out waiting for search response")))
-        return QStringLiteral("notInLinkMode");
-    if (msg.contains(QLatin1String("failed to getaddrinfo"))
-        || msg.contains(QLatin1String("eventually failed to connect"))
-        || msg.contains(QLatin1String("tried all addresses"))
-        || msg.contains(QLatin1String("Regist connect failed"))
-        || msg.contains(QLatin1String("failed to send search")))
-        return QStringLiteral("unreachable");
-    if (msg.contains(QLatin1String("Remote is already in use")) || msg.contains(QLatin1String("RP-Version mismatch")))
-        return QStringLiteral("other");
-    return QString();
-}
-
 bool QmlBackend::registerHost(const QString &host, const QString &psn_id, const QString &pin, const QString &cpin, bool broadcast, int target, const QJSValue &callback)
 {
     ChiakiRegistInfo info = {};
@@ -2715,10 +2682,7 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
         if (cb.isCallable())
             cb.call({line, true, false});
         emit registrationLog(line);
-        const QString reason = registReasonFromLog(msg);
-        // The application reason line (wrong PIN, PSN id) is more specific than the HTTP code line before it.
-        if (!reason.isEmpty() && (regist_reason.isEmpty() || reason == QLatin1String("wrongPin") || reason == QLatin1String("psnFailed")))
-            regist_reason = reason;
+        regist_reason = RegistReasonFromLog(regist_reason, msg);
         if (level == CHIAKI_LOG_ERROR)
             regist_message = msg;
     });
@@ -2738,11 +2702,18 @@ bool QmlBackend::startRegist(const ChiakiRegistInfo &info, const QString &addres
             message = tr("The console did not answer. Keep Settings → System → Remote Play → Link Device open on the console while linking.");
         else if (reason == QLatin1String("unreachable"))
             message = regist_broadcast ? tr("No console answered on the local network.")
-                                       : tr("Could not reach the console at %1.").arg(regist_address);
+                    : settings->GetStreamerMode() ? tr("Could not reach the console.")
+                                                  : tr("Could not reach the console at %1.").arg(regist_address);
         else if (reason == QLatin1String("psnFailed"))
             message = tr("The console rejected the PlayStation account. Sign in to PlayStation Network again and retry.");
+        else if (reason == QLatin1String("inUse"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_IN_USE, false).text;
+        else if (reason == QLatin1String("crashed"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_CRASH, false).text;
+        else if (reason == QLatin1String("versionMismatch"))
+            message = PlayerErrorForQuit(CHIAKI_QUIT_REASON_SESSION_REQUEST_RP_VERSION_MISMATCH, false).text;
         else
-            message = regist_message.isEmpty() ? tr("Linking failed.") : tr("Linking failed: %1").arg(regist_message);
+            message = tr("Linking failed. Keep the Link Device screen open on the console, then try again with the code it shows.");
         if (reason == QLatin1String("other"))
             qCWarning(chiakiGui) << "Registration failed for an unclassified reason, last error:" << regist_message;
         finishRegistration(false, reason, message, QString());
@@ -2876,7 +2847,7 @@ void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_i
     }
     // D5: the address decides where the console is saved (LAN console: no manual entry), not a stale dialog state.
     regist_dialog_server = {};
-    QString name = address;
+    QString name;
     for (const auto &host : discovery_manager.GetHosts()) {
         if (host.host_addr == address) {
             name = host.host_name;
@@ -2884,7 +2855,8 @@ void QmlBackend::registerWithPin(const QString &address_in, const QString &pin_i
         }
     }
     current_host_id.clear();
-    current_host_name = info.broadcast ? tr("PlayStation console") : name;
+    current_host_name = info.broadcast ? tr("PlayStation console")
+                                       : PlayerVisibleName(name, address, settings->GetStreamerMode());
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
     setProgress(QStringLiteral("registering"), {{"playAfter", playAfter}, {"attempt", 1}, {"maxAttempts", 1}});
     qCInfo(chiakiGui) << "Linking" << (info.broadcast ? QStringLiteral("(broadcast)") : address) << "target" << static_cast<int>(regist_target);
@@ -2921,9 +2893,9 @@ void QmlBackend::autoRegister()
                                      : (server.psn_only ? server.psn_host.GetTarget() : CHIAKI_TARGET_PS5_1);
     current_host_id = server.id;
     current_host_ps5 = chiaki_target_is_ps5(regist_target);
-    current_host_name = server.discovered ? server.discovery_host.host_name
-                      : (server.psn_only ? server.psn_host.GetName() : server.GetHostAddr());
+    current_host_name = displayNameOf(server);
     last_connect_id = QStringLiteral("link:") + server.duid;
+    last_connect_route.clear();
     auto_regist_pending = true;
     setProgress(QStringLiteral("registering"), {{"playAfter", auto_regist_play_after}, {"attempt", 1}, {"maxAttempts", 1}});
     StreamSessionConnectInfo info(
@@ -3012,7 +2984,6 @@ void QmlBackend::startPlayAfter(const QString &host_id)
     play_after_psn_requested = false;
     play_after_timer->start(30000);
     setProgress(QStringLiteral("starting"), {{"hostId", host_id}, {"playAfter", true}});
-    applyDiscoveryState();
     QTimer::singleShot(0, this, &QmlBackend::tryPlayAfter);
 }
 
@@ -3092,7 +3063,7 @@ void QmlBackend::connectToHostId(const QString &id)
 {
     const DisplayServer server = displayServerById(id);
     if (!server.valid) {
-        qCWarning(chiakiGui) << "connectToHostId: no console with id" << id;
+        qCWarning(chiakiGui) << "connectToHostId: the console is not in the list";
         emit notice(QStringLiteral("error"), tr("Console not found"),
                     tr("That console is no longer in the list. Wait for the list to refresh and try again."), QString());
         return;
@@ -3100,16 +3071,162 @@ void QmlBackend::connectToHostId(const QString &id)
     connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
 }
 
-static QString displayNameOf(const QmlBackend *, const QString &discovered_name, const QString &registered_name,
-                             const QString &psn_name, const QString &address)
+// The console with this id, reached over the chosen route; not valid when that route doesn't lead to it.
+QmlBackend::DisplayServer QmlBackend::displayServerVia(const QString &id, const QString &route) const
 {
-    if (!discovered_name.isEmpty())
-        return discovered_name;
-    if (!registered_name.isEmpty())
-        return registered_name;
-    if (!psn_name.isEmpty())
-        return psn_name;
-    return address;
+    DisplayServer server = displayServerById(id);
+    if (!server.valid || !server.registered)
+        return {};
+    if (route == QLatin1String("psn")) {
+        if (!server.psn_only) {
+            // The account knows the console by its name only.
+            const QString name = !server.IsPS5() ? QStringLiteral("Main PS4 Console")
+                : (server.discovered ? server.discovery_host.host_name : server.registered_host.GetServerNickname());
+            if (!server.IsPS5() && settings->GetPS4RegisteredHostsRegistered() != 1)
+                return {};
+            // Two consoles with the same name: don't guess which one is meant.
+            int linked = 0, devices = 0;
+            for (const auto &host : settings->GetRegisteredHosts())
+                linked += host.GetServerNickname() == name;
+            for (const auto &device : psn_devices_raw)
+                devices += device.toMap().value("name").toString() == name;
+            if (linked > 1 || devices > 1)
+                return {};
+            int matches = 0;
+            for (const auto &host : psn_hosts) {
+                if (host.GetName() != name)
+                    continue;
+                matches++;
+                server.psn_host = host;
+            }
+            if (matches != 1)
+                return {};
+            server.duid = server.psn_host.GetDuid();
+            server.psn_only = true;
+            server.discovered = false;
+            server.discovery_host = {};
+            server.manual_host = ManualHost();
+        }
+        server.route = route;
+        return server;
+    }
+    if (server.psn_only || server.GetHostAddr().isEmpty()) {
+        // The card is the PSN one: find a saved address of the same console, a Tailscale one first.
+        const HostMAC mac = server.registered_host.GetServerMAC();
+        DisplayServer found;
+        if (mac.GetValue() != 0) {
+            const auto servers = buildDisplayServers(nullptr);
+            for (const auto &other : servers) {
+                if (!other.registered || other.psn_only || other.registered_host.GetServerMAC() != mac)
+                    continue;
+                const QString address = other.GetHostAddr();
+                const bool tailscale = Settings::RouteKind(address, Settings::RouteSource(address)) == QLatin1String("tailscale");
+                if (!found.valid || tailscale)
+                    found = other;
+                if (tailscale)
+                    break;
+            }
+        }
+        server = found;
+    }
+    server.route = route;
+    return server;
+}
+
+static QString TailscaleApp()
+{
+#ifdef Q_OS_WINDOWS
+    const QString path = qEnvironmentVariable("ProgramFiles") + QStringLiteral("/Tailscale/tailscale-ipn.exe");
+    if (QFile::exists(path))
+        return path;
+#endif
+    return QString();
+}
+
+QVariantMap QmlBackend::connectRoutes(const QString &id) const
+{
+    QVariantMap m{{"psn", QString()}, {"address", QString()}, {"tailscale", QString()}};
+    const DisplayServer server = displayServerById(id);
+    if (!server.valid || !server.registered)
+        return m;
+    if (!psnSignedIn())
+        m["psn"] = QStringLiteral("signIn");
+    else
+        m["psn"] = displayServerVia(id, QStringLiteral("psn")).valid ? QStringLiteral("ready") : QStringLiteral("missing");
+    const DisplayServer direct = displayServerVia(id, QStringLiteral("address"));
+    if (direct.valid && !direct.GetHostAddr().isEmpty())
+    {
+        const QString kind = Settings::RouteKind(direct.GetHostAddr(), Settings::RouteSource(direct.GetHostAddr()));
+        // A private address may belong to another network, unless the console answers there.
+        m["address"] = kind == QLatin1String("lan") && !direct.discovered ? QStringLiteral("saved") : kind;
+    }
+    bool on = false;
+    const auto addresses = QNetworkInterface::allAddresses();
+    for (const auto &address : addresses)
+        on |= Settings::IsTailscaleAddress(address.toString());
+    if (on)
+        m["tailscale"] = QStringLiteral("on");
+    else if (!TailscaleApp().isEmpty())
+        m["tailscale"] = QStringLiteral("off");
+    return m;
+}
+
+void QmlBackend::connectToHostVia(const QString &id, const QString &route)
+{
+    if (route.isEmpty()) {
+        connectToHostId(id);
+        return;
+    }
+    const DisplayServer server = displayServerVia(id, route);
+    if (server.valid) {
+        connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
+        return;
+    }
+    const DisplayServer card = displayServerById(id);
+    if (route == QLatin1String("address") && card.registered && id == last_connect_id && !last_connect_address.isEmpty()) {
+        // Try again right after a lost stream: the search has not found the console again yet, but its address is known.
+        DisplayServer again;
+        again.valid = true;
+        again.registered = true;
+        again.registered_host = card.registered_host;
+        again.manual_host = ManualHost(-1, last_connect_address, true, card.registered_host.GetServerMAC());
+        again.id = id;
+        again.route = route;
+        connectToServer(again, QString());
+        return;
+    }
+    const QString name = card.valid ? displayNameOf(card) : tr("The console");
+    qCWarning(chiakiGui).noquote() << "connectToHostVia: no way to" << id << "over" << route;
+    if (route == QLatin1String("psn"))
+        emit notice(QStringLiteral("warning"), tr("Not available over PlayStation Network"),
+                    tr("%1 was not found on your PlayStation account. Check that Remote Play is on and that the console "
+                       "is signed in to the same account, then refresh the list and try again.").arg(name), QString());
+    else
+        emit notice(QStringLiteral("warning"), tr("No address for this console"),
+                    tr("Add the address of %1 with Add console, then try again.").arg(name), QString());
+}
+
+void QmlBackend::openTailscale()
+{
+    const QString app = TailscaleApp();
+    if (app.isEmpty() || !QProcess::startDetached(app, {})) {
+        qCWarning(chiakiGui) << "Could not start Tailscale";
+        emit notice(QStringLiteral("error"), tr("Could not open Tailscale"),
+                    tr("Open it from the Start menu instead."), QString());
+        return;
+    }
+    emit notice(QStringLiteral("info"), tr("Tailscale is starting"),
+                tr("Click its icon next to the clock and choose Connect. Your console shows up here when it answers."), QString());
+}
+
+QString QmlBackend::displayNameOf(const DisplayServer &server) const
+{
+    QString name = server.discovered ? server.discovery_host.host_name : QString();
+    if (name.isEmpty() && server.registered)
+        name = server.registered_host.GetServerNickname();
+    if (name.isEmpty() && server.psn_only)
+        name = server.psn_host.GetName();
+    return PlayerVisibleName(name, server.GetHostAddr(), settings->GetStreamerMode());
 }
 
 void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
@@ -3126,50 +3243,17 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
     psn_auto_retries_left = 1;
     psn_reconnect_tries = 0;
     last_connect_id = server.id;
+    last_connect_route = server.route;
+    last_connect_address = server.psn_only ? QString() : server.GetHostAddr();
     current_host_id = server.id;
     current_host_ps5 = server.IsPS5();
-    current_host_name = displayNameOf(this, server.discovered ? server.discovery_host.host_name : QString(),
-                                      server.registered ? server.registered_host.GetServerNickname() : QString(),
-                                      server.psn_only ? server.psn_host.GetName() : QString(), server.GetHostAddr());
+    current_host_name = displayNameOf(server);
     qCInfo(chiakiGui).noquote() << "Connect to" << current_host_name << "(" + server.id + ")"
                                 << (server.psn_only ? "via PSN" : server.GetHostAddr());
     if (server.registered && !server.psn_only && !server.discovered && server.GetHostAddr().isEmpty()) {
         // An offline linked console resolved from settings only (displayServerById): nothing to connect to.
         failConnect(tr("%1 was not found on the network or on your PlayStation account. Turn it on, or add its address.")
                     .arg(current_host_name), true);
-        return;
-    }
-    if (server.psn_only && server.registered && server.registered_host.GetServerMAC().GetValue() != 0
-        && !discovery_manager.GetActive() && lan_check_id != server.id) {
-        // Search is off, so a linked console on this network shows as "Over internet". Look for it on the
-        // LAN for up to 2.5 s first and play locally when it answers (E5), else continue over PSN.
-        qCInfo(chiakiGui).noquote() << "Search is off: looking for" << current_host_name << "on the local network first";
-        holdDiscovery(QStringLiteral("lanCheck"), true);
-        setProgress(QStringLiteral("starting"), {{"attempt", 1}, {"maxAttempts", 1}});
-        const quint64 generation = connect_generation;
-        auto tries = std::make_shared<int>(0);
-        QTimer *t = new QTimer(this);
-        t->setInterval(250);
-        connect(t, &QTimer::timeout, this, [this, t, tries, generation, server, nickname]() {
-            const bool cancelled = generation != connect_generation || session;
-            DisplayServer lan;
-            if (!cancelled)
-                lan = displayServerById(server.id);
-            const bool found = lan.valid && lan.discovered;
-            if (!cancelled && !found && ++*tries < 10)
-                return;
-            t->stop();
-            t->deleteLater();
-            if (!cancelled) {
-                if (found)
-                    qCInfo(chiakiGui).noquote() << current_host_name << "answered on the local network, playing locally";
-                lan_check_id = server.id;
-                connectToServer(found ? lan : server, nickname);
-                lan_check_id.clear();
-            }
-            holdDiscovery(QStringLiteral("lanCheck"), false);
-        });
-        t->start();
         return;
     }
     window->setWindowAdjustable(false);
@@ -3207,11 +3291,7 @@ void QmlBackend::connectToServer(const DisplayServer &server, QString nickname)
 
     bool fullscreen = false, zoom = false, stretch = false;
     switch (settings->GetWindowType()) {
-    case WindowType::SelectedResolution:
-        break;
-    case WindowType::CustomResolution:
-        break;
-    case WindowType::AdjustableResolution:
+    case WindowType::Window:
         break;
     case WindowType::Fullscreen:
         fullscreen = true;
@@ -3467,25 +3547,15 @@ bool QmlBackend::sendWakeup(const QString &host, const QByteArray &regist_key, b
         discovery_manager.SendWakeup(host, regist_key, ps5);
         return true;
     } catch (const Exception &e) {
-        emit error(tr("Wakeup failed"), tr("Failed to send Wakeup packet:\n%1").arg(e.what()));
+        qCWarning(chiakiGui) << "Failed to send Wakeup packet:" << e.what();
+        const PlayerError why = PlayerErrorForStartFailure(e.GetKind());
+        emit error(why.title, why.text);
         return false;
     }
 }
 
-void QmlBackend::setAllowJoystickBackgroundEvents()
-{
-    ControllerManager::GetInstance()->SetAllowJoystickBackgroundEvents(settings->GetAllowJoystickBackgroundEvents());
-}
-
-void QmlBackend::setIsAppActive()
-{
-    ControllerManager::GetInstance()->SetIsAppActive(window->isActive());
-}
-
 uint32_t QmlBackend::getStreamShortcut() const
 {
-    if(!settings->GetStreamMenuEnabled())
-        return 0;
 	uint32_t stream_menu_shortcut1 = settings->GetStreamMenuShortcut1();
 	if(stream_menu_shortcut1 > 0)
 		stream_menu_shortcut1 = 1 << (stream_menu_shortcut1 - 1);
@@ -3973,7 +4043,6 @@ void QmlBackend::updateDiscoveryHosts()
                 wakeup_start_timer->stop();
                 countdown_timer->stop();
                 qCInfo(chiakiGui) << host.host_name << "is awake, starting the stream";
-                applyDiscoveryState();
                 startSession(true);
             }
             else if(host.state == CHIAKI_DISCOVERY_HOST_STATE_STANDBY && session && session->IsConnecting())
@@ -4017,28 +4086,22 @@ void QmlBackend::prepareStartupPresentation(bool present_warmup)
 
 void QmlBackend::applyStartupWindowSizing()
 {
-    if (!window)
+    if (!window || reconnecting_session) // "Reconnect to apply" keeps the window as the player left it (A12)
         return;
 
     const auto &connect_info = session_info;
     if (window->windowState() == Qt::WindowFullScreen)
         return;
 
-    if(settings->GetWindowType() == WindowType::CustomResolution)
+    const QSize stream_size(connect_info.video_profile.width, connect_info.video_profile.height);
+    if(settings->GetWindowType() == WindowType::Window)
     {
-        window->resize(settings->GetCustomResolutionWidth(), settings->GetCustomResolutionHeight());
-        window->setMaximumSize(QSize(settings->GetCustomResolutionWidth(), settings->GetCustomResolutionHeight()));
+        const QRect saved = settings->GetStreamGeometry();
+        if(!saved.isEmpty() || !stream_size.isEmpty())
+            window->showStreamWindow(saved.isEmpty() ? QRect(window->position(), stream_size) : saved);
     }
-    else if(settings->GetWindowType() == WindowType::AdjustableResolution)
-    {
-        window->normalTime();
-        if(!settings->GetStreamGeometry().isEmpty())
-            window->setGeometry(QmlMainWindow::FitToScreens(settings->GetStreamGeometry()));
-    }
-    else if (connect_info.video_profile.width > 0 && connect_info.video_profile.height > 0)
-    {
-        window->resize(connect_info.video_profile.width, connect_info.video_profile.height);
-    }
+    else if(!stream_size.isEmpty())
+        window->resize(stream_size);
 }
 
 #if CHIAKI_GUI_ENABLE_STEAM_SHORTCUT
@@ -4146,13 +4209,6 @@ QString QmlBackend::openPsnLink()
 {
     // One URL: the one that is opened is the one that is returned (and shown / copied by the caller).
     const QUrl url = psnLoginUrl();
-    QDesktopServices::openUrl(url);
-    return QString::fromUtf8(url.toEncoded());
-}
-
-QString QmlBackend::openPlaceboOptionsLink()
-{
-    const QUrl url = QUrl("https://libplacebo.org/options/");
     QDesktopServices::openUrl(url);
     return QString::fromUtf8(url.toEncoded());
 }
@@ -4276,7 +4332,7 @@ QmlBackend::PsnHostsResult QmlBackend::fetchPsnHosts(QString psn_token, QSet<QSt
     ChiakiHolepunchDeviceInfo *device_info_ps5 = nullptr;
     size_t num_devices_ps5 = 0;
     ChiakiLog backend_log;
-    chiaki_log_init(&backend_log, log_mask, chiaki_log_cb_print, nullptr);
+    chiaki_log_init(&backend_log, log_mask, sanitizedLogCb, nullptr);
     const QByteArray token = psn_token.toUtf8();
     bool ok = false;
     for (int i = 0; i < PSN_DEVICES_TRIES; i++)
@@ -4457,18 +4513,10 @@ QVariantMap QmlBackend::caps() const
     m[QStringLiteral("gamescope")] = gamescope;
     // Implemented on Windows only; elsewhere the code is a stub (displayrefresh.cpp).
     m[QStringLiteral("displayRefreshMatch")] = windows;
-    m[QStringLiteral("framePacer")] = true;
     // The Bluetooth transport is only detected from Windows HID paths so far (Controller::IsBluetoothDualSense).
     m[QStringLiteral("btHaptics")] = windows;
     m[QStringLiteral("mouseAim")] = KbmBindings::MouseAimSupported();
     m[QStringLiteral("kbmPlay")] = KbmBindings::PhysicalKeysSupported();
-#ifdef Q_OS_WIN
-    m[QStringLiteral("intelVpp")] = IntelVpp::IntelAdapterPresent();
-#else
-    m[QStringLiteral("intelVpp")] = false;
-#endif
-    m[QStringLiteral("frameInterpolation")] = windows;
-    m[QStringLiteral("d3d11Bridge")] = windows;
     m[QStringLiteral("embeddedPsnLogin")] = embeddedPsnLoginAvailable();
 #ifdef Q_OS_MACOS
     m[QStringLiteral("modifierLabel")] = QStringLiteral("Cmd");
@@ -4855,7 +4903,7 @@ void QmlBackend::setProgress(const QString &phase, const QVariantMap &changes)
                                     << (current_host_name.isEmpty() ? QString() : "(" + current_host_name + ")");
     emit connectProgressChanged();
     if (phase_changed && settings)
-        applyDiscoveryState(); // a LAN connect keeps discovery on (E5)
+        applyDiscoveryState();
 }
 
 void QmlBackend::resetProgress()
@@ -4990,7 +5038,7 @@ void QmlBackend::retryLastConnect()
         qCInfo(chiakiGui) << "Nothing to retry";
         return;
     }
-    if (session && session_started && session->IsConnected()) {
+    if (session && session_started && (session->IsConnected() || session->IsReconnecting())) {
         emit notice(QStringLiteral("warning"), tr("A stream is already running"),
                     tr("Disconnect the current stream first."), QString());
         return;
@@ -5006,7 +5054,8 @@ void QmlBackend::retryLastConnect()
         QTimer::singleShot(0, this, [this, duid, play_after]() { autoRegisterDuid(duid, play_after); });
         return;
     }
-    QTimer::singleShot(0, this, [this, id]() { connectToHostId(id); });
+    const QString route = last_connect_route;
+    QTimer::singleShot(0, this, [this, id, route]() { connectToHostVia(id, route); });
 }
 
 void QmlBackend::snapshotSessionStartSettings()
@@ -5021,31 +5070,26 @@ void QmlBackend::snapshotSessionStartSettings()
     m["location"] = remote ? QStringLiteral("away") : QStringLiteral("home");
     m["locationReason"] = session_info.location_reason;
     const QString resolution_key = QStringLiteral("resolution") + suffix;
-    const QString fps_key = QStringLiteral("fps") + suffix;
-    const QString bitrate_key = QStringLiteral("bitrate") + suffix;
+    // PS4 has no choice of its own for these
+    const QString fps_key = ps5 ? QStringLiteral("fps") + suffix : QString();
+    const QString bitrate_key = ps5 ? QStringLiteral("bitrate") + suffix : QString();
     const QString codec_key = ps5 ? QStringLiteral("codec") + suffix : QString();
     m["resolutionKey"] = resolution_key;
     m["fpsKey"] = fps_key;
     m["bitrateKey"] = bitrate_key;
     m["codecKey"] = codec_key;
     m["resolution"] = settings_qml->property(resolution_key.toLatin1().constData());
-    m["fps"] = settings_qml->property(fps_key.toLatin1().constData());
-    m["bitrate"] = settings_qml->property(bitrate_key.toLatin1().constData());
+    m["fps"] = ps5 ? settings_qml->property(fps_key.toLatin1().constData()) : session_info.video_profile.max_fps;
+    m["bitrate"] = ps5 ? settings_qml->property(bitrate_key.toLatin1().constData()) : session_info.video_profile.bitrate;
     m["codec"] = codec_key.isEmpty() ? QVariant() : settings_qml->property(codec_key.toLatin1().constData());
     for (const char *where : {"Local", "Remote"}) {
-        for (const char *console : {"PS4", "PS5"}) {
-            for (const char *what : {"resolution", "fps", "bitrate"}) {
-                const QByteArray name = QByteArray(what) + where + console;
-                m[QString::fromLatin1(name)] = settings_qml->property(name.constData());
-            }
+        for (const char *what : {"resolution%1PS4", "resolution%1PS5", "fps%1PS5", "bitrate%1PS5", "codec%1PS5"}) {
+            const QString name = QString::fromLatin1(what).arg(QLatin1String(where));
+            m[name] = settings_qml->property(name.toLatin1().constData());
         }
-        const QByteArray codec_name = QByteArray("codec") + where + "PS5";
-        m[QString::fromLatin1(codec_name)] = settings_qml->property(codec_name.constData());
     }
-    for (const char *name : {"audioOutDevice", "audioBufferSize", "audioLowLatency", "intelVsrMode", "intelDenoise",
-                             "intelSharpen", "smoothFrames", "framePacing", "pacerHoldUs", "videoPreset",
-                             "vulkanDecodeMode", "d3d11VkBridge", "autoBitrateLocal", "autoBitrateRemote",
-                             "iDROnFECFailureEnabled", "packetLossReportedMax", "btHaptics", "ps5KeyboardTyping",
+    for (const char *name : {"audioLowLatency",
+                             "useZeroCopy", "autoBitrateLocal", "autoBitrateRemote", "btHaptics", "ps5KeyboardTyping",
                              "startMicUnmuted"})
         m[QString::fromLatin1(name)] = settings_qml->property(name);
     m["hwDecoder"] = settings_qml->property("decoder");
@@ -5064,20 +5108,18 @@ void QmlBackend::setLastVideoPipeline(const QString &text)
 bool QmlBackend::isLiveSetting(const QString &name) const
 {
     static const QSet<QString> live = {
-        QStringLiteral("audioVolume"), QStringLiteral("videoPreset"), QStringLiteral("vSyncEnabled"),
-        QStringLiteral("vSync"), QStringLiteral("balancedUpscaler"), QStringLiteral("balancedChromaLanczos"),
-        QStringLiteral("balancedDeband"), QStringLiteral("upscaleSharpness"),
-        QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"), QStringLiteral("showStreamStats"),
-        QStringLiteral("showStreamHints"), QStringLiteral("keyboardEnabled"), QStringLiteral("mouseTouchEnabled"),
-        QStringLiteral("rumbleHapticsIntensity"), QStringLiteral("hapticOverride"),
-        QStringLiteral("btHapticsGain"), QStringLiteral("hapticGate"), QStringLiteral("rumbleEvents"),
+        QStringLiteral("audioVolume"), QStringLiteral("audioOutDevice"), QStringLiteral("pictureFilters"), QStringLiteral("vSyncEnabled"),
+        QStringLiteral("vSync"), QStringLiteral("upscaleSharpness"),
+        QStringLiteral("matchRefresh"), QStringLiteral("statsLevel"),
+        QStringLiteral("keyboardEnabled"), QStringLiteral("mouseTouchEnabled"),
+        QStringLiteral("touchpadClicksOnly"), QStringLiteral("vibrationStrength"),
     };
     if (live.contains(name))
         return true;
-    for (const char *prefix : {"placebo", "kbm", "mouse", "streamMenu"})
+    for (const char *prefix : {"kbm", "mouse", "streamMenu"})
         if (name.startsWith(QLatin1String(prefix)))
             return true;
-    // Intel VPP, Smooth frames, pacing, audio, resolution / fps / bitrate / codec, decoder: next session (A4)
+    // Other audio, resolution / fps / bitrate / codec, decoder: next session (A4)
     return false;
 }
 

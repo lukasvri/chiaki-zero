@@ -13,7 +13,7 @@ import "."
 //   push(level, title, text, action)   level: error | warning | info | success
 //                                      action: "" | "signIn" | "retry" | "openSettings:<page>"
 // Errors stay 10 s, others 6 s (paused while hovered). Cards with an action stay until used or
-// closed. While streaming they hide after a while and come back when the stream ends.
+// closed. While streaming they hide after a while (info cards at once) and come back when the stream ends.
 // Listens to Chiaki.error(title, text) (as "error") and Chiaki.notice(level, title, text, action).
 // The host does not route actions itself: actionRequested(action) is handled by Main.
 Item {
@@ -136,7 +136,14 @@ Item {
     }
 
     onCompactChanged: {
-        if (!compact && deferred.length > 0) {
+        if (compact) {
+            // Tips such as "Update available" wait for the home screen, so they never lie over a starting stream.
+            for (let i = cards.count - 1; i >= 0; --i) {
+                const c = cards.get(i);
+                if (c.level === "info" && c.sticky)
+                    defer(c.uid);
+            }
+        } else if (deferred.length > 0) {
             const list = deferred;
             deferred = [];
             for (let i = 0; i < list.length; ++i)
@@ -177,13 +184,9 @@ Item {
         width: host.compact ? Math.min(Math.round(460 * Theme.s), host.width - 2 * Theme.space4)
                             : Math.min(Math.round(440 * Theme.s), host.width - 2 * Theme.space6)
         height: contentHeight
-        anchors {
-            top: host.compact ? parent.top : undefined
-            bottom: host.compact ? undefined : parent.bottom
-            topMargin: Theme.space4
-            // clear of the hint bar of the home screen and the settings pages
-            bottomMargin: Math.round(Theme.barHeight) + Theme.space4
-        }
+        // Not with anchors: switching from top to bottom would leave the list at the top. Below, it stays clear of the
+        // hint bar of the home screen and the settings pages.
+        y: host.compact ? Theme.space4 : host.height - height - Math.round(Theme.barHeight) - Theme.space4
         x: host.compact ? Math.round((host.width - width) / 2) : host.width - width - Theme.space6
         model: cards
 

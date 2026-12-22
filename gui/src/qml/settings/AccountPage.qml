@@ -6,10 +6,11 @@ import QtQuick.Controls.Material
 import org.streetpea.chiaking
 
 import "../ui"
+import "../ui/Privacy.js" as Privacy
 import "../controls" as C
 
 // Settings > PlayStation Network: sign-in status, the consoles on the account, what signing in is good
-// for, and streamer mode. The account ID is under "advanced".
+// for, and streamer mode.
 SettingsPage {
     id: page
     property Item shell: null
@@ -17,6 +18,7 @@ SettingsPage {
     readonly property bool signedIn: Chiaki.psnSignedIn
     readonly property string accountId: Chiaki.settings.psnAccountId || ""
     readonly property bool streamer: Chiaki.settings.streamerMode
+    readonly property string onlineId: Privacy.onlineId(Chiaki.psnOnlineId, streamer)
     property date now: new Date()
 
     function parseExpiry(text) {
@@ -142,7 +144,7 @@ SettingsPage {
                     Label {
                         visible: page.signedIn
                         anchors.centerIn: parent
-                        text: (!page.streamer && Chiaki.psnOnlineId.length) ? Chiaki.psnOnlineId.charAt(0).toUpperCase() : "✓"
+                        text: page.onlineId.length ? page.onlineId.charAt(0).toUpperCase() : "✓"
                         font.pixelSize: Theme.fontHeadline
                         font.bold: true
                         color: Theme.text
@@ -166,9 +168,9 @@ SettingsPage {
                         text: {
                             if (!page.signedIn)
                                 return qsTr("Not signed in");
-                            if (Chiaki.psnOnlineId.length)
-                                return page.streamer ? qsTr("Signed in (name hidden)") : Chiaki.psnOnlineId;
-                            return qsTr("Signed in");
+                            if (page.onlineId.length)
+                                return page.onlineId;
+                            return page.streamer ? qsTr("Signed in (name hidden)") : qsTr("Signed in");
                         }
                         font.pixelSize: Theme.fontTitle
                         font.bold: true
@@ -393,7 +395,7 @@ SettingsPage {
         SettingRow {
             rowId: "streamerMode"
             title: qsTr("Streamer mode")
-            help: qsTr("Hides your network addresses and PlayStation account IDs on screen.")
+            help: qsTr("Hides your PSN name, network addresses and PlayStation account IDs on screen. Console names stay visible.")
             applies: "live"
             value: Chiaki.settings.streamerMode
             defaultValue: false
@@ -406,50 +408,6 @@ SettingsPage {
                 text: checked ? qsTr("On") : qsTr("Off")
                 checked: Chiaki.settings.streamerMode
                 onToggled: Chiaki.settings.streamerMode = checked
-            }
-        }
-    }
-
-    // ---------------- advanced ----------------
-    ExpertSection {
-        SettingCard {
-            title: qsTr("Account")
-
-            SettingRow {
-                rowId: "psnAccountId"
-                title: qsTr("Account ID")
-                help: qsTr("Identifies your PlayStation account when a console is linked; set by signing in.")
-                Label {
-                    anchors.right: parent.right
-                    width: parent.width
-                    horizontalAlignment: Text.AlignRight
-                    text: {
-                        if (!page.accountId.length)
-                            return qsTr("Not set");
-                        return page.streamer ? "••••••••••••" : page.accountId;
-                    }
-                    font.family: page.accountId.length && !page.streamer ? Theme.fontMono : Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    color: page.accountId.length ? Theme.text : Theme.textDisabled
-                    elide: Text.ElideRight
-                }
-            }
-
-            SettingRow {
-                rowId: "internetSettings"
-                title: qsTr("Playing over the internet")
-                help: qsTr("Port guessing and other connection options are under Advanced > Network tuning.")
-                AppButton {
-                    anchors.right: parent.right
-                    kind: "tertiary"
-                    text: qsTr("Open network tuning")
-                    onClicked: {
-                        if (page.shell && typeof page.shell.openRow === "function")
-                            page.shell.openRow("advanced", "portGuessingEnabled");
-                        else
-                            root.showSettings("advanced");
-                    }
-                }
             }
         }
     }

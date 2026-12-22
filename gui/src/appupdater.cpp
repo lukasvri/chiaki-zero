@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
 #include "appupdater.h"
+#include "restartenv.h"
 #include "settings.h"
 
 #include <chiaki/launchspec.h>
 
-#include <QCoreApplication>
-#include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QJsonArray>
+#include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
@@ -20,15 +19,20 @@
 #include <QNetworkRequest>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStorageInfo>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
+#include <QWindow>
 
 Q_DECLARE_LOGGING_CATEGORY(chiakiGui)
 
 namespace {
 constexpr int kApiTimeoutMs = 15000;
-constexpr qint64 kMinExeBytes = 1024 * 1024;       // 1 MB sanity floor for chiaki.exe
-constexpr qint64 kMaxDownloadBytes = 250LL * 1024 * 1024; // 250 MB safety cap
+constexpr int kDownloadStallMs = 30000;
+constexpr int kUnpackTimeoutMs = 5 * 60 * 1000;
+constexpr int kStartCheckTimeoutMs = 60000;
+constexpr int kTrialTimeoutMs = 30000;
 
 QString defaultCompiledRepo()
 {
@@ -60,14 +64,10 @@ QList<int> parseVersionParts(const QString &raw)
 	return parts;
 }
 
-bool isAllowedDownloadUrl(const QUrl &url)
+// Part of Windows since 10 1803
+QString tarPath()
 {
-	if(!url.isValid() || url.scheme() != QLatin1String("https"))
-		return false;
-	const QString host = url.host().toLower();
-	return host == QLatin1String("github.com")
-		|| host == QLatin1String("api.github.com")
-		|| host.endsWith(QLatin1String(".githubusercontent.com"));
+	return qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\tar.exe");
 }
 }
 
@@ -75,12 +75,18 @@ AppUpdater::AppUpdater(Settings *settings, QObject *parent)
 	: QObject(parent)
 	, m_settings(settings)
 	, m_nam(new QNetworkAccessManager(this))
+	, m_folder(QCoreApplication::applicationDirPath())
 {
 }
 
 AppUpdater::~AppUpdater()
 {
 	cancel();
+}
+
+void AppUpdater::setSettings(Settings *settings)
+{
+	m_settings = settings;
 }
 
 QString AppUpdater::normalizeRepo(const QString &raw)
@@ -150,38 +156,12 @@ QString AppUpdater::repo() const
 		if(!r.isEmpty())
 			return r;
 	}
-	if(m_settings)
-	{
-		const QString stored = normalizeRepo(m_settings->GetUpdateRepo());
-		if(!stored.isEmpty())
-			return stored;
-	}
 	return defaultCompiledRepo();
-}
-
-void AppUpdater::setRepo(const QString &raw)
-{
-	if(!m_settings)
-		return;
-	const QString cleaned = raw.trimmed().isEmpty() ? QString() : normalizeRepo(raw);
-	if(raw.trimmed().isEmpty() || !cleaned.isEmpty())
-	{
-		if(m_settings->GetUpdateRepo() != cleaned)
-		{
-			m_settings->SetUpdateRepo(cleaned);
-			emit repoChanged();
-		}
-	}
 }
 
 bool AppUpdater::canInstallInPlace() const
 {
-#ifdef Q_OS_WIN
-	return !m_stream_active && !m_asset_url.isEmpty()
-		&& m_asset_name.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive);
-#else
-	return false;
-#endif
+	return !m_stream_active && m_asset.isValid() && m_install_blocked.isEmpty();
 }
 
 void AppUpdater::setStreamActive(bool active)
@@ -189,6 +169,15 @@ void AppUpdater::setStreamActive(bool active)
 	if(m_stream_active == active)
 		return;
 	m_stream_active = active;
+	if(active && m_state == QLatin1String("downloading"))
+	{
+		cancel();
+		setState(QStringLiteral("available"),
+			tr("The download of version %1 was stopped because a stream started. You can install it after the stream.").arg(m_latest_version));
+		return;
+	}
+	if(!active && !m_package_dir.isEmpty() && m_state == QLatin1String("available"))
+		m_status_text = tr("Version %1 is downloaded and ready to install.").arg(m_latest_version);
 	emit stateChanged();
 }
 
@@ -210,7 +199,9 @@ void AppUpdater::cancel()
 		r->deleteLater();
 	}
 	cleanupDownload();
-	if(m_state == QLatin1String("checking") || m_state == QLatin1String("downloading"))
+	if(m_state == QLatin1String("downloading"))
+		stopInstall(QStringLiteral("idle"), QString());
+	else if(m_state == QLatin1String("checking"))
 		setState(QStringLiteral("idle"), QString());
 }
 
@@ -231,22 +222,28 @@ void AppUpdater::cleanupDownload()
 
 void AppUpdater::checkForUpdates()
 {
-	if(m_state == QLatin1String("checking") || m_state == QLatin1String("downloading"))
+	if(m_state == QLatin1String("checking") || m_state == QLatin1String("downloading") || m_state == QLatin1String("installing"))
 		return;
 
+	if(!m_package_dir.isEmpty())
+	{
+		m_package_dir.clear();
+		m_folder.ClearStaging();
+		m_folder.Unlock();
+	}
 	const QString r = repo();
 	if(r.isEmpty())
 	{
 		setState(QStringLiteral("error"),
-			tr("No GitHub repository configured yet. Enter owner/repo under About > Advanced > Updates."));
+			tr("This is a local build without update checks."));
 		return;
 	}
 
 	m_latest_version.clear();
 	m_release_url.clear();
 	m_release_notes.clear();
-	m_asset_url.clear();
-	m_asset_name.clear();
+	m_asset = {};
+	m_install_blocked.clear();
 	setState(QStringLiteral("checking"), tr("Checking GitHub (%1)...").arg(r));
 
 	const QUrl url(QStringLiteral("https://api.github.com/repos/%1/releases/latest").arg(r));
@@ -313,45 +310,33 @@ void AppUpdater::onCheckFinished(QNetworkReply *reply)
 	const QString notes = obj.value(QStringLiteral("body")).toString().trimmed();
 	m_release_notes = notes.size() > 500 ? notes.left(500) + QStringLiteral("...") : notes;
 
-	// Prefer a direct chiaki.exe asset on Windows; fall back to any .exe asset.
-	const QJsonArray assets = obj.value(QStringLiteral("assets")).toArray();
-	QString fallback_exe_url, fallback_exe_name;
-	for(const QJsonValue &v : assets)
-	{
-		const QJsonObject a = v.toObject();
-		const QString name = a.value(QStringLiteral("name")).toString();
-		const QString dl = a.value(QStringLiteral("browser_download_url")).toString();
-		if(name.compare(QLatin1String("chiaki.exe"), Qt::CaseInsensitive) == 0)
-		{
-			m_asset_name = name;
-			m_asset_url = dl;
-			break;
-		}
-		if(fallback_exe_url.isEmpty() && name.endsWith(QLatin1String(".exe"), Qt::CaseInsensitive))
-		{
-			fallback_exe_name = name;
-			fallback_exe_url = dl;
-		}
-	}
-	if(m_asset_url.isEmpty() && !fallback_exe_url.isEmpty())
-	{
-		m_asset_name = fallback_exe_name;
-		m_asset_url = fallback_exe_url;
-	}
-
 	const QString current = QStringLiteral(CHIAKI_VERSION);
-	qCInfo(chiakiGui).noquote() << QStringLiteral("[updater] current=%1 latest=%2 asset=%3")
-		.arg(current, m_latest_version, m_asset_name.isEmpty() ? QStringLiteral("none") : m_asset_name);
+	const bool newer = isNewerVersion(m_latest_version, current);
+	if(newer && SelectUpdateAsset(obj, &m_asset, &m_install_blocked))
+	{
+#ifdef Q_OS_WIN
+		if(m_folder.AcceptsUpdates(&m_install_blocked) && !QFileInfo::exists(tarPath()))
+			m_install_blocked = tr("This version of Windows can't unzip it from here.");
+#else
+		m_install_blocked = tr("It can only be installed from here on Windows.");
+#endif
+	}
+	qCInfo(chiakiGui).noquote() << QStringLiteral("[updater] current=%1 latest=%2 newer=%3 blocked=%4")
+		.arg(current, m_latest_version, newer ? QStringLiteral("yes") : QStringLiteral("no"),
+			m_install_blocked.isEmpty() ? QStringLiteral("no") : m_install_blocked);
 
-	if(isNewerVersion(m_latest_version, current))
-		setState(QStringLiteral("available"), tr("New version available: %1").arg(m_latest_version));
+	if(newer)
+		setState(QStringLiteral("available"), m_install_blocked.isEmpty()
+			? tr("New version available: %1").arg(m_latest_version)
+			: tr("New version available: %1. %2 Get it from the download page instead.")
+				.arg(m_latest_version, m_install_blocked));
 	else
 		setState(QStringLiteral("up_to_date"), tr("You already have the latest version (%1).").arg(current));
 }
 
 void AppUpdater::downloadAndInstall()
 {
-	if(m_state == QLatin1String("downloading"))
+	if(m_state != QLatin1String("available"))
 		return;
 	if(m_stream_active)
 	{
@@ -361,52 +346,62 @@ void AppUpdater::downloadAndInstall()
 	if(!canInstallInPlace())
 	{
 		const QUrl rel(m_release_url);
-		if(isAllowedDownloadUrl(rel))
+		if(IsAllowedDownloadUrl(rel))
 			QDesktopServices::openUrl(rel);
 		else if(!m_release_url.isEmpty())
 			setState(QStringLiteral("error"), tr("Refused to open unexpected release URL."));
 		return;
 	}
-
-	const QUrl url(m_asset_url);
-	if(!isAllowedDownloadUrl(url))
+	if(!m_package_dir.isEmpty())
 	{
-		setState(QStringLiteral("error"), tr("Refused download from unexpected host."));
+		install();
 		return;
 	}
 
-	const QString dir_path = QDir::temp().filePath(QStringLiteral("remoteplay_update"));
-	QDir().mkpath(dir_path);
-	m_staged_path = QDir(dir_path).filePath(QStringLiteral("chiaki.new.exe"));
-	QFile::remove(m_staged_path);
-
-	m_download_file = new QFile(m_staged_path, this);
-	if(!m_download_file->open(QIODevice::WriteOnly | QIODevice::Truncate))
+	if(!m_folder.Lock())
 	{
-		cleanupDownload();
-		setState(QStringLiteral("error"), tr("Could not create temporary update file."));
+		setState(QStringLiteral("error"), tr("Another copy of the app is installing an update."));
+		return;
+	}
+	// The zip, the unpacked files and the previous version exist side by side
+	const QStorageInfo storage(QCoreApplication::applicationDirPath());
+	if(storage.isValid() && storage.bytesAvailable() < 4 * m_asset.size)
+	{
+		stopInstall(QStringLiteral("error"), tr("Not enough free disk space. The update needs %1 MB.").arg(4 * m_asset.size / (1024 * 1024)));
+		return;
+	}
+	if(m_folder.CreateStaging())
+	{
+		m_download_file = new QFile(QDir(m_folder.StagingDir()).filePath(QStringLiteral("package.zip")), this);
+		if(!m_download_file->open(QIODevice::WriteOnly | QIODevice::Truncate))
+			cleanupDownload();
+	}
+	if(!m_download_file)
+	{
+		stopInstall(QStringLiteral("error"), tr("Could not create the update file in the app's folder."));
 		return;
 	}
 
+	m_download_hash.reset();
 	m_download_progress = 0;
 	emit downloadProgressChanged();
 	setState(QStringLiteral("downloading"), tr("Downloading %1...").arg(m_latest_version));
 
-	QNetworkRequest req(url);
+	QNetworkRequest req(m_asset.url);
 	req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::UserVerifiedRedirectPolicy);
 	req.setRawHeader("User-Agent", "RemotePlay-Updater/1.0");
+	req.setTransferTimeout(kDownloadStallMs);
 
 	m_reply = m_nam->get(req);
 	QNetworkReply *reply = m_reply;
 	connect(reply, &QNetworkReply::redirected, this, [this, reply](const QUrl &target) {
-		if(isAllowedDownloadUrl(target))
+		if(IsAllowedDownloadUrl(target))
 		{
 			emit reply->redirectAllowed();
 		}
 		else
 		{
 			cancel();
-			QFile::remove(m_staged_path);
 			setState(QStringLiteral("error"), tr("Refused redirect to unexpected host."));
 		}
 	});
@@ -422,17 +417,16 @@ void AppUpdater::onDownloadReadyRead()
 	if(!m_reply || !m_download_file)
 		return;
 	const QByteArray chunk = m_reply->readAll();
-	if(m_download_file->size() + chunk.size() > kMaxDownloadBytes)
+	if(m_download_file->size() + chunk.size() > m_asset.size)
 	{
 		cancel();
-		QFile::remove(m_staged_path);
 		setState(QStringLiteral("error"), tr("Update file is unexpectedly large; aborted."));
 		return;
 	}
+	m_download_hash.addData(chunk);
 	if(m_download_file->write(chunk) != chunk.size())
 	{
 		cancel();
-		QFile::remove(m_staged_path);
 		setState(QStringLiteral("error"), tr("Failed writing update file to disk."));
 	}
 }
@@ -466,116 +460,238 @@ void AppUpdater::onDownloadFinished(QNetworkReply *reply)
 	const QNetworkReply::NetworkError err = reply->error();
 	reply->deleteLater();
 
-	if(m_download_file)
-	{
-		m_download_file->flush();
-		m_download_file->close();
-		delete m_download_file;
-		m_download_file = nullptr;
-	}
-
+	const bool written = m_download_file && m_download_file->flush();
+	const qint64 size = m_download_file ? m_download_file->size() : 0;
+	cleanupDownload();
 	if(err != QNetworkReply::NoError)
 	{
-		QFile::remove(m_staged_path);
-		setState(QStringLiteral("error"), tr("Download failed. Try again or open the GitHub page."));
+		stopInstall(QStringLiteral("error"), tr("Download failed. Try again or open the GitHub page."));
 		return;
 	}
-
-	// Basic integrity check: size floor + Windows PE "MZ" magic bytes.
-	QFile verify(m_staged_path);
-	if(!verify.open(QIODevice::ReadOnly) || verify.size() < kMinExeBytes || verify.read(2) != QByteArray("MZ", 2))
+	if(!written || !DownloadMatches(m_asset, size, m_download_hash.result().toHex()))
 	{
-		verify.close();
-		QFile::remove(m_staged_path);
-		setState(QStringLiteral("error"), tr("Downloaded file is not a valid Windows executable."));
+		stopInstall(QStringLiteral("error"), tr("The download is damaged. Nothing was changed, try again."));
 		return;
 	}
-	verify.close();
-
-	if(m_stream_active)
-	{
-		setState(QStringLiteral("available"), tr("Stop the stream before installing an update."));
-		return;
-	}
-
-	QString launch_err;
-	if(!launchWindowsSwapScript(m_staged_path, &launch_err))
-	{
-		setState(QStringLiteral("error"), launch_err);
-		return;
-	}
-
-	setState(QStringLiteral("ready"), tr("Installing update and restarting..."));
-	QTimer::singleShot(150, qApp, &QCoreApplication::quit);
+	unpack();
 }
 
-bool AppUpdater::launchWindowsSwapScript(const QString &staged_exe, QString *error_out)
+// Ends an installation that has not replaced anything
+void AppUpdater::stopInstall(const QString &state, const QString &status)
 {
-#ifdef Q_OS_WIN
-	const QString current_exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
-	const QString staged_native = QDir::toNativeSeparators(staged_exe);
-	const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-	const QString backup_exe = current_exe + QStringLiteral(".bak-") + stamp;
-	const qint64 pid = QCoreApplication::applicationPid();
+	m_package_dir.clear();
+	m_folder.ClearStaging();
+	m_folder.Unlock();
+	setState(state, status);
+}
 
-	const QString bat_path = QDir(QFileInfo(staged_exe).absolutePath()).filePath(QStringLiteral("apply_update.bat"));
-	QFile bat(bat_path);
-	if(!bat.open(QIODevice::WriteOnly | QIODevice::Truncate))
+void AppUpdater::runStep(QProcess *process, int timeout_ms, void (AppUpdater::*done)())
+{
+	m_step = process;
+	QTimer::singleShot(timeout_ms, process, [process]() { process->kill(); });
+	// Also after errorOccurred(FailedToStart), which finished() does not follow
+	connect(process, &QProcess::errorOccurred, this, [this, done](QProcess::ProcessError error) {
+		if(error == QProcess::FailedToStart)
+			(this->*done)();
+	});
+	connect(process, &QProcess::finished, this, [this, done]() { (this->*done)(); });
+	StartWithoutDllDialog(process);
+}
+
+void AppUpdater::unpack()
+{
+	setState(QStringLiteral("installing"), tr("Unpacking and checking %1...").arg(m_latest_version));
+	const QString unpacked = QDir(m_folder.StagingDir()).filePath(QStringLiteral("unpacked"));
+	QDir().mkpath(unpacked);
+	auto *tar = new QProcess(this);
+	tar->setProgram(tarPath());
+	// Relative, so that tar does not have to understand the name of the player's folder
+	tar->setArguments({ QStringLiteral("-xf"), QStringLiteral("../package.zip") });
+	tar->setWorkingDirectory(unpacked);
+	tar->setStandardOutputFile(QProcess::nullDevice());
+	tar->setStandardErrorFile(QProcess::nullDevice());
+	runStep(tar, kUnpackTimeoutMs, &AppUpdater::checkPackage);
+}
+
+void AppUpdater::checkPackage()
+{
+	const bool unpacked = m_step->error() != QProcess::FailedToStart && m_step->exitStatus() == QProcess::NormalExit && m_step->exitCode() == 0;
+	m_step->deleteLater();
+	m_step = nullptr;
+	const QString package = unpacked ? UpdateFolder::FindPackage(QDir(m_folder.StagingDir()).filePath(QStringLiteral("unpacked"))) : QString();
+	if(package.isEmpty())
 	{
-		if(error_out)
-			*error_out = tr("Could not write updater helper script.");
-		return false;
+		stopInstall(QStringLiteral("error"), tr("The update could not be unpacked. Nothing was changed."));
+		return;
+	}
+	m_package_dir = package;
+	auto *check = new QProcess(this);
+	PrepareStartCheck(check, QDir(package).filePath(QStringLiteral("chiaki.exe")));
+	runStep(check, kStartCheckTimeoutMs, &AppUpdater::install);
+}
+
+void AppUpdater::install()
+{
+	if(m_step) // the start check has just ended
+	{
+		const bool passed = m_step->error() != QProcess::FailedToStart && StartCheckPassed(m_step, m_latest_version);
+		if(!passed)
+			qCWarning(chiakiGui).noquote() << "[updater] start check failed, exit code" << m_step->exitCode() << m_step->readAllStandardError().trimmed();
+		m_step->deleteLater();
+		m_step = nullptr;
+		if(!passed)
+		{
+			stopInstall(QStringLiteral("error"), tr("Version %1 does not start on this PC, so it was not installed.").arg(m_latest_version));
+			return;
+		}
+	}
+	if(m_stream_active || (m_busy && m_busy()))
+	{
+		setState(QStringLiteral("available"), m_stream_active
+			? tr("Version %1 is downloaded. Stop the stream to install it.").arg(m_latest_version)
+			: tr("Version %1 is downloaded. Install it when no stream is starting.").arg(m_latest_version));
+		return;
 	}
 
-	auto escBat = [](QString s) {
-		return s.replace(QLatin1Char('%'), QStringLiteral("%%"));
+	setState(QStringLiteral("installing"), tr("Installing update and restarting..."));
+	// Takes some seconds on this thread, so show the text first
+	QTimer::singleShot(150, this, &AppUpdater::replaceFiles);
+}
+
+void AppUpdater::replaceFiles()
+{
+	if(m_stream_active || (m_busy && m_busy()))
+	{
+		install(); // says why it waits
+		return;
+	}
+	const QString exe = QCoreApplication::applicationFilePath();
+	QString why;
+	if(!m_folder.Swap(m_package_dir, QFileInfo(exe).fileName(), QStringLiteral(CHIAKI_VERSION), &why))
+	{
+		qCWarning(chiakiGui).noquote() << "[updater] swap failed:" << why;
+		stopInstall(QStringLiteral("error"), why);
+		return;
+	}
+	m_package_dir.clear();
+	qCInfo(chiakiGui).noquote() << "[updater] files replaced, starting" << m_latest_version;
+
+	showWindows(false);
+	auto *trial = new UpdateTrial(m_folder.StartedFile(), this);
+	connect(trial, &UpdateTrial::finished, this, [this, trial, exe](bool ok) {
+		trial->deleteLater();
+		trialFinished(ok, exe);
+	});
+	if(!restart(exe, UPDATE_TRIAL_ENV, QStringLiteral("1"), trial))
+		trialFinished(false, exe);
+}
+
+void AppUpdater::trialFinished(bool ok, const QString &exe)
+{
+	if(ok)
+	{
+		// The new version owns the marker now; closing this one must not clear it
+		if(m_settings)
+			m_settings->ReleaseVulkanStartupMarker();
+		qCInfo(chiakiGui) << "[updater] the new version is up";
+		QCoreApplication::quit();
+		return;
+	}
+	if(m_settings)
+	{
+		// Left by the new version. It would make the old one give up on Vulkan.
+		m_settings->SetVulkanStartupPending(false);
+		m_settings->Sync();
+	}
+	QString why;
+	const bool undone = m_folder.Undo(&why);
+	const QString notice = undone
+		? tr("Version %1 did not start, so version %2 is back.").arg(m_latest_version, QStringLiteral(CHIAKI_VERSION))
+		: tr("Version %1 did not start, and version %2 could not be put back completely (%3). Run the latest Chiaki-Zero-Setup.exe, or unzip the latest zip over the folder of a portable copy.")
+			.arg(m_latest_version, QStringLiteral(CHIAKI_VERSION), why);
+	qCWarning(chiakiGui).noquote() << "[updater]" << notice;
+	stopInstall(QStringLiteral("error"), notice);
+	if(undone && restart(exe, UPDATE_NOTICE_ENV, notice, nullptr))
+	{
+		if(m_settings)
+			m_settings->ReleaseVulkanStartupMarker();
+		QCoreApplication::quit();
+		return;
+	}
+	showWindows(true);
+}
+
+// Like QmlSettings::restartApplication(), but with a message to the new process
+bool AppUpdater::restart(const QString &exe, const char *env_name, const QString &env_value, UpdateTrial *trial)
+{
+	if(m_settings)
+	{
+		if(m_settings->GetVulkanStartupPending())
+			m_settings->SetVulkanStartupPending(false);
+		m_settings->Sync();
+	}
+	QProcess process;
+	process.setProgram(exe);
+	process.setArguments(UpdateRestartArguments(QCoreApplication::arguments().mid(1)));
+	QProcessEnvironment env = RestartEnvironment();
+	env.insert(QLatin1String(env_name), env_value);
+	process.setProcessEnvironment(env);
+	return trial ? trial->Start(&process, kTrialTimeoutMs) : process.startDetached();
+}
+
+bool AppUpdater::SelfTest()
+{
+	bool all = true;
+	auto report = [&all](const char *name, bool ok) {
+		all = all && ok;
+		qCInfo(chiakiGui).noquote() << "Updater selftest" << name << (ok ? "PASS" : "FAIL");
 	};
-
-	// Wait for the current process to exit, keep a timestamped backup, swap in the new exe, and relaunch.
-	const QString script = QStringLiteral(
-		"@echo off\r\n"
-		"chcp 65001 >nul\r\n"
-		"setlocal\r\n"
-		"set \"TARGET=%1\"\r\n"
-		"set \"STAGED=%2\"\r\n"
-		"set \"BACKUP=%3\"\r\n"
-		"for /L %%i in (1,1,30) do (\r\n"
-		"  tasklist /FI \"PID eq %4\" 2>nul | find \"%4\" >nul\r\n"
-		"  if errorlevel 1 goto :ready\r\n"
-		"  ping -n 2 127.0.0.1 >nul\r\n"
-		")\r\n"
-		":ready\r\n"
-		"move /Y \"%TARGET%\" \"%BACKUP%\" >nul 2>&1\r\n"
-		"if errorlevel 1 (\r\n"
-		"  start \"\" \"%TARGET%\"\r\n"
-		"  exit /b 1\r\n"
-		")\r\n"
-		"copy /Y \"%STAGED%\" \"%TARGET%\" >nul 2>&1\r\n"
-		"if errorlevel 1 (\r\n"
-		"  move /Y \"%BACKUP%\" \"%TARGET%\" >nul 2>&1\r\n"
-		"  start \"\" \"%TARGET%\"\r\n"
-		"  exit /b 1\r\n"
-		")\r\n"
-		"del /F /Q \"%STAGED%\" >nul 2>&1\r\n"
-		"start \"\" \"%TARGET%\"\r\n"
-		"del /F /Q \"%~f0\" >nul 2>&1\r\n"
-	).arg(escBat(current_exe), escBat(staged_native), escBat(backup_exe), QString::number(pid));
-
-	bat.write(script.toUtf8());
-	bat.close();
-
-	if(!QProcess::startDetached(QStringLiteral("cmd.exe"), { QStringLiteral("/c"), QDir::toNativeSeparators(bat_path) }))
-	{
-		if(error_out)
-			*error_out = tr("Could not start updater helper.");
+	QTemporaryDir dir;
+	if(!dir.isValid())
 		return false;
+	bool busy = false;
+	AppUpdater updater(nullptr);
+	updater.m_folder = UpdateFolder(dir.path());
+	updater.setBusyCheck([&busy]() { return busy; });
+	updater.m_latest_version = QStringLiteral("v9.0.0");
+	updater.m_asset.url = QUrl(QStringLiteral("https://github.com/o/r/releases/download/v9/x.zip"));
+
+	updater.m_folder.CreateStaging();
+	updater.setState(QStringLiteral("downloading"), QString());
+	updater.setStreamActive(true);
+	report("a stream ends the download", updater.state() == QLatin1String("available") && !updater.canInstallInPlace()
+		&& !QFileInfo::exists(updater.m_folder.StagingDir()));
+	updater.setStreamActive(false);
+	report("the update can be installed after the stream", updater.state() == QLatin1String("available") && updater.canInstallInPlace());
+
+	// The package is checked, or already waits for its text to be drawn, when a stream is on its way
+	for(void (AppUpdater::*step)() : { &AppUpdater::install, &AppUpdater::replaceFiles })
+	{
+		busy = true;
+		updater.m_package_dir = dir.path();
+		updater.setState(QStringLiteral("installing"), QString());
+		(updater.*step)();
+		report("a stream that is starting goes before the update", updater.state() == QLatin1String("available")
+			&& updater.m_package_dir == dir.path());
 	}
-	qCInfo(chiakiGui).noquote() << QStringLiteral("[updater] launched swap script for %1 (backup %2)").arg(current_exe, backup_exe);
-	return true;
-#else
-	Q_UNUSED(staged_exe);
-	if(error_out)
-		*error_out = tr("In-place updates are only supported on Windows.");
-	return false;
-#endif
+	return all;
+}
+
+void AppUpdater::showWindows(bool show)
+{
+	QGuiApplication::setQuitOnLastWindowClosed(show);
+	if(show)
+	{
+		for(QWindow *window : std::as_const(m_hidden_windows))
+			window->setVisible(true);
+		m_hidden_windows.clear();
+		return;
+	}
+	for(QWindow *window : QGuiApplication::topLevelWindows())
+	{
+		if(!window->isVisible())
+			continue;
+		m_hidden_windows.append(window);
+		window->setVisible(false);
+	}
 }

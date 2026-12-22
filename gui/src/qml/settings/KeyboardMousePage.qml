@@ -10,7 +10,7 @@ import org.streetpea.chiaking
 import "../ui"
 import "../controls" as C
 
-// Settings > Keyboard & mouse: play switch, binding preset, mouse aim tuning with a test area,
+// Settings > Keyboard & mouse: play switch, binding preset, mouse aim tuning,
 // mouse-as-touchpad, PS5 text entry and the key binding editor (diagram + grouped action list).
 // Keyboard play is off by default (controller players): then only the switch, PS5 text entry and
 // the always-available keys show. With it on, layout, mouse aim, sensitivity and invert show; the
@@ -38,8 +38,8 @@ SettingsPage {
     })
 
     // ---- model ----------------------------------------------------------------------------------
-    readonly property var presetIds: ["gaming", "classic", "menu", "custom"]
-    readonly property var presetNames: [qsTr("Gaming"), qsTr("Classic"), qsTr("Menu navigation"), qsTr("Custom")]
+    readonly property var presetIds: ["gaming", "classic", "custom"]
+    readonly property var presetNames: [qsTr("Gaming"), qsTr("Classic"), qsTr("Custom")]
     readonly property string preset: Chiaki.settings.kbmPreset
     readonly property int presetIndex: Math.max(0, presetIds.indexOf(preset))
     readonly property string effectiveJson: Chiaki.settings.kbmBindingsJson.length > 0
@@ -92,7 +92,7 @@ SettingsPage {
         RS_UP: qsTr("With mouse aim on, the mouse moves the camera too."),
         L2: qsTr("Triggers can be pulled part of the way (strength)."),
         R2: qsTr("Triggers can be pulled part of the way (strength)."),
-        WALK: qsTr("While held, the movement keys push the left stick less (Walk speed below)."),
+        WALK: qsTr("While held, the movement keys push the left stick only half as far."),
         TOUCHPAD_DRAG: qsTr("While held, moving the mouse slides a finger on the touchpad."),
         CAPTURE_TOGGLE: qsTr("Left Ctrl + left Alt always releases the mouse as well.")
     })
@@ -418,10 +418,9 @@ SettingsPage {
             rowId: "kbmPreset"
             visible: page.keyboardOn
             title: qsTr("Key layout")
-            help: qsTr("Gaming suits shooters and open-world games; Classic copies older Remote Play; Menu is for navigating.")
-            note: [qsTr("WASD to move, mouse to aim, left / right click for R2 / L2."),
-                   qsTr("The key map of earlier versions (arrows, letters for buttons, no mouse aim)."),
-                   qsTr("Arrows, Enter and Backspace to move around the PS5 menus."),
+            help: qsTr("Gaming suits shooters and open-world games; Classic is the key map of earlier versions.")
+            note: [qsTr("WASD to move, mouse to aim, left / right click for R2 / L2. Arrows, Enter and Backspace for menus."),
+                   qsTr("Arrows, letters for buttons, no mouse aim."),
                    qsTr("Your own bindings, edited below.")][page.presetIndex]
             applies: "live"
             value: page.preset
@@ -644,7 +643,7 @@ SettingsPage {
                             else
                                 confirmPreset.ask(qsTr("Reset key bindings?"),
                                                   qsTr("Your custom bindings are replaced. Choose the layout to start from."),
-                                                  [0, 1, 2]);
+                                                  [0, 1]);
                         }
                     }
                 }
@@ -699,208 +698,6 @@ SettingsPage {
             visible: page.keyboardOn
 
             SettingRow {
-                rowId: "mouseYRatio"
-                enabled: page.aimOn
-                title: qsTr("Vertical speed")
-                help: qsTr("Makes up/down slower or faster than left/right.")
-                applies: "live"
-                value: Chiaki.settings.mouseYRatio
-                defaultValue: 1.0
-                defaultText: "1.00×"
-                recommendedValue: 1.0
-                recommendedText: "1.0"
-                onResetRequested: { Chiaki.settings.mouseYRatio = 1.0; page.reloadInput(); }
-                ValueSlider {
-                    from: 0.25
-                    to: 4.0
-                    stepSize: 0.05
-                    value: Chiaki.settings.mouseYRatio
-                    valueText: qsTr("%1×").arg(value.toFixed(2))
-                    onMoved: (v) => { Chiaki.settings.mouseYRatio = Math.round(v * 100) / 100; page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
-                rowId: "mouseSmoothing"
-                enabled: page.aimOn
-                title: qsTr("Mouse smoothing")
-                help: qsTr("Evens out small mouse jitter; higher feels smoother but slightly delayed.")
-                applies: "live"
-                value: Chiaki.settings.mouseSmoothing
-                defaultValue: 8.0
-                defaultText: qsTr("%1 ms").arg(8)
-                recommendedValue: 8.0
-                recommendedText: qsTr("%1 ms").arg(8)
-                onResetRequested: { Chiaki.settings.mouseSmoothing = 8.0; page.reloadInput(); }
-                ValueSlider {
-                    from: 0
-                    to: 20
-                    stepSize: 1
-                    value: Chiaki.settings.mouseSmoothing
-                    valueText: value < 0.5 ? qsTr("Off") : qsTr("%1 ms").arg(Math.round(value))
-                    onMoved: (v) => { Chiaki.settings.mouseSmoothing = Math.round(v); page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
-                rowId: "mouseTestArea"
-                enabled: page.aimOn
-                title: qsTr("Test area")
-                help: qsTr("Move the mouse over the box. The dot shows where the right stick would be with the settings above.")
-                controlWidth: Math.min(480 * Theme.s, page.width * 0.5)
-
-                Item {
-                    id: testArea
-                    width: parent.width
-                    height: 150 * Theme.s
-
-                    // Same shaping as KbmInput::ShapeAim: full deflection at 2400 counts/s × sensitivity,
-                    // flick boost, radial curve, then anti-deadzone. Window pixels stand in for mouse counts.
-                    property real stickX: 0
-                    property real stickY: 0
-                    property real accX: 0
-                    property real accY: 0
-                    property real lastX: NaN
-                    property real lastY: NaN
-                    property double lastTick: 0
-                    property double lastMotion: 0
-
-                    function shape(rateX, rateY) {
-                        const s = Chiaki.settings.mouseSensitivity;
-                        const vx = rateX / 2400 * s;
-                        const vy = rateY / 2400 * s * Chiaki.settings.mouseYRatio * (Chiaki.settings.mouseInvertY ? -1 : 1);
-                        const mag = Math.hypot(vx, vy);
-                        if (mag < 1e-9) {
-                            stickX = 0;
-                            stickY = 0;
-                            return;
-                        }
-                        let m = mag;
-                        const boost = Math.max(0, Math.min(2, Chiaki.settings.mouseBoost));
-                        if (boost > 0 && m > 0.5)
-                            m *= 1 + boost * (m - 0.5) * 2;
-                        m = Math.min(m, 1);
-                        const adz = Math.max(0, Math.min(0.5, Chiaki.settings.mouseAntiDeadzone));
-                        const out = adz + (1 - adz) * Math.pow(m, Chiaki.settings.mouseCurve);
-                        stickX = vx / mag * out;
-                        stickY = vy / mag * out;
-                    }
-
-                    Rectangle {
-                        id: zone
-                        anchors.left: parent.left
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        anchors.right: stick.left
-                        anchors.rightMargin: Theme.space3
-                        radius: Theme.radiusS
-                        color: zoneMouse.containsMouse ? Theme.accentSoft : Theme.card
-                        border.width: 1
-                        border.color: zoneMouse.containsMouse ? Theme.accent : Theme.cardBorder
-                        Label {
-                            anchors.centerIn: parent
-                            width: parent.width - 2 * Theme.space2
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.WordWrap
-                            text: zoneMouse.containsMouse ? qsTr("Move the mouse…") : qsTr("Point here")
-                            color: Theme.textSubtle
-                            font.pixelSize: Theme.fontCaption
-                        }
-                        MouseArea {
-                            id: zoneMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.CrossCursor
-                            onPositionChanged: (mouse) => {
-                                const dpr = Screen.devicePixelRatio || 1;
-                                if (!isNaN(testArea.lastX)) {
-                                    testArea.accX += (mouse.x - testArea.lastX) * dpr;
-                                    testArea.accY += (mouse.y - testArea.lastY) * dpr;
-                                    testArea.lastMotion = Date.now();
-                                }
-                                testArea.lastX = mouse.x;
-                                testArea.lastY = mouse.y;
-                            }
-                            onExited: {
-                                testArea.lastX = NaN;
-                                testArea.lastY = NaN;
-                            }
-                        }
-                    }
-
-                    Timer {
-                        interval: 16
-                        repeat: true
-                        running: zoneMouse.containsMouse || testArea.stickX !== 0 || testArea.stickY !== 0
-                        onTriggered: {
-                            const now = Date.now();
-                            const span = Math.max(1, testArea.lastTick > 0 ? now - testArea.lastTick : interval);
-                            testArea.lastTick = now;
-                            if (testArea.accX !== 0 || testArea.accY !== 0) {
-                                testArea.shape(testArea.accX * 1000 / span, testArea.accY * 1000 / span);
-                                testArea.accX = 0;
-                                testArea.accY = 0;
-                            } else if (now - testArea.lastMotion > 40) {
-                                testArea.shape(0, 0);
-                            }
-                        }
-                        onRunningChanged: if (!running) testArea.lastTick = 0
-                    }
-
-                    Rectangle {
-                        id: stick
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: parent.height
-                        height: width
-                        radius: width / 2
-                        color: "transparent"
-                        border.width: 2
-                        border.color: Theme.cardBorder
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: parent.width * Math.max(0, Math.min(0.5, Chiaki.settings.mouseAntiDeadzone)) * 2
-                            height: width
-                            radius: width / 2
-                            color: "transparent"
-                            border.width: 1
-                            border.color: Qt.rgba(1, 1, 1, 0.15)
-                        }
-                        Rectangle {
-                            width: 14 * Theme.s
-                            height: width
-                            radius: width / 2
-                            color: Theme.accent
-                            x: (stick.width - width) / 2 + testArea.stickX * (stick.width - width) / 2
-                            y: (stick.height - height) / 2 + testArea.stickY * (stick.height - height) / 2
-                        }
-                    }
-                }
-            }
-
-            SettingRow {
-                rowId: "mouseCurve"
-                enabled: page.aimOn
-                title: qsTr("Response curve")
-                help: qsTr("Linear: the stick follows the mouse speed directly. Accelerated: slow movements stay fine, fast flicks turn much further.")
-                applies: "live"
-                value: Chiaki.settings.mouseCurve
-                defaultValue: 1.0
-                defaultText: qsTr("Linear")
-                onResetRequested: { Chiaki.settings.mouseCurve = 1.0; page.reloadInput(); }
-                ValueSlider {
-                    from: 0.5
-                    to: 2.0
-                    stepSize: 0.05
-                    value: Chiaki.settings.mouseCurve
-                    leftText: qsTr("Linear")
-                    rightText: qsTr("Accelerated")
-                    valueText: Math.abs(value - 1.0) < 0.001 ? qsTr("Linear") : value.toFixed(2)
-                    onMoved: (v) => { Chiaki.settings.mouseCurve = Math.round(v * 100) / 100; page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
                 rowId: "mouseBoost"
                 enabled: page.aimOn
                 title: qsTr("Flick boost")
@@ -937,42 +734,6 @@ SettingsPage {
                     value: Chiaki.settings.mouseAntiDeadzone
                     valueText: qsTr("%1 %").arg(Math.round(value * 100))
                     onMoved: (v) => { Chiaki.settings.mouseAntiDeadzone = Math.round(v * 100) / 100; page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
-                rowId: "mouseAutoCapture"
-                enabled: page.aimOn
-                title: qsTr("Capture mouse on click")
-                help: qsTr("A click in the picture captures the mouse once you have used a bound key (or when no controller is connected). That first click is not sent to the game.")
-                applies: "live"
-                value: Chiaki.settings.mouseAutoCapture
-                defaultValue: true
-                defaultText: qsTr("On")
-                onResetRequested: { Chiaki.settings.mouseAutoCapture = true; page.reloadInput(); }
-                Toggle {
-                    checked: Chiaki.settings.mouseAutoCapture
-                    onToggled: { Chiaki.settings.mouseAutoCapture = checked; page.reloadInput(); }
-                }
-            }
-
-            SettingRow {
-                rowId: "kbmWalkScale"
-                enabled: page.keyboardOn
-                title: qsTr("Walk speed")
-                help: qsTr("How far the left stick is pushed while the Walk key is held.")
-                applies: "live"
-                value: Chiaki.settings.kbmWalkScale
-                defaultValue: 0.5
-                defaultText: "50 %"
-                onResetRequested: { Chiaki.settings.kbmWalkScale = 0.5; page.reloadInput(); }
-                ValueSlider {
-                    from: 0.1
-                    to: 1.0
-                    stepSize: 0.05
-                    value: Chiaki.settings.kbmWalkScale
-                    valueText: qsTr("%1 %").arg(Math.round(value * 100))
-                    onMoved: (v) => { Chiaki.settings.kbmWalkScale = Math.round(v * 100) / 100; page.reloadInput(); }
                 }
             }
         }
@@ -1020,24 +781,6 @@ SettingsPage {
                         ToolTip.delay: 400
                         ToolTip.text: qsTr("No toggle key")
                     }
-                }
-            }
-
-            SettingRow {
-                rowId: "kbmVehicleAutoSwitch"
-                enabled: page.vehicleOn
-                title: qsTr("Switch automatically when entering / exiting a vehicle")
-                help: page.vehicleToggleName.length > 0
-                    ? qsTr("The key bound to Triangle (getting in and out in most games) also switches. This can get out of sync, for example after Triangle in a menu or a failed exit; press %1 to put it right.").arg(page.vehicleToggleName)
-                    : qsTr("The key bound to Triangle (getting in and out in most games) also switches. This can get out of sync, for example after Triangle in a menu or a failed exit.")
-                applies: "live"
-                value: Chiaki.settings.kbmVehicleAutoSwitch
-                defaultValue: false
-                defaultText: qsTr("Off")
-                onResetRequested: { Chiaki.settings.kbmVehicleAutoSwitch = false; page.reloadInput(); }
-                Toggle {
-                    checked: Chiaki.settings.kbmVehicleAutoSwitch
-                    onToggled: { Chiaki.settings.kbmVehicleAutoSwitch = checked; page.reloadInput(); }
                 }
             }
         }

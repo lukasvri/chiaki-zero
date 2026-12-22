@@ -219,6 +219,32 @@ static void ctrl_message_queue_free(ChiakiCtrlMessageQueue *queue)
 	free(queue);
 }
 
+CHIAKI_EXPORT void chiaki_ctrl_reset(ChiakiCtrl *ctrl)
+{
+	ChiakiErrorCode err = chiaki_mutex_lock(&ctrl->notif_mutex);
+	assert(err == CHIAKI_ERR_SUCCESS);
+	(void)err;
+	ctrl->should_stop = false;
+	ctrl->login_pin_entered = false;
+	ctrl->login_pin_requested = false;
+	free(ctrl->login_pin);
+	ctrl->login_pin = NULL;
+	ctrl->login_pin_size = 0;
+	ctrl->cant_displaya = false;
+	ctrl->cant_displayb = false;
+	while(ctrl->msg_queue)
+	{
+		ChiakiCtrlMessageQueue *msg = ctrl->msg_queue;
+		ctrl->msg_queue = msg->next;
+		ctrl_message_queue_free(msg);
+	}
+	ctrl->keyboard_text_counter = 0;
+	ctrl->heartbeat_rep_last_ms = 0;
+	chiaki_stop_pipe_reset(&ctrl->stop_pipe);
+	chiaki_stop_pipe_reset(&ctrl->notif_pipe);
+	chiaki_mutex_unlock(&ctrl->notif_mutex);
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_ctrl_send_message(ChiakiCtrl *ctrl, uint16_t type, const uint8_t *payload, size_t payload_size)
 {
 	ChiakiCtrlMessageQueue *queue = CHIAKI_NEW(ChiakiCtrlMessageQueue);
@@ -416,6 +442,37 @@ static ChiakiErrorCode ctrl_connect_tcp(ChiakiCtrl *ctrl)
 	return CHIAKI_ERR_SUCCESS;
 }
 
+/**
+ * Handles every complete message in recv_buf and keeps the start of one that is still incomplete.
+ * @return false if a message is too long for the buffer
+ */
+static bool ctrl_handle_recv_buf(ChiakiCtrl *ctrl)
+{
+	while(ctrl->recv_buf_size >= 8)
+	{
+		uint32_t payload_size = *((uint32_t *)ctrl->recv_buf);
+		payload_size = ntohl(payload_size);
+
+		// Checked alone: 8 + payload_size wraps around for sizes near 2^32
+		if(payload_size > sizeof(ctrl->recv_buf) - 8)
+		{
+			CHIAKI_LOGE(ctrl->session->log, "Ctrl buffer overflow!");
+			return false;
+		}
+		if(ctrl->recv_buf_size < 8 + payload_size)
+			break;
+
+		uint16_t msg_type = *((chiaki_unaligned_uint16_t *)(ctrl->recv_buf + 4));
+		msg_type = ntohs(msg_type);
+
+		ctrl_message_received(ctrl, msg_type, ctrl->recv_buf + 8, (size_t)payload_size);
+		ctrl->recv_buf_size -= 8 + payload_size;
+		if(ctrl->recv_buf_size > 0)
+			memmove(ctrl->recv_buf, ctrl->recv_buf + 8 + payload_size, ctrl->recv_buf_size);
+	}
+	return true;
+}
+
 static void *ctrl_thread_func(void *user)
 {
 	ChiakiCtrl *ctrl = user;
@@ -437,32 +494,7 @@ static void *ctrl_thread_func(void *user)
 	uint64_t rudp_error_since_ms = 0; // 0 while receiving cleanly
 	while(true)
 	{
-		bool overflow = false;
-		while(ctrl->recv_buf_size >= 8)
-		{
-			uint32_t payload_size = *((uint32_t *)ctrl->recv_buf);
-			payload_size = ntohl(payload_size);
-
-			if(ctrl->recv_buf_size < 8 + payload_size)
-			{
-				if(8 + payload_size > sizeof(ctrl->recv_buf))
-				{
-					CHIAKI_LOGE(ctrl->session->log, "Ctrl buffer overflow!");
-					overflow = true;
-				}
-				break;
-			}
-
-			uint16_t msg_type = *((chiaki_unaligned_uint16_t *)(ctrl->recv_buf + 4));
-			msg_type = ntohs(msg_type);
-
-			ctrl_message_received(ctrl, msg_type, ctrl->recv_buf + 8, (size_t)payload_size);
-			ctrl->recv_buf_size -= 8 + payload_size;
-			if(ctrl->recv_buf_size > 0)
-				memmove(ctrl->recv_buf, ctrl->recv_buf + 8 + payload_size, ctrl->recv_buf_size);
-		}
-
-		if(overflow)
+		if(!ctrl_handle_recv_buf(ctrl))
 		{
 			ctrl_failed(ctrl, CHIAKI_QUIT_REASON_CTRL_UNKNOWN);
 			break;
@@ -659,8 +691,7 @@ static void *ctrl_thread_func(void *user)
 				}
 				break;
 			}
-			CHIAKI_LOGI(ctrl->session->log, "CTRL RECEIVED");
-			chiaki_log_hexdump(ctrl->session->log, CHIAKI_LOG_INFO, ctrl->recv_buf + ctrl->recv_buf_size, received);
+			CHIAKI_LOGV(ctrl->session->log, "Ctrl received %d bytes", (int)received);
 		}
 
 
@@ -680,15 +711,53 @@ static void *ctrl_thread_func(void *user)
 	return NULL;
 }
 
+/**
+ * Whether the decrypted payload of a message may be logged. Only types known to be harmless: others carry the
+ * login PIN, the text typed on the keyboard, the session id, or something nobody has looked into yet.
+ */
+static bool ctrl_message_payload_loggable(uint16_t type)
+{
+	switch(type)
+	{
+		case CTRL_MESSAGE_TYPE_HEARTBEAT_REQ:
+		case CTRL_MESSAGE_TYPE_HEARTBEAT_REP:
+		case CTRL_MESSAGE_TYPE_LOGIN_PIN_REQ:
+		case CTRL_MESSAGE_TYPE_LOGIN:
+		case CTRL_MESSAGE_TYPE_KEYBOARD_ENABLE:
+		case CTRL_MESSAGE_TYPE_KEYBOARD_ENABLE_TOGGLE:
+		case CTRL_MESSAGE_TYPE_ENABLE_DUALSENSE_FEATURES:
+		case CTRL_MESSAGE_TYPE_GO_HOME:
+		case CTRL_MESSAGE_TYPE_DISPLAYA:
+		case CTRL_MESSAGE_TYPE_DISPLAYB:
+		case CTRL_MESSAGE_TYPE_DISPLAY_DEVICES:
+		case CTRL_MESSAGE_TYPE_MIC_CONNECT:
+		case CTRL_MESSAGE_TYPE_MIC_TOGGLE:
+			return true;
+		default:
+			return false;
+	}
+}
+
 static ChiakiErrorCode ctrl_message_send(ChiakiCtrl *ctrl, uint16_t type, const uint8_t *payload, size_t payload_size)
 {
 	if(!(payload_size == 0 || payload))
 		return CHIAKI_ERR_INVALID_DATA;
 
+#ifdef __GNUC__
+	__attribute__((aligned(__alignof__(uint32_t))))
+#endif
+	uint8_t header[8];
+
+	// Before the payload is encrypted: a refused message must not use up a counter the console never sees
+	if(ctrl->session->rudp && payload_size > CHIAKI_RUDP_CTRL_MESSAGE_SIZE_MAX - sizeof(header))
+	{
+		CHIAKI_LOGE(ctrl->session->log, "Ctrl message type %#x with size %zu is too long to send", (unsigned int)type, payload_size);
+		return CHIAKI_ERR_BUF_TOO_SMALL;
+	}
+
 	CHIAKI_LOGV(ctrl->session->log, "Ctrl sending message type %x, size %llx\n",
 			(unsigned int)type, (unsigned long long)payload_size);
-	// The login PIN reply carries the PIN in plain text, so keep it out of even verbose logs
-	if(payload && type != CTRL_MESSAGE_TYPE_LOGIN_PIN_REP)
+	if(payload && ctrl_message_payload_loggable(type))
 		chiaki_log_hexdump(ctrl->session->log, CHIAKI_LOG_VERBOSE, payload, payload_size);
 
 	uint8_t *enc = NULL;
@@ -713,24 +782,26 @@ static ChiakiErrorCode ctrl_message_send(ChiakiCtrl *ctrl, uint16_t type, const 
 		}
 	}
 
-#ifdef __GNUC__
-	__attribute__((aligned(__alignof__(uint32_t))))
-#endif
-	uint8_t header[8];
 	*((uint32_t *)header) = htonl((uint32_t)payload_size);
 	*((uint16_t *)(header + 4)) = htons(type);
 	*((uint16_t *)(header + 6)) = 0;
 
 	if(ctrl->session->rudp)
 	{
-		uint8_t buf_size = 8 + payload_size;
-		uint8_t buf[buf_size];
-		memcpy(buf, header, 8);
+		size_t buf_size = sizeof(header) + payload_size;
+		uint8_t *buf = malloc(buf_size);
+		if(!buf)
+		{
+			free(enc);
+			return CHIAKI_ERR_MEMORY;
+		}
+		memcpy(buf, header, sizeof(header));
 		if(enc)
-			memcpy(buf + 8, enc, payload_size);
+			memcpy(buf + sizeof(header), enc, payload_size);
 		free(enc);
 		ChiakiErrorCode err;
 		err = chiaki_rudp_send_ctrl_message(ctrl->session->rudp, buf, buf_size);
+		free(buf);
 		if(err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(ctrl->session->log, "Failed to send Ctrl Message");
@@ -835,7 +906,7 @@ CHIAKI_EXPORT ChiakiErrorCode ctrl_message_set_fallback_session_id(ChiakiCtrl *c
 		return err;
 	}
 	memcpy(ctrl->session->session_id, fallback_session_id, sizeof(fallback_session_id));
-	CHIAKI_LOGI(ctrl->session->log, "Ctrl set fallback session Id %s", ctrl->session->session_id);
+	CHIAKI_LOGI(ctrl->session->log, "Ctrl set fallback session Id");
 	ctrl->session->ctrl_session_id_received = true;
 	chiaki_mutex_unlock(&ctrl->session->state_mutex);
 	chiaki_cond_signal(&ctrl->session->state_cond);
@@ -855,7 +926,7 @@ static void ctrl_message_received(ChiakiCtrl *ctrl, uint16_t msg_type, uint8_t *
 	}
 
 	CHIAKI_LOGV(ctrl->session->log, "Ctrl received message of type %#x, size %#llx", (unsigned int)msg_type, (unsigned long long)payload_size);
-	if(payload_size > 0)
+	if(payload_size > 0 && ctrl_message_payload_loggable(msg_type))
 		chiaki_log_hexdump(ctrl->session->log, CHIAKI_LOG_VERBOSE, payload, payload_size);
 
 	switch(msg_type)
@@ -892,8 +963,7 @@ static void ctrl_message_received(ChiakiCtrl *ctrl, uint16_t msg_type, uint8_t *
 			ctrl_message_received_switch_to_stream_connection(ctrl, payload, payload_size);
 			break;
 		default:
-			// CHIAKI_LOGW(ctrl->session->log, "Received Ctrl Message with unknown type %#x", msg_type);
-			chiaki_log_hexdump(ctrl->session->log, CHIAKI_LOG_WARNING, payload, payload_size);
+			CHIAKI_LOGW(ctrl->session->log, "Ctrl received message of unknown type %#x, size %zu", (unsigned int)msg_type, payload_size);
 			break;
 	}
 }
@@ -936,16 +1006,13 @@ static void ctrl_message_received_session_id(ChiakiCtrl *ctrl, uint8_t *payload,
 
 	if(payload_size < 2)
 	{
-		CHIAKI_LOGE(ctrl->session->log, "Invalid Session Id \"%s\" received", payload);
+		CHIAKI_LOGE(ctrl->session->log, "Received Session Id is too short: %zu bytes", payload_size);
 		ctrl_message_set_fallback_session_id(ctrl);
 		return;
 	}
 
 	if(payload[0] != 0x4a)
-	{
-		CHIAKI_LOGW(ctrl->session->log, "Received presumably invalid Session Id:");
-		chiaki_log_hexdump(ctrl->session->log, CHIAKI_LOG_WARNING, payload, payload_size);
-	}
+		CHIAKI_LOGW(ctrl->session->log, "Received presumably invalid Session Id, starting with %#x", (unsigned int)payload[0]);
 
 	// skip the size
 	payload++;
@@ -982,7 +1049,7 @@ static void ctrl_message_received_session_id(ChiakiCtrl *ctrl, uint8_t *payload,
 	chiaki_mutex_lock(&ctrl->session->state_mutex);
 	memcpy(ctrl->session->session_id, payload, payload_size);
 	ctrl->session->session_id[payload_size] = '\0';
-	CHIAKI_LOGI(ctrl->session->log, "Ctrl received valid Session Id: %s", ctrl->session->session_id);
+	CHIAKI_LOGI(ctrl->session->log, "Ctrl received valid Session Id of %zu characters", payload_size);
 	ctrl->session->ctrl_session_id_received = true;
 	chiaki_mutex_unlock(&ctrl->session->state_mutex);
 	chiaki_cond_signal(&ctrl->session->state_cond);
@@ -1115,7 +1182,11 @@ static void ctrl_message_received_keyboard_open(ChiakiCtrl *ctrl, uint8_t *paylo
 
 	CtrlKeyboardOpenMessage *msg = (CtrlKeyboardOpenMessage *)payload;
 	msg->text_length = ntohl(msg->text_length);
-	assert(payload_size == sizeof(CtrlKeyboardOpenMessage) + msg->text_length);
+	if(msg->text_length > payload_size - sizeof(CtrlKeyboardOpenMessage))
+	{
+		CHIAKI_LOGE(ctrl->session->log, "Ctrl received keyboard open with a text of %u bytes in a payload of %zu", (unsigned int)msg->text_length, payload_size);
+		return;
+	}
 
 	uint8_t *buffer = msg->text_length > 0 ? malloc((size_t)msg->text_length + 1) : NULL;
 	if(buffer)
@@ -1154,7 +1225,11 @@ static void ctrl_message_received_keyboard_text_change(ChiakiCtrl *ctrl, uint8_t
 
 	CtrlKeyboardTextResponseMessage *msg = (CtrlKeyboardTextResponseMessage *)payload;
 	msg->text_length1 = ntohl(msg->text_length1);
-	assert(payload_size == sizeof(CtrlKeyboardTextResponseMessage) + msg->text_length1);
+	if(msg->text_length1 > payload_size - sizeof(CtrlKeyboardTextResponseMessage))
+	{
+		CHIAKI_LOGE(ctrl->session->log, "Ctrl received keyboard text change with a text of %u bytes in a payload of %zu", (unsigned int)msg->text_length1, payload_size);
+		return;
+	}
 
 	uint8_t *buffer = msg->text_length1 > 0 ? malloc((size_t)msg->text_length1 + 1) : NULL;
 	if(buffer)
@@ -1373,7 +1448,7 @@ static ChiakiErrorCode ctrl_connect(ChiakiCtrl *ctrl)
 		goto error;
 
 	CHIAKI_LOGI(session->log, "Sending ctrl request");
-	chiaki_log_hexdump(session->log, CHIAKI_LOG_VERBOSE, (const uint8_t *)send_buf, (size_t)request_len);
+	chiaki_log_http(session->log, CHIAKI_LOG_VERBOSE, send_buf, (size_t)request_len);
 
 	if(session->rudp)
 	{
@@ -1460,7 +1535,7 @@ static ChiakiErrorCode ctrl_connect(ChiakiCtrl *ctrl)
 	}
 
 	CHIAKI_LOGI(session->log, "Ctrl received http header as response");
-	chiaki_log_hexdump(session->log, CHIAKI_LOG_VERBOSE, (const uint8_t *)buf, header_size);
+	chiaki_log_http(session->log, CHIAKI_LOG_VERBOSE, buf, header_size);
 
 	ChiakiHttpResponse http_response;
 	err = chiaki_http_response_parse(&http_response, buf, header_size);

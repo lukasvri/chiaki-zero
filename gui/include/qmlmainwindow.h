@@ -3,6 +3,7 @@
 #include "streamsession.h"
 #include "settings.h"
 #include "displayrefresh.h"
+#include "picturelogic.h"
 
 #include <QMutex>
 #include <QAtomicInteger>
@@ -72,12 +73,6 @@ private:
     Q_PROPERTY(bool loadingTransitionComplete READ loadingTransitionComplete NOTIFY loadingTransitionCompleteChanged)
     Q_PROPERTY(VideoMode videoMode READ videoMode WRITE setVideoMode NOTIFY videoModeChanged)
     Q_PROPERTY(float ZoomFactor READ zoomFactor WRITE setZoomFactor NOTIFY zoomFactorChanged)
-    Q_PROPERTY(VideoPreset videoPreset READ videoPreset WRITE setVideoPreset NOTIFY videoPresetChanged)
-    // Picture mode (Ctrl+R cycles, F1 panel): 0 = normal (preset processing), 1 = no filter (fills the window like
-    // normal, plain spline16 scaling, no sharpening / deband / hooks / Intel VPP / smooth), 2 = original 1:1 (as 1 but
-    // pixel for pixel, centred). originalView = mode != 0. Not saved: every session starts with the normal picture.
-    Q_PROPERTY(bool originalView READ originalView WRITE setOriginalView NOTIFY originalViewChanged)
-    Q_PROPERTY(int pictureMode READ pictureMode WRITE setPictureMode NOTIFY originalViewChanged)
     Q_PROPERTY(bool directStream READ directStream NOTIFY directStreamChanged)
     Q_PROPERTY(int runtimeRendererBackend READ runtimeRendererBackend CONSTANT)
     Q_PROPERTY(QString rendererFallbackReason READ rendererFallbackReason CONSTANT)
@@ -121,16 +116,6 @@ public:
     };
     Q_ENUM(VideoMode);
 
-    enum class VideoPreset {
-        Fast,
-        Default,
-        HighQuality,
-        HighQualitySpatial,
-        HighQualityAdvancedSpatial,
-        Custom
-    };
-    Q_ENUM(VideoPreset);
-
     QmlMainWindow(Settings *settings,  bool exit_app_on_stream_exit = false);
     QmlMainWindow(const StreamSessionConnectInfo &connect_info);
     ~QmlMainWindow();
@@ -155,10 +140,8 @@ public:
     float zoomFactor() const;
     void setZoomFactor(float factor);
 
-    bool originalView() const { return picture_mode.load(std::memory_order_acquire) != 0; }
-    void setOriginalView(bool on) { setPictureMode(on ? 2 : 0); }
-    int pictureMode() const { return picture_mode.load(std::memory_order_acquire); }
-    void setPictureMode(int mode);
+    // Settings > Picture filters (Ctrl+R, F1 panel), as the renderer uses it. Any thread.
+    bool pictureFilters() const { return picture_filters.load(std::memory_order_acquire); }
 
     double queueDepthAverage() const;
     double pendingFrameAge() const;
@@ -182,20 +165,17 @@ public:
 
     void fullscreenTime();
     void normalTime();
+    // Window mode "Window": the stream in a normal window at this place, moved onto a connected screen
+    void showStreamWindow(const QRect &geometry);
 
     bool isStreamWindowAdjustable() { return is_stream_window_adjustable; }
     void setStreamWindowAdjustable(bool adjustable) { is_stream_window_adjustable = adjustable; }
 
     QmlBackend *getBackend();
 
-    VideoPreset videoPreset() const;
-    int rcasAppliedPct() const { return balanced_rcas_applied_pct.load(std::memory_order_acquire); }
-    // What render() really ran in the last frame (scaler, colour edges, deband, RCAS), for the stats overlays;
-    // falls back to the preset's plan before the first frame.
+    // What render() really ran in the last frame (scaler, colour edges, deband, detail filter), for the stats
+    // overlays; before the first frame what it is going to run.
     Q_INVOKABLE QString renderChainLabel() const;
-    // Re-reads the Upscaling preset from the current Settings (profile switch, settings import).
-    void syncVideoPresetFromSettings();
-    void setVideoPreset(VideoPreset mode);
 
     Q_INVOKABLE void grabInput();
     Q_INVOKABLE void releaseInput();
@@ -221,8 +201,9 @@ public slots:
 
     void updatePlacebo();
     void updateUpscaleSharpness();
+    void updatePictureFilters();
+    void updateStreamCursor();
     void updateVSync();
-    void updateVulkanDeferredSwap();
     void show();
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
 
@@ -243,8 +224,6 @@ signals:
     void keepVideoChanged();
     void videoModeChanged();
     void zoomFactorChanged();
-    void originalViewChanged();
-    void videoPresetChanged();
     void menuRequested();
     // F2 from the keyboard during a stream (StreamView cycles statsLevel 0 -> 1 -> 2 -> 0)
     void statsCycleRequested();
@@ -311,6 +290,9 @@ private:
     void drainRenderThread();
     void sync();
     void beginFrame();
+    void handleQuickHoldFailure(VkResult result, bool submitted, qint64 begin_us);
+    void retryQuickHold();
+    void endProcessSoon();
     void endFrame();
     void render();
     // Clears the Vulkan startup marker once Vulkan has presented a frame; callable from any thread
@@ -360,29 +342,33 @@ private:
     bool qml_mouse_pressed = false;   // a press inside qml_mouse_region went to QML: its release follows
     bool qml_mouse_hover = false;     // the last move went to QML (inside qml_mouse_region)
     void updatePresentStats();
-    void refreshBalancedScalerCache(bool log_always = false);
+    void refreshScalerCache(bool log_always = false);
+    bool zeroWaveWanted() const;
+    void fallBackToRcas(const char *why);
     QTimer *present_stats_timer = nullptr;
     quint64 present_stats_last_count = 0;
     qint64 present_stats_last_us = 0;
     double presented_fps = 0.0;
     int display_refresh_hz = 0;
     QVariantMap pipeline_stats;
-    // Balanced preset scalers, from settings (balancedUpscaler / balancedChromaLanczos, chiaki_exp
-    // override-aware). Written on the GUI thread (updatePlacebo, session start), read per frame by render().
-    std::atomic<const struct pl_filter_config *> balanced_upscaler_cfg{nullptr};
-    std::atomic<bool> balanced_chroma_lanczos{false};
-    std::atomic<bool> balanced_deband{true};
-    std::atomic<int> picture_mode{0};
-    // Balanced sharpening percent (settings upscaleSharpness / CHIAKI_EXP_UPSCALE_SHARPNESS). Written on the
-    // GUI thread by refreshBalancedScalerCache (debounced 250 ms on slider changes), read by render().
-    std::atomic<int> balanced_sharpness_pct{100};
-    // Percent of the RCAS hook actually in use (set by render() only after a successful rebuild), for the
-    // stats overlay label, so a failed parse never shows a percent that is not applied.
-    std::atomic<int> balanced_rcas_applied_pct{100};
-    // Published by render() for every frame with a picture: RenderFlag bits + the upscaler it used.
-    enum RenderFlag { RenderValid = 1, RenderCfl = 2, RenderDeband = 4, RenderRcas = 8, RenderOtherHook = 16, RenderAntiring = 32 };
+    // What the picture filters are made of, from settings (fixed values, CHIAKI_EXP_* override-aware). Written on the GUI
+    // thread by refreshScalerCache (settings changes, session start; the slider debounced), read per frame by render().
+    std::atomic<bool> picture_filters{true};
+    std::atomic<const struct pl_filter_config *> upscaler_cfg{nullptr};
+    std::atomic<bool> chroma_lanczos{false};
+    std::atomic<bool> deband_wanted{true};
+    std::atomic<int> sharpness_pct{50};
+    // Percent and filter of the detail hook actually in use (set by render() only after a successful rebuild), for the
+    // stats overlay label, so a failed parse never shows a percent that is not applied. Not always the filter from the
+    // settings, see DetailFilterFor in picturelogic.h.
+    std::atomic<int> detail_applied_pct{0};
+    std::atomic<DetailFilter> applied_detail_filter{DetailFilter::ZeroWave};
+    // ZeroWave-43 could not be parsed or run here: RCAS replaces it until the app ends
+    std::atomic<bool> zerowave_failed{false};
+    // Published by render() for every frame with a picture: RenderFlag bits + the main scaler it used.
+    enum RenderFlag { RenderValid = 1, RenderCfl = 2, RenderDeband = 4, RenderDetail = 8, RenderOtherHook = 16, RenderAntiring = 32 };
     std::atomic<int> render_flags{0};
-    std::atomic<const char *> render_upscaler_name{nullptr};
+    std::atomic<const char *> render_scaler_name{nullptr};
     QTimer *upscale_sharpness_debounce = nullptr;
     bool event(QEvent *event) override;
     QObject *focusObject() const override;
@@ -391,11 +377,10 @@ private:
     void snapshotLastFrame(AVFrame *frame, double pts, float duration, bool take_ownership = false);
     void clearSnapshotFrame();
     bool hasBufferedWork();
-    bool enqueueKeptFrame(double queue_pts_origin_hint, bool deinterlace_enabled, double &used_origin);
+    bool enqueueKeptFrame(double queue_pts_origin_hint, double &used_origin);
     double queuePtsOriginCached() const;
     void setQueuePtsOriginCached(double queue_pts_origin);
-    const struct pl_filter_config *effectiveFrameMixerConfig(const struct pl_render_params *render_params = nullptr) const;
-    bool effectiveFrameMixerEnabled(const struct pl_render_params *render_params = nullptr) const;
+    const struct pl_filter_config *effectiveFrameMixerConfig() const { return bypass_frame_queue ? nullptr : frame_mixer; }
     bool configuredFrameMixerEnabledForScheduling() const;
     bool has_video = false;
     struct pl_queue_params qparams;
@@ -409,6 +394,7 @@ private:
     quint64 placebo_queue_resets = 0;
     // Direct rendering retains the displayed mapping and replaces only pending input.
     bool bypass_frame_queue = true;
+    const struct pl_filter_config *frame_mixer = nullptr; // with the frame queue only, set once in init()
     QMutex direct_frame_mutex;
     AVFrame *direct_pending_frame = nullptr;
     struct pl_frame direct_frame = {};
@@ -419,6 +405,7 @@ private:
     bool playback_started = false;
     bool preserve_playback_timeline = false;
     bool was_maximized = false;
+    bool home_was_maximized = false; // before showStreamWindow(), restored when the stream ends
     bool amd_card = false;
     bool nvidia_card = false;
     bool direct_stream = false;
@@ -440,7 +427,6 @@ private:
     bool going_full = false;
     VideoMode video_mode = VideoMode::Normal;
     float zoom_factor = 0;
-    VideoPreset video_preset = VideoPreset::HighQuality;
     Settings *settings = {};
 
     QmlBackend *backend = {};
@@ -554,6 +540,9 @@ private:
     QOpenGLFramebufferObject *quick_fbo = {};
     VkSemaphore quick_sem = VK_NULL_HANDLE;
     uint64_t quick_sem_value = 0;
+    QAtomicInteger<int> quick_hold_timed_out = 0; // the GPU has not finished the hand-over that signals quick_sem_value
+    int quick_hold_failures = 0; // in a row, render thread only (beginFrame)
+    qint64 quick_hold_failure_first_us = 0;
     VkImage quick_vk_image = VK_NULL_HANDLE;
     bool quick_frame = false;
     QAtomicInteger<int> quick_need_sync = 0;
@@ -585,23 +574,22 @@ private:
     qint64 next_buffered_update_us = 0;
     qint64 last_buffered_interval_us = 0;
     QString renderer_fallback_reason;
+    QString startup_notice; // Vulkan is tried again after an unclean exit, shown by show()
     QTimer *vulkan_video_startup_timer = nullptr;
+    QTimer *vulkan_video_proven_timer = nullptr; // runs from the first picture of a stream
     QAtomicInteger<int> vulkan_startup_confirmed = 0;
     VkPhysicalDeviceProperties vk_device_props = {};
     VkPhysicalDeviceDriverProperties vk_device_driver_props = {};
-    pl_options renderparams_opts = {};
-    bool renderparams_changed = false;
-    const struct pl_hook *rcas_hook = nullptr;
-    // Chroma-from-luma 4:2:0 chroma upsampling (Balanced and Best presets, gui/res/shaders/CfL.glsl)
+    // Chroma-from-luma 4:2:0 chroma upsampling (gui/res/shaders/CfL.glsl)
     const struct pl_hook *cfl_hook = nullptr;
     // Optional user-supplied mpv/libplacebo .glsl hook (CHIAKI_EXP_EXTRA_HOOK, e.g. SSimSuperRes.glsl).
     const struct pl_hook *extra_post_hook = nullptr;
-    // 0 = ZeroWave-43, 1 = RCAS
+    // Detail filter: 0 = ZeroWave-43, 1 = RCAS (CHIAKI_EXP_SHARPEN_MODE)
     std::atomic<int> sharpen_mode_idx{0};
-    // Balanced-only sharpen hook with substituted SHARPNESS (render thread only).
-    const struct pl_hook *balanced_rcas_hook = nullptr;
-    int balanced_rcas_built_pct = 100;
-    int balanced_rcas_built_mode = 0;
+    // The detail filter's hook at the slider's strength (render thread only); -1: not built yet
+    const struct pl_hook *detail_hook = nullptr;
+    int detail_built_pct = -1;
+    DetailFilter detail_filter_built = DetailFilter::ZeroWave;
 
     struct {
         PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;

@@ -1,7 +1,6 @@
 name: CI
 
-# Build and test gate for this fork. Packaging (installer, dmg, AppImage arm64) is left to
-# build-pr.yaml, which can be started by hand (workflow_dispatch) in this fork.
+# Build and test gate for this fork, with the Windows package and its installer.
 
 on:
   push:
@@ -66,6 +65,23 @@ jobs:
       - name: Test per-PC recommendations (SystemAdvice.js)
         shell: pwsh
         run: node test/qml/systemadvice.test.mjs
+
+      - name: Test what the app says about the bitrate (AbrText.js)
+        shell: pwsh
+        run: node test/qml/abrtext.test.mjs
+
+      - name: Test the PSN and Tailscale choices of a console (RouteText.js)
+        shell: pwsh
+        run: node test/qml/routetext.test.mjs
+
+      - name: Test what the pages say and show about personal data
+        shell: pwsh
+        run: node test/qml/privacy.test.mjs
+
+      - name: Test the stream view and the notification cards
+        env:
+          QT_FORCE_STDERR_LOGGING: 1
+        run: qmltestrunner -platform offscreen -import test/qml/mock -input test/qml
 
       - name: Run qmllint
         working-directory: gui/src/qml
@@ -153,9 +169,21 @@ jobs:
           INSTALL_PREFIX=/ucrt64 scripts/build-hidapi.sh .
           cp /ucrt64/lib/pkgconfig/sdl2-compat.pc /ucrt64/lib/pkgconfig/sdl2.pc
 
+      # Without it the app is 1.10.1 (chiaki-ng's number), and offers a tester the last release as an update.
+      # Empty if there is no release or GitHub does not answer: the number is not worth a failed build.
+      - name: Find the version of the last release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name || true)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
+          echo "TEST_VERSION=${tag#v}" | tee -a "$GITHUB_ENV"
+
       - name: Configure
         run: |
-          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=ON
+          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_TESTS=ON \
+            -DCHIAKI_VERSION_OVERRIDE="$TEST_VERSION"
 
       - name: Build chiaki and chiaki-unit
         run: |
@@ -171,10 +199,43 @@ jobs:
       - name: Test profile upgrades, route selection and adaptive bitrate
         run: Chiaki-Zero-Windows-x64/chiaki.exe --test-stream-profiles
 
+      # The in-app updater runs the same check on a player's PC. Without MSYS2 on PATH, so that a DLL
+      # missing in the package is noticed.
+      - name: Start the packaged app the way the updater checks it
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $p = Start-Process Chiaki-Zero-Windows-x64\chiaki.exe --check-start -PassThru -NoNewWindow -RedirectStandardOutput version.txt -RedirectStandardError start.err
+          $null = $p.Handle
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "chiaki.exe --check-start did not end" }
+          Get-Content start.err
+          if ($p.ExitCode -ne 0) { throw "chiaki.exe --check-start failed with $($p.ExitCode)" }
+          $version = "$(Get-Content version.txt)".Trim()
+          Write-Host "starts, version $version"
+
+      - name: Test the installer
+        shell: powershell
+        run: scripts\test-installer.ps1
+
+      # Compressed like a release, so that a pull request shows the real size and a file that can be tried
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q scripts\chiaki-zero.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - uses: actions/upload-artifact@v7
         with:
           name: Chiaki-Zero-Windows-x64
           path: Chiaki-Zero-Windows-x64.zip
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Chiaki-Zero-Setup
+          path: Chiaki-Zero-Setup.exe
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

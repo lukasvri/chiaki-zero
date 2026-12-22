@@ -52,6 +52,7 @@ typedef struct chiaki_takion_video_queue_t
 	bool initialized;
 	int64_t head_wait_start_us;
 	uint64_t head_wait_seq_num;
+	int64_t last_accept_us; // when the last packet arrived that was not older than the queue
 
 	// frame of the last packet handed to cb (frames are handed over in order)
 	bool frame_valid;
