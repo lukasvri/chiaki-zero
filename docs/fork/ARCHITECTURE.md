@@ -18,7 +18,7 @@ On other systems the upstream code path is used unless stated otherwise.
 | Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
 | Intel extras (off by default) | `gui/src/intelvpp.cpp`, `gui/src/frameinterp.cpp` and headers | - |
 | Bitrate / Home-Away | `gui/src/adaptivebitrate.cpp`, `gui/src/qml/ui/StreamProfiles.js` | `gui/src/settings.cpp` |
-| Audio | `gui/src/deviceplan.cpp` | `gui/src/streamsession.cpp` (`PushAudioFrame`, `OpenAudioOut`) |
+| Audio | `gui/src/audioqueue.cpp`, `gui/src/audioqueuetest.cpp`, `gui/src/deviceplan.cpp` | `gui/src/streamsession.cpp` (`PushAudioFrame`, `OpenAudioOut`) |
 | Input | `gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`, `gui/src/dualsensebthaptics.cpp` | `gui/src/controllermanager.cpp`, `lib/src/feedback.c` |
 | Network library | `lib/src/takionvideoqueue.c`, `lib/include/chiaki/takionvideoqueue.h`, `lib/src/qpdiag.c/.h`, `test/takionvideoqueue.c` | `lib/src/takion.c`, `lib/src/packetstats.c`, `lib/src/congestioncontrol.c`, `lib/src/videoreceiver.c`, `lib/src/frameprocessor.c`, `lib/src/session.c`, `lib/src/remote/holepunch.c`, `lib/src/ctrl.c`, `lib/src/launchspec.c` |
 | Experiments | - | `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h` (`chiaki_exp_*`) |
@@ -250,28 +250,46 @@ Both are off and only start with their override; what an old store says about th
 
 ---
 
-## 4. Audio (`gui/src/streamsession.cpp`)
-- **Entry point:** `StreamSession::PushAudioFrame`.
-- **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` reverts
-  to a fixed queue of twice the fixed buffer of 5760 bytes, 30 ms): 10 ms device buffer; queue target = p95 arrival gap +
-  one frame, clamped to 20..80 ms.
-- **Gap-aware floor:** gaps of 25 ms or more in the last 45 s set
-  `audio_gap_floor_ms = min(45, 1.2 * peak - 10)`. Re-opening the audio device resets it.
-- **Safety margin:** +10 ms when the device starves (at most every 500 ms, up to 40), then shrinks by
-  0.5 ms per second (minimum 5).
-- **Backlog trim:** drops one 10 ms frame at a time, preferring quiet frames.
-- **Catch-up:** plays 1-2 % faster; pauses for 10 s after an underrun and for 30 s after a gap of
-  40 ms or more.
-- **Log every 5 s:** `[audio] frames= frame_ms= queued_ms avg/min/max arrival_gap_ms p50/p95/max starved=
-  cleared= trimmed= caught_up_ms= safety_ms= device_buffer_ms= queue_target_ms= gap_floor_ms=`.
+## 4. Audio (`gui/src/audioqueue.cpp`, `gui/src/streamsession.cpp`)
+- **Entry point:** `StreamSession::PushAudioFrame` applies the volume and calls `AudioQueue::Push`; SDL's audio
+  callback calls `AudioQueue::Pull` with a 10 ms device buffer. `AudioQueue` knows neither SDL, Qt nor the clock.
+- **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` plays everything as it
+  comes, with a 30 ms device buffer):
+  - **What is measured:** how late each frame is compared with the fastest one of the last 3 s. The queue plus that
+    lateness is the delay the player hears. Unlike the queue alone it does not swing when packets come in clumps.
+  - **Target:** the larger of the 97 % lateness of the last 3 s and the worst of the last 45 s minus 25 ms, plus one
+    device period and 4 ms, at most 90 ms. A device that runs dry although the frame was in time gets up to 40 ms more.
+  - **Device runs dry:** the last sound goes on, one period of its waveform repeated, and fades to silence within 50 ms.
+    The late frames that then come in a burst are skipped down to the target, so a stall leaves no delay behind.
+    Every join is a 2.5 ms crossfade.
+  - **Any other excess** is played 1 % faster, 2 % from 5 ms on (17 and 34 cents higher).
+- **Why these numbers:** `AudioQueueSelfTest` runs both sets of rules through simulated networks that have the gap
+  percentiles of four logged sessions away from home, and through calm, drifting and rarely stalling ones. The old rules
+  give the same average queue there as the logs did. Per 5 s away from home:
+
+  | | queue avg / p95 | dropouts (silence) | silence | filled | skipped |
+  |---|---|---|---|---|---|
+  | `legacy` | 100 / 170 ms | 0.44 | 30 ms | - | 20 ms |
+  | now | 68 / 88 ms | 0.25 | 24 ms | 28 ms | 45 ms |
+
+  The cost: gaps in the real sound, filled or not, go from 0.44 to 1.0 per 5 s. The queue level alone gives no such gain:
+  without the filling, any rule that waits less has more dropouts. Removing whole waveform periods instead of playing
+  faster was tried and made no difference, because skipping after a gap already removes nearly everything.
+- **`CHIAKI_EXP_AUDIO_QUEUE=legacy`:** the rules before that. A minimum level of `min(45, 1.2 * peak gap - 10)` ms, a
+  margin that grows by 10 ms when the device runs dry, a 10 ms frame dropped at most every 100 ms, faster playing only
+  after 30 s without a gap of 40 ms, and silence in every gap.
+- **Log every 5 s:** `[audio] frames= frame_ms= queued_ms avg/min/max arrival_gap_ms p50/p95/max starved= filled_ms=
+  silent_ms= trimmed= caught_up_ms= device_buffer_ms= queue_target_ms=`. `starved` counts the times the device found too
+  little, `trimmed` the skipped frames. `queue_target_ms` is for the delay above, so on a bursty network `queued_ms avg`
+  is lower.
 - **Opening the device:** `InitAudio` runs for an audio header from the console; only the first one of a
   session applies "mic on at start". `OpenAudioOut` opens the device, also for a changed setting or a lost
   device, and never touches the microphone. `audio_out_device_name` stays the wanted device while the
   system default stands in for it. When to reopen is decided in `gui/src/deviceplan.cpp`. A device that
   comes back is tried for about 14 s, beside the default, which plays until it opens.
 - **Threads:** the GUI thread opens and closes the device under `audio_out_mutex`. `PushAudioFrame` runs on
-  the network thread, only tries that mutex and drops the frame if it is taken. The drain thread must never
-  take it, because the GUI thread waits for the drain thread while holding it.
+  the network thread, only tries that mutex and drops the frame if it is taken. SDL's audio callback must never
+  take it, because closing the device waits for the callback.
 - **Microphone:** `MicState` in `gui/src/deviceplan.cpp` holds what the player wants and decides what the console is
   told. While the connection is lost, mute only changes the player's choice: no device is opened and nothing is sent.
   Every connection starts muted, so the new one is told again when the microphone should be on.
@@ -504,7 +522,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_EXP_THROTTLE` | `1` = keep the present throttle without a frame mixer | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_GPU_PASSES` | `1` = `[gpu_pass]` lines every 5 s | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_STATS_WIDGET` | `1` = old stats widget as a fallback | off | `gui/src/qml/StreamView.qml` |
-| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = fixed queue of twice the 5760 byte buffer | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
+| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = no queue rules, everything plays as it comes, 30 ms device buffer | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
+| `CHIAKI_EXP_AUDIO_QUEUE` | `legacy` = the queue rules up to 2.2 (section 4); read when the audio device opens | the new rules | `StreamSession::OpenAudioOut` |
 | `CHIAKI_EXP_BT_HAPTICS` | Bluetooth haptics on or off | `settings/bt_haptics` = true | `GetEffectiveBtHaptics` |
 | `CHIAKI_EXP_BT_HAPTICS_GAIN` | 0.1..4.0, on top of the vibration strength | 1.0 | `GetEffectiveBtHapticsGain` |
 | `CHIAKI_EXP_HAPTIC_GATE` | 0..60000 | 3000 | `GetEffectiveHapticGate` |
@@ -668,7 +687,7 @@ is starting. The app restarts without the `stream` command it may have been star
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row. Together with `CHIAKI_TEST_STORE=1` the app then ends by itself with exit code 0 or 1; `scripts/dev.ps1 test` runs that as `settings-pages`, which also fails on QML errors in the log. It opens a window for a few seconds and needs a GPU, so CI does not run it. With the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |

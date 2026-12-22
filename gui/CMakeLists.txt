@@ -87,6 +87,9 @@ set(SOURCE_FILES
 	src/d3d11vkbridge.cpp # D3D11->Vulkan zero-copy (Windows; no-op stubs elsewhere)
 	include/framepacer.h
 	src/framepacer.cpp # portable (std::thread + monotonic clock)
+	include/audioqueue.h
+	src/audioqueue.cpp
+	src/audioqueuetest.cpp # the simulation it was tuned with
 	include/picturelogic.h
 	src/picturelogic.cpp
 	include/systeminfo.h
