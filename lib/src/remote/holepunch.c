@@ -1642,6 +1642,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
 
     // NOTE: Needs to be kept around until the end, we're using the candidates in the message later on
     SessionMessage *console_offer_msg = NULL;
+    chiaki_socket_t sock = CHIAKI_INVALID_SOCKET; // ours to close until it is the session's ctrl_sock or data_sock
+    bool sock_kept = false;
     err = wait_for_session_message(session, &console_offer_msg, SESSION_MESSAGE_ACTION_OFFER, SESSION_START_TIMEOUT_SEC * 1000);
     if (err == CHIAKI_ERR_TIMEOUT)
     {
@@ -1729,7 +1731,6 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
     hole_step_done(session, HOLE_STEP_ACK);
 
     // Find candidate that we can use to connect to the console
-    chiaki_socket_t sock = CHIAKI_INVALID_SOCKET;
     for(size_t i = 0; i < console_req->num_candidates; i++)
     {
         print_candidate(session->log, &console_req->candidates[i]);
@@ -1741,6 +1742,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
         CHIAKI_LOGE(
             session->log, "chiaki_holepunch_session_punch_holes: Failed to find reachable candidate for %s connection.",
             port_type == CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL ? "control" : "data");
+        sock = CHIAKI_INVALID_SOCKET; // closed there
         goto cleanup;
     }
     hole_step_done(session, HOLE_STEP_QUIET);
@@ -1817,6 +1819,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
     chiaki_mutex_unlock(&session->stop_mutex);
     memcpy(session->ps_ip, selected_candidate.addr, sizeof(session->ps_ip));
     hole_step_done(session, HOLE_STEP_ACCEPT);
+    sock_kept = true;
 
     chiaki_mutex_lock(&session->state_mutex);
     if(port_type == CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL)
@@ -1867,6 +1870,9 @@ cleanup_msg:
 cleanup:
     if(err != CHIAKI_ERR_SUCCESS)
     {
+        // check_candidates() took the selected one out of ipv4_sock and ipv6_sock
+        if(!sock_kept && !CHIAKI_SOCKET_IS_INVALID(sock))
+            CHIAKI_SOCKET_CLOSE(sock);
         if(!CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock))
         {
             CHIAKI_SOCKET_CLOSE(session->ipv4_sock);

@@ -261,6 +261,7 @@ typedef struct
 	const char *post; // the body of the next request
 	uint64_t accept_ms; // how long the ACCEPT request takes
 	bool request_on_accept; // the console asks once more meanwhile
+	bool accept_fails; // PSN is not reached
 	bool post_on_offer; // the websocket thread answers a message while the OFFER is being sent
 	ChiakiErrorCode post_on_offer_err;
 	// Console
@@ -399,6 +400,8 @@ static CURLcode psn_perform(CURL *curl)
 		}
 		psn_message(psn->session, "RESULT", req_id, "");
 	}
+	else if(strstr(body, "ACCEPT") && psn->accept_fails)
+		return CURLE_COULDNT_CONNECT;
 	else if(strstr(body, "ACCEPT"))
 	{
 		if(psn->request_on_accept)
@@ -578,6 +581,22 @@ static MunitResult test_psn_requests_at_once(const MunitParameter params[], void
 	return MUNIT_OK;
 }
 
+// The connect breaks off after a socket was chosen: that one has to be closed too.
+static MunitResult test_punch_hole_failed_accept(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	FakeConsole console;
+	fake_console_init(&console, get_test_log());
+	console.accept_fails = true;
+	fake_console_punch(&console, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL, CHIAKI_ERR_NETWORK);
+	munit_assert_uint(console.answered, >, 0);
+	chiaki_socket_t again = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	munit_assert_int(bind(again, (struct sockaddr *)&console.client, sizeof(console.client)), ==, 0);
+	CHIAKI_SOCKET_CLOSE(again);
+	fake_console_fini(&console);
+	return MUNIT_OK;
+}
+
 static void cancel_log_cb(ChiakiLogLevel level, const char *msg, void *user)
 {
 	(void)level;
@@ -696,6 +715,7 @@ MunitTest tests_holepunch[] = {
 	{ "/punch_hole_silent_console", test_punch_hole_silent_console, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests", test_psn_requests, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests_at_once", test_psn_requests_at_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/punch_hole_failed_accept", test_punch_hole_failed_accept, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/start_canceled", test_start_canceled, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/timing_line", test_timing_line, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/offer_without_request", test_offer_without_request, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
