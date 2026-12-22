@@ -83,6 +83,8 @@ set(SOURCE_FILES
 	src/qmlsvgprovider.cpp
 	include/systemdinhibit.h
 	src/systemdinhibit.cpp
+	include/networkwatch.h
+	src/networkwatch.cpp # Wi-Fi mode, router ping, Tailscale path (Windows; does nothing elsewhere)
 	include/d3d11vkbridge.h
 	src/d3d11vkbridge.cpp # D3D11->Vulkan zero-copy (Windows; no-op stubs elsewhere)
 	include/framepacer.h

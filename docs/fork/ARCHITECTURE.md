@@ -20,6 +20,7 @@ On other systems the upstream code path is used unless stated otherwise.
 | Bitrate / Home-Away | `gui/src/adaptivebitrate.cpp`, `gui/src/qml/ui/StreamProfiles.js` | `gui/src/settings.cpp` |
 | Audio | `gui/src/audioqueue.cpp`, `gui/src/audioqueuetest.cpp`, `gui/src/deviceplan.cpp` | `gui/src/streamsession.cpp` (`PushAudioFrame`, `OpenAudioOut`) |
 | Input | `gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`, `gui/src/dualsensebthaptics.cpp` | `gui/src/controllermanager.cpp`, `lib/src/feedback.c` |
+| Network around the stream | `gui/src/networkwatch.cpp`, `gui/include/networkwatch.h` (Wi-Fi mode, router ping, Tailscale path) | - |
 | Network library | `lib/src/takionvideoqueue.c`, `lib/include/chiaki/takionvideoqueue.h`, `lib/src/qpdiag.c/.h`, `test/takionvideoqueue.c` | `lib/src/takion.c`, `lib/src/packetstats.c`, `lib/src/congestioncontrol.c`, `lib/src/videoreceiver.c`, `lib/src/frameprocessor.c`, `lib/src/session.c`, `lib/src/remote/holepunch.c`, `lib/src/ctrl.c`, `lib/src/launchspec.c` |
 | Experiments | - | `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h` (`chiaki_exp_*`) |
 | UI | `gui/src/qml/settings/*`, `gui/src/qml/stream/*`, `gui/src/qml/ui/*`, `OnboardingView.qml`, `AddConsoleWizard.qml`, `StreamOverlayHost.qml`, icons in `gui/res/` | `SettingsDialog.qml`, `StreamView.qml`, `Main.qml`. Deleted: `ManualHostDialog.qml`, `PSNLoginDialog.qml`, `RegistDialog.qml` |
@@ -452,6 +453,35 @@ Both are off and only start with their override; what an old store says about th
 
 These library changes are also active in the Android and Switch front-ends, which were not tested.
 
+### 6.1 Network around the stream (`gui/src/networkwatch.cpp`, Windows)
+`NetworkWatch::start()` runs beside the sleep block when a session starts, `stop()` in `teardownSession()`. Everything
+happens on a low-priority thread of its own; neither call waits for it. At the end of the app it is waited for, about
+as long as one ping, at most 1 s.
+- **Wi-Fi mode:** asks every connected Wi-Fi adapter for media streaming mode and no background scans
+  (`WlanSetInterface`), as Moonlight does with the first of the two. It is a known remedy for stalls from periodic scans, **not a
+  proven fix here**: on the PC it was tried on, the round trip to the router was the same with and without it.
+  - Windows documents both modes as on while at least one client asks for them, and off again when the adapter
+    disconnects. So closing the handle ends them (checked with a second client: back within 0.3 s), also after a crash,
+    and the request is repeated every 30 s.
+  - Without background scans a laptop that is carried around may stay on a far access point for longer.
+  - `wlanapi.dll` is loaded at run time, because some editions of Windows lack it. Never query the current connection,
+    networks or a scan: Windows 11 asks the player for the location permission then.
+  - Log, when it changes: `[wifi] streaming mode on, background scans off`, or why not.
+- **Router ping:** five times a second to the router the stream meets first, every 5 s
+  `[wifi] router_rtt_ms p50= p95= max= lost= n= link=wifi|cable|mobile`. With Tailscale or another tunnel that is the
+  router of the network under it, never the tunnel (`OuterAdapter`).
+  - Reading it: high p95 and max together with late frames (`[netframe] gap_ms`) means the Wi-Fi here holds packets
+    back. Low while the frames come in bursts means the cause is further away: the internet line, Tailscale, or the
+    console's side.
+  - `lost` is no answer within 0.3 to 0.5 s, because Windows rounds the time limit. `lost` equal to `n` all the time is a
+    router that does not answer pings. Whole milliseconds, measured by Windows and not by the thread.
+- **Tailscale path:** for a console reached over Tailscale, `tailscale.exe status --json` 10 s after the start and then
+  every 30 s, with 3 s to answer. Logged when it changes: `[route] tailscale direct`, `relay <region code>`,
+  `relay peer` (another device of the network) or `unknown (why)`. `TailscalePathTo` finds the device by its address or
+  its longest subnet route. After two checks in a row with a relay the player gets one notice per session; one check is
+  not enough, because Tailscale starts through a relay and goes direct within seconds.
+- Not tried in a real stream over Tailscale: the notice and the relay lines come from made-up answers.
+
 ---
 
 ## 7. Adaptive bitrate and Home/Away (`gui/src/adaptivebitrate.cpp`, `gui/src/qmlbackend.cpp`)
@@ -527,6 +557,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_EXP_CC_MS` | congestion report interval, 10..1000 ms | 200 | `lib/src/congestioncontrol.c` |
 | `CHIAKI_EXP_REORDER_LEGACY` | `1` = old in-order queue with a 16 ms hold | off | `lib/src/takion.c` |
 | `CHIAKI_EXP_DUMP_ES` | `1` = dump the elementary stream to the temp directory | off | `lib/src/videoreceiver.c` |
+| `CHIAKI_EXP_WIFI_MODE` | `0` = do not ask Windows for the Wi-Fi streaming mode (section 6.1) | on | `gui/src/networkwatch.cpp` |
+| `CHIAKI_EXP_NET_WATCH` | `0` = no router ping and no check of the Tailscale path (section 6.1) | on | `gui/src/networkwatch.cpp` |
 | `CHIAKI_EXP_PACING` | frame pacer on (non-zero) or off | on | `Settings::GetEffectiveFramePacing` |
 | `CHIAKI_EXP_PACER_HOLD_US` | fixed jitter hold, 0..20000 us | 0 (adaptive) | `GetEffectivePacerHoldUs`, `framepacer.cpp` |
 | `CHIAKI_EXP_PACER_LEGACY` | `1` = the pacer's rules before 2026-12-23 (section 1.2) | off | `framepacer.cpp` |
@@ -710,7 +742,7 @@ is starting. The app restarts without the `stream` command it may have been star
 | `CHIAKI_RENDER_SELFTEST=1` with `CHIAKI_TEST_STORE=1` | Shows grey video frames with uneven gaps for 11 s, changes the overlay meanwhile, and counts the pictures drawn: one per video frame, and the overlay must still be seen. Ends with exit code 0 or 1. `scripts/dev.ps1 test` runs it as `render-count`, last and alone; it opens a window and needs a GPU, so CI does not run it | `startRenderSelfTest` in `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, the router ping numbers and the answers of Tailscale, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
@@ -765,6 +797,7 @@ Players share their logs, so these rules hold at every level:
 | `[kbm]` | `kbminput.cpp`, `streamsession.cpp` |
 | `[bt-haptics]` | `dualsensebthaptics.cpp`, `streamsession.cpp` |
 | `[power]` | `systemdinhibit.cpp` |
+| `[wifi]` `[route]` | `networkwatch.cpp` |
 | `[pipeline]` | `pipelinestats.h` |
 | `[netquality]` | `streamconnection.c`, `congestioncontrol.c`, `ctrl.c`, `videoreceiver.c` (SPS) |
 | `[netframe]` `[qp]` `[esdump]` | `lib/src/videoreceiver.c` |

@@ -32,6 +32,7 @@
 #endif
 
 class SystemdInhibit;
+class NetworkWatch;
 #ifdef Q_OS_MACOS
     class MacWakeSleep;
 #elif defined(Q_OS_WINDOWS)
@@ -478,6 +479,7 @@ private:
     void abrFirstFrame();
     void abrTick();
     SystemdInhibit *sleep_inhibit = {};
+    NetworkWatch *network_watch = {};
 #ifdef Q_OS_MACOS
     MacWakeSleep *mac_wake_sleep = {};
 #elif defined(Q_OS_WINDOWS)

@@ -15,6 +15,7 @@
 #include "playererror.h"
 #include "playertext.h"
 #include "systemdinhibit.h"
+#include "networkwatch.h"
 #include "chiaki/remote/holepunch.h"
 #ifdef Q_OS_MACOS
 #include "macWakeSleep.h"
@@ -504,6 +505,12 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(sleep_inhibit, &SystemdInhibit::sleep, this, &QmlBackend::goToSleep);
     connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::resumeFromSleep);
     connect(ControllerManager::GetInstance(), &ControllerManager::ControllerMoved, sleep_inhibit, &SystemdInhibit::simulateUserActivity);
+    network_watch = new NetworkWatch(this);
+    connect(network_watch, &NetworkWatch::relayed, this, [this]() {
+        emit notice(QStringLiteral("warning"), tr("Tailscale is using a relay"),
+                    tr("There is no direct connection to your console right now, so the game reacts more slowly. "
+                       "Another network on this PC may help."), QString());
+    });
 #ifdef Q_OS_MACOS
     mac_wake_sleep = new MacWakeSleep(this);
     connect(mac_wake_sleep, &MacWakeSleep::wokeUp, this, &QmlBackend::resumeFromSleep);
@@ -761,6 +768,7 @@ void QmlBackend::teardownSession()
     // 1) Stop any new signal deliveries from the session, most importantly the
     //    frame-thread FfmpegFrameAvailable handler.
     session->disconnect();
+    network_watch->stop();
 
     // 2) Drain the frame thread's already-queued lambdas. QMetaObject::invoke
     //    queues this barrier *after* any in-flight FfmpegFrameAvailable call, so
@@ -1546,6 +1554,7 @@ void QmlBackend::startSession(bool emit_session_changed)
     }
 
     sleep_inhibit->inhibit();
+    network_watch->start(session_info.duid.isEmpty() ? session_info.host : QString());
 #ifdef Q_OS_WINDOWS
     // USB/Bluetooth gamepad input does not necessarily reset Windows idle timers.
     // Keep both the system and display awake until teardownSession() on this thread.

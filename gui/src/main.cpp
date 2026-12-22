@@ -25,6 +25,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <playertext.h>
 #include <controllermanager.h>
 #include <discoverymanager.h>
+#include <networkwatch.h>
 #include <qmlmainwindow.h>
 #include <qmlbackend.h>
 #include <appupdater.h>
@@ -179,6 +180,7 @@ int real_main(int argc, char *argv[])
 		ok &= PlayerErrorSelfTest();
 		ok &= DevicePlanSelfTest();
 		ok &= DiscoverySelfTest();
+		ok &= NetworkWatchSelfTest();
 		return ok ? 0 : 1;
 	}
 	if(argc == 2 && QByteArray(argv[1]) == "--check-start")
