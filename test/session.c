@@ -373,10 +373,70 @@ static MunitResult test_should_retry(const MunitParameter params[], void *data)
 			munit_assert_false(chiaki_session_should_retry(phases[j].phase, cases[i].reason, false, 0)); // over PSN
 		}
 	}
+	return MUNIT_OK;
+}
 
-	munit_assert_true(chiaki_session_starts_reconnect_window(false, 1000)); // the first loss, however early
-	munit_assert_false(chiaki_session_starts_reconnect_window(true, 60000)); // comes and goes: no endless attempts
-	munit_assert_true(chiaki_session_starts_reconnect_window(true, 60001));
+static bool retry_after_loss(const ChiakiReconnectWindow *window, ChiakiConnectPhase phase, uint64_t now_ms)
+{
+	return chiaki_session_should_retry(phase, CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST, true, chiaki_reconnect_window_used_ms(window, now_ms));
+}
+
+// When the attempts after a loss end, if there are more losses. A loss is reported after 30 s of silence, or at
+// once if the socket fails.
+static MunitResult test_reconnect_window(const MunitParameter params[], void *data)
+{
+	(void)params; (void)data;
+	const uint64_t start = 1234567, silences[] = { 0, 30000 };
+	for(size_t i = 0; i < sizeof(silences) / sizeof(silences[0]); i++)
+	{
+		const uint64_t silence = silences[i];
+		// Good for good_ms after a reconnect that took 5 s
+		for(uint64_t good_ms = 0; good_ms <= 70000; good_ms += 5000)
+		{
+			munit_logf(MUNIT_LOG_INFO, "good for %u ms, silent for %u ms", (unsigned int)good_ms, (unsigned int)silence);
+			ChiakiReconnectWindow window = { 0 };
+			uint64_t now = start;
+			chiaki_reconnect_window_connected(&window, now);
+			now += 1000 + silence;
+			chiaki_reconnect_window_lost(&window, now, silence); // the first loss, however early
+			munit_assert_true(retry_after_loss(&window, CHIAKI_CONNECT_PHASE_RUNNING, now));
+			munit_assert_true(retry_after_loss(&window, CHIAKI_CONNECT_PHASE_AGAIN, now + 44999));
+			munit_assert_false(retry_after_loss(&window, CHIAKI_CONNECT_PHASE_AGAIN, now + 45000));
+
+			now += 5000;
+			chiaki_reconnect_window_connected(&window, now);
+			now += good_ms + silence;
+			chiaki_reconnect_window_lost(&window, now, silence);
+			munit_assert_true(retry_after_loss(&window, CHIAKI_CONNECT_PHASE_RUNNING, now));
+			const uint64_t left = good_ms > 60000 ? 45000 : 40000;
+			munit_assert_true(retry_after_loss(&window, CHIAKI_CONNECT_PHASE_AGAIN, now + left - 1));
+			munit_assert_false(retry_after_loss(&window, CHIAKI_CONNECT_PHASE_AGAIN, now + left));
+		}
+
+		// Comes and goes: no endless attempts, however long the console was heard in between
+		ChiakiReconnectWindow window = { 0 };
+		uint64_t now = start;
+		chiaki_reconnect_window_connected(&window, now);
+		int losses = 0;
+		while(true)
+		{
+			now += (losses ? 60000 : 1) + silence;
+			chiaki_reconnect_window_lost(&window, now, silence);
+			losses++;
+			if(!retry_after_loss(&window, CHIAKI_CONNECT_PHASE_RUNNING, now))
+				break;
+			munit_assert_int(losses, <=, 15);
+			now += 3000; // the shortest time to connect again
+			chiaki_reconnect_window_connected(&window, now);
+		}
+		munit_assert_int(losses, ==, 16);
+
+		// A millisecond more, and the connection was good
+		chiaki_reconnect_window_connected(&window, now);
+		now += 60001 + silence;
+		chiaki_reconnect_window_lost(&window, now, silence);
+		munit_assert_uint64(chiaki_reconnect_window_used_ms(&window, now), ==, 0);
+	}
 	return MUNIT_OK;
 }
 
@@ -707,6 +767,7 @@ MunitTest tests_session[] = {
 	{ "/psn_regist_not_started", test_psn_regist_not_started, NULL, NULL, MUNIT_TEST_OPTION_NONE, regist_step_params },
 	{ "/stream_quit_reason", test_stream_quit_reason, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/should_retry", test_should_retry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/reconnect_window", test_reconnect_window, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_while_connecting", test_cancel_while_connecting, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/cancel_network_test", test_cancel_network_test, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/takion_socket_leftovers", test_takion_socket_leftovers, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

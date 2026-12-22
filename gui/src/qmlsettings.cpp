@@ -2289,7 +2289,7 @@ QVariantMap QmlSettings::chooseSettingsImport()
                                                     QFileDialog::DontUseNativeDialog);
     if(file.isEmpty())
         return {};
-    const bool valid = Settings::IsSettingsExport(file);
+    const bool valid = Settings::CanImport(file);
     const bool keeps_sign_in = valid && Settings::SettingsExportWithoutPrivate(file);
     const QString set = keeps_sign_in ? settings->GetCurrentProfile()
         : valid ? Settings::SettingsExportProfile(file) : QString();

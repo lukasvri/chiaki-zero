@@ -101,7 +101,7 @@ Item {
     function releaseInput() {
         Chiaki.window.releaseInput();
         let item = restoreFocusItems.pop();
-        if (item && item.visible)
+        if (item && item.visible && item.enabled)
             item.forceActiveFocus(Qt.TabFocusReason);
     }
 
@@ -370,7 +370,7 @@ Item {
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontLabel
                 color: Theme.textSubtle
-                text: (Chiaki.settings.audioVideoDisabled & 0x01) ? qsTr("You have disabled audio and video in your settings.\nTo re-enable change Audio/Video to Audio and Video Enabled in the General tab of the settings.") : qsTr("You have disabled video in your settings.\nTo re-enable change Audio/Video to Audio and Video Enabled in the General tab of the settings.")
+                text: (Chiaki.settings.audioVideoDisabled & 0x01) ? qsTr("You have disabled audio and video.\nTurn it on again in Settings > Advanced.") : qsTr("You have disabled video.\nTurn it on again in Settings > Advanced.")
                 visible: audioVideoDisabledTitleLabel.visible
             }
 
@@ -435,7 +435,19 @@ Item {
     function focusErrorButtons() {
         if (!errorTitleLabel.visible)
             return;
+        // What lies over the stream has no use any more and would hide the buttons
+        const fromOtherWindow = separateSessionStopWindow.visible || separateSessionPinWindow.visible;
         menuController.close();
+        sessionStopDialog.close();
+        sessionPinDialog.close();
+        separateSessionStopWindow.visible = false;
+        separateSessionPinWindow.visible = false;
+        if (fromOtherWindow && hostWindow)
+            hostWindow.requestActivate();
+        overlayHost.closeAll();
+        // A dialog gives the input back after its closing animation, and calls this again then
+        if (sessionStopDialogActive || sessionPinDialogActive)
+            return;
         // The error screen needs the keyboard / controller (the session may still be ending).
         if (Chiaki.session)
             view.grabInput(tryAgainButton);
@@ -447,8 +459,10 @@ Item {
     ColumnLayout {
         id: cantDisplayMessage
         anchors.centerIn: parent
-        opacity: Chiaki.window.hasVideo && Chiaki.session && Chiaki.session.cantDisplay ? 1.0 : 0.0
+        readonly property bool wanted: Chiaki.window.hasVideo && Chiaki.session !== null && Chiaki.session.cantDisplay
+        opacity: wanted ? 1.0 : 0.0
         visible: opacity
+        enabled: wanted // a hidden button would keep the focus, and with it the next press meant for the game
         spacing: Theme.space6
 
         Behavior on opacity { NumberAnimation { duration: 250 } }
@@ -639,6 +653,8 @@ Item {
     // ---------------- no data from the console ----------------
     // Always shown, whatever the setting for the network warning says: the picture stands still.
     // The top bar comes down with it (Disconnect); the menu works from the keyboard and the controller.
+    // A settings page keeps the input and holds the overlay for a lost connection back: then this says it, over the page.
+    readonly property bool silentNoticeWanted: connectionStage === "silent" || (connectionStage !== "" && overlayHost.anyOpen)
     component SilentText: Row {
         spacing: Theme.space2
         Image {
@@ -650,7 +666,8 @@ Item {
         }
         Label {
             anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("No data from the console")
+            text: view.connectionStage === "reconnecting" ? qsTr("Connection lost. Reconnecting…")
+                  : view.connectionStage === "lost" ? qsTr("Connection lost") : qsTr("No data from the console")
             font.pixelSize: Theme.fontBody
             font.weight: Theme.weightSemibold
             color: Theme.text
@@ -659,16 +676,17 @@ Item {
 
     Rectangle {
         id: silentNotice
+        parent: overlayHost.anyOpen ? overlayHost : view // Main.qml draws overlayHost over this view
+        z: overlayHost.anyOpen ? 1 : 0
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.top: topBar.bottom
-        anchors.topMargin: Theme.space3
+        y: overlayHost.anyOpen ? Theme.space3 : topBar.y + topBar.height + Theme.space3
         implicitWidth: silentRow.implicitWidth + 2 * Theme.space4
         implicitHeight: silentRow.implicitHeight + 2 * Theme.space2
         radius: height / 2
         color: Theme.alpha(Theme.surface2, 0.92)
         border.width: 1
         border.color: Theme.danger
-        opacity: view.connectionStage === "silent" ? 1.0 : 0.0
+        opacity: view.silentNoticeWanted ? 1.0 : 0.0
         visible: opacity > 0 && !view.useSeparateMenuWindow
         Behavior on opacity { NumberAnimation { duration: Theme.animMed } }
 
@@ -679,6 +697,7 @@ Item {
             SilentText { anchors.verticalCenter: parent.verticalCenter }
             Label {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !overlayHost.anyOpen
                 text: qsTr("Menu: %1").arg(view.menuKeys())
                 font.pixelSize: Theme.fontBody
                 color: Theme.textSubtle
@@ -689,7 +708,7 @@ Item {
     // OpenGL: a small window that never takes the focus from the stream
     Window {
         id: silentNoticeWindow
-        visible: view.useSeparateMenuWindow && view.connectionStage === "silent" && !view.dialogOpen
+        visible: view.useSeparateMenuWindow && view.silentNoticeWanted && !view.dialogOpen
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
         color: "transparent"
         transientParent: view.hostWindow
@@ -861,6 +880,7 @@ Item {
         readonly property bool wanted: view.connectionOverlayWanted && !view.useSeparateMenuWindow
         opacity: wanted ? 1.0 : 0.0
         visible: wanted || opacity > 0
+        enabled: wanted // see cantDisplayMessage
         Behavior on opacity { NumberAnimation { duration: 250 } }
 
         Rectangle {
@@ -922,7 +942,7 @@ Item {
     component StopDialogContent: ColumnLayout {
         id: stopContent
         // Initial focus: rest mode, as before (Cross / Enter puts the PS5 to rest).
-        property alias firstButton: restButton
+        readonly property Item firstButton: restButton.enabled ? restButton : plainButton
         signal chosen(int action)
         signal canceled()
         spacing: Theme.space3
@@ -939,7 +959,8 @@ Item {
             Layout.maximumWidth: 520 * Theme.s
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            text: qsTr("Put the PS5 in rest mode as well?")
+            text: restButton.enabled ? qsTr("Put the PS5 in rest mode as well?")
+                                     : qsTr("The console can't be reached right now, so it can't be put in rest mode.")
             font.pixelSize: Theme.fontLabel
             color: Theme.textSubtle
         }
@@ -955,6 +976,8 @@ Item {
                 kind: "danger"
                 icon.source: "qrc:/icons/power-rest.svg"
                 text: qsTr("Disconnect and put PS5 in rest mode")
+                enabled: view.connectionStage === ""
+                onEnabledChanged: if (!enabled && focus && visible) plainButton.forceActiveFocus(Qt.TabFocusReason)
                 onClicked: stopContent.chosen(1)
             }
             AppButton {
@@ -999,6 +1022,7 @@ Item {
             view.releaseInput();
             sessionStopDialogActive = false;
             view.updateOverlayInteractionActive();
+            view.focusErrorButtons();
             if (closeAction)
                 Chiaki.stopSession(closeAction == 1);
         }
@@ -1142,6 +1166,7 @@ Item {
             view.releaseInput();
             sessionPinDialogActive = false;
             view.updateOverlayInteractionActive();
+            view.focusErrorButtons();
         }
 
         PinDialogContent {

@@ -240,7 +240,7 @@ bool SessionLogSelfTest()
 	check("Discovery Service detected new host with id 0123456789AB", "0123456789AB", "detected new host");
 	check("no console with id mac:0123456789ab", "0123456789ab", "no console");
 	check("Device 0123456789ABCDEF0123456789ABCDEF found", "0123456789ABCDEF", "found");
-	// The app reads why linking failed from these lines (registReasonFromLog)
+	// The app reads why linking failed from these lines (RegistReasonFromLog)
 	check("Regist failed to getaddrinfo on 192.168.1.20", "192.168.1.20", "failed to getaddrinfo");
 	check("Regist timed out waiting for search response", "", "timed out waiting for search response");
 	check("Regist connect failed, error: 10061. Trying next address...", "", "Regist connect failed");

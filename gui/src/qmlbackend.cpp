@@ -345,6 +345,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     , window(window)
 {
     qt_msg_handler = qInstallMessageHandler(msg_handler);
+    updater->setBusyCheck([this]() { return streamRunningOrStarting(); });
 
     const char *uri = "org.streetpea.chiaking";
     qmlRegisterSingletonInstance(uri, 1, 0, "Chiaki", this);
@@ -2303,7 +2304,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             // The player gets plain text; the technical reason is only in the log
             qCWarning(chiakiGui).noquote() << "Session quit:" << chiaki_quit_reason_string(reason)
                                            << "reason from the console:" << (reason_str.isEmpty() ? QStringLiteral("none") : reason_str);
-            const PlayerError why = PlayerErrorForQuit(reason, !session->IsConnecting());
+            const PlayerError why = PlayerErrorForQuit(reason, !session->IsConnecting(), auto_regist_pending);
             emit sessionError(why.title, why.text);
             if (reconnecting_session)
                 reconnectFailed(why.text);
@@ -2311,7 +2312,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                 failConnect(why.text, true);
         } else if (auto_regist_pending) {
             // Linking ended without a result. A player who cancels has cleared this already.
-            failConnect(PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false).text, true);
+            failConnect(PlayerErrorForQuit(CHIAKI_QUIT_REASON_PSN_REGIST_FAILED, false, true).text, true);
         } else if (!auto_regist_running && !reconnecting_session) {
             resetProgress();
         }

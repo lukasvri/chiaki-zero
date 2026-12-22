@@ -70,10 +70,10 @@ jobs:
         shell: pwsh
         run: node test/qml/privacy.test.mjs
 
-      - name: Test what the stream view shows when the connection drops
+      - name: Test the stream view and the notification cards
         env:
           QT_FORCE_STDERR_LOGGING: 1
-        run: qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml
+        run: qmltestrunner -platform offscreen -import test/qml/mock -input test/qml
 
       - name: Run qmllint
         working-directory: gui/src/qml

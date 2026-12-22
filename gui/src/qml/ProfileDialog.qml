@@ -20,7 +20,9 @@ DialogView {
     readonly property string currentName: Chiaki.settings.currentProfile ? Chiaki.settings.currentProfile : "default"
     readonly property string selected: profileList.length > 0 ? profileList[Math.max(0, profileComboBox.currentIndex)] : "default"
     readonly property string newName: profileName.text.trim()
-    readonly property bool newNameValid: newName.length > 0 && newName !== "default"
+    // A slash would make the profile a part of another one in the registry or on disk
+    readonly property bool newNameHasSlash: /[\\\/]/.test(newName)
+    readonly property bool newNameValid: newName.length > 0 && newName !== "default" && !newNameHasSlash
                                          && newName !== "create new profile" && profileList.indexOf(newName) < 0
     readonly property bool canDelete: !creating && selected !== "default" && selected !== currentName
     readonly property bool deleting: canDelete && deleteBox.checked
@@ -121,7 +123,7 @@ DialogView {
                 visible: dialog.creating && dialog.newName.length > 0 && !dialog.newNameValid
                 color: Theme.warning
                 font.pixelSize: Theme.fontBody
-                text: qsTr("That name is already used.")
+                text: dialog.newNameHasSlash ? qsTr("The name can't contain \\ or /.") : qsTr("That name is already used.")
             }
 
             RowLayout {

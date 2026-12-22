@@ -442,6 +442,37 @@ static ChiakiErrorCode ctrl_connect_tcp(ChiakiCtrl *ctrl)
 	return CHIAKI_ERR_SUCCESS;
 }
 
+/**
+ * Handles every complete message in recv_buf and keeps the start of one that is still incomplete.
+ * @return false if a message is too long for the buffer
+ */
+static bool ctrl_handle_recv_buf(ChiakiCtrl *ctrl)
+{
+	while(ctrl->recv_buf_size >= 8)
+	{
+		uint32_t payload_size = *((uint32_t *)ctrl->recv_buf);
+		payload_size = ntohl(payload_size);
+
+		// Checked alone: 8 + payload_size wraps around for sizes near 2^32
+		if(payload_size > sizeof(ctrl->recv_buf) - 8)
+		{
+			CHIAKI_LOGE(ctrl->session->log, "Ctrl buffer overflow!");
+			return false;
+		}
+		if(ctrl->recv_buf_size < 8 + payload_size)
+			break;
+
+		uint16_t msg_type = *((chiaki_unaligned_uint16_t *)(ctrl->recv_buf + 4));
+		msg_type = ntohs(msg_type);
+
+		ctrl_message_received(ctrl, msg_type, ctrl->recv_buf + 8, (size_t)payload_size);
+		ctrl->recv_buf_size -= 8 + payload_size;
+		if(ctrl->recv_buf_size > 0)
+			memmove(ctrl->recv_buf, ctrl->recv_buf + 8 + payload_size, ctrl->recv_buf_size);
+	}
+	return true;
+}
+
 static void *ctrl_thread_func(void *user)
 {
 	ChiakiCtrl *ctrl = user;
@@ -463,32 +494,7 @@ static void *ctrl_thread_func(void *user)
 	uint64_t rudp_error_since_ms = 0; // 0 while receiving cleanly
 	while(true)
 	{
-		bool overflow = false;
-		while(ctrl->recv_buf_size >= 8)
-		{
-			uint32_t payload_size = *((uint32_t *)ctrl->recv_buf);
-			payload_size = ntohl(payload_size);
-
-			if(ctrl->recv_buf_size < 8 + payload_size)
-			{
-				if(8 + payload_size > sizeof(ctrl->recv_buf))
-				{
-					CHIAKI_LOGE(ctrl->session->log, "Ctrl buffer overflow!");
-					overflow = true;
-				}
-				break;
-			}
-
-			uint16_t msg_type = *((chiaki_unaligned_uint16_t *)(ctrl->recv_buf + 4));
-			msg_type = ntohs(msg_type);
-
-			ctrl_message_received(ctrl, msg_type, ctrl->recv_buf + 8, (size_t)payload_size);
-			ctrl->recv_buf_size -= 8 + payload_size;
-			if(ctrl->recv_buf_size > 0)
-				memmove(ctrl->recv_buf, ctrl->recv_buf + 8 + payload_size, ctrl->recv_buf_size);
-		}
-
-		if(overflow)
+		if(!ctrl_handle_recv_buf(ctrl))
 		{
 			ctrl_failed(ctrl, CHIAKI_QUIT_REASON_CTRL_UNKNOWN);
 			break;
@@ -1176,7 +1182,11 @@ static void ctrl_message_received_keyboard_open(ChiakiCtrl *ctrl, uint8_t *paylo
 
 	CtrlKeyboardOpenMessage *msg = (CtrlKeyboardOpenMessage *)payload;
 	msg->text_length = ntohl(msg->text_length);
-	assert(payload_size == sizeof(CtrlKeyboardOpenMessage) + msg->text_length);
+	if(msg->text_length > payload_size - sizeof(CtrlKeyboardOpenMessage))
+	{
+		CHIAKI_LOGE(ctrl->session->log, "Ctrl received keyboard open with a text of %u bytes in a payload of %zu", (unsigned int)msg->text_length, payload_size);
+		return;
+	}
 
 	uint8_t *buffer = msg->text_length > 0 ? malloc((size_t)msg->text_length + 1) : NULL;
 	if(buffer)
@@ -1215,7 +1225,11 @@ static void ctrl_message_received_keyboard_text_change(ChiakiCtrl *ctrl, uint8_t
 
 	CtrlKeyboardTextResponseMessage *msg = (CtrlKeyboardTextResponseMessage *)payload;
 	msg->text_length1 = ntohl(msg->text_length1);
-	assert(payload_size == sizeof(CtrlKeyboardTextResponseMessage) + msg->text_length1);
+	if(msg->text_length1 > payload_size - sizeof(CtrlKeyboardTextResponseMessage))
+	{
+		CHIAKI_LOGE(ctrl->session->log, "Ctrl received keyboard text change with a text of %u bytes in a payload of %zu", (unsigned int)msg->text_length1, payload_size);
+		return;
+	}
 
 	uint8_t *buffer = msg->text_length1 > 0 ? malloc((size_t)msg->text_length1 + 1) : NULL;
 	if(buffer)

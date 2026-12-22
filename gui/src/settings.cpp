@@ -789,6 +789,7 @@ bool Settings::ImportSelfTest()
 				s.SetVulkanStartupPending(true);
 				s.SetIntelVkDecodeFailed(true);
 				s.SetUpdateLastCheck(1234567);
+				s.SetUpdateCheckOnStart(false);
 				s.SetUpdateNotifiedVersion(QStringLiteral("v7.7.7"));
 				s.SetAudioOutDevice(QStringLiteral("TESTHEADSET"));
 				s.SetAudioInDevice(QStringLiteral("TESTMIC"));
@@ -807,7 +808,7 @@ bool Settings::ImportSelfTest()
 					&& host.GetRPRegistKey().startsWith("TESTREGIST") && s.GetManualHosts().size() == 1
 					&& s.GetPsnAuthToken() == QLatin1String("TESTAUTH") && s.GetPsnRefreshToken() == QLatin1String("TESTREFRESH")
 					&& s.GetUpdateRepo() == QLatin1String("test/mine") && s.GetVulkanStartupPending() && s.GetIntelVkDecodeFailed()
-					&& s.GetUpdateLastCheck() == 1234567 && s.GetUpdateNotifiedVersion() == QLatin1String("v7.7.7")
+					&& s.GetUpdateLastCheck() == 1234567 && !s.GetUpdateCheckOnStart() && s.GetUpdateNotifiedVersion() == QLatin1String("v7.7.7")
 					&& s.GetAudioOutDevice() == QLatin1String("TESTHEADSET") && s.GetAudioInDevice() == QLatin1String("TESTMIC")
 					&& s.GetCurrentProfile() == set;
 			};
@@ -825,7 +826,7 @@ bool Settings::ImportSelfTest()
 					&& SettingsExportProfile(file) == set);
 				report("export leaves out what belongs to this PC", !raw(file).contains(QLatin1String("vulkan_startup_pending"))
 					&& !raw(file).contains(QLatin1String("intel_vk_decode_failed")) && !raw(file).contains(QLatin1String("update_last_check"))
-					&& !raw(file).contains(QLatin1String("update_notified_version")));
+					&& !raw(file).contains(QLatin1String("update_notified_version")) && !raw(file).contains(QLatin1String("update_check_on_start")));
 
 				// Over the full export, which must not shine through
 				const bool wrote = s.ExportSettings(file, false);
@@ -862,6 +863,24 @@ bool Settings::ImportSelfTest()
 				const bool ok = s.ImportSettings(evil, &backup);
 				backups.append(backup);
 				report("import does not redirect the updater", ok && Settings((QString())).GetUpdateRepo() == QLatin1String("test/mine"));
+			}
+			{
+				// Inside "Couch" the keys have other names, so this would replace its repository and remove its sign-in
+				Settings s(couch_set);
+				fill(s, couch_set);
+				s.SetCurrentProfile(QString());
+				for(const char *set : { "Couch\\\\settings", "Couch\\nsettings", "\\\\Couch" })
+				{
+					const QString evil = write("inside.ini", QByteArray("[General]\nversion=2\nupdate_repo=evil/repo\n\n[settings]\nthis_profile=") + set + "\n");
+					QString backup;
+					report("file of a set inside another set is refused", IsSettingsExport(evil) && !CanImport(evil)
+						&& !s.ImportSettings(evil, &backup) && backup.isEmpty());
+				}
+				s.SetCurrentProfile(couch_set);
+				report("the other set is untouched", kept(couch_set));
+				report("shared file and odd names", CanImport(write("shared.ini", "[General]\nversion=2\n\n[export]\nwithout_private=true\n\n"
+						"[settings]\nthis_profile=Couch\\\\settings\n"))
+					&& CanImport(write("odd.ini", "[General]\nversion=2\n\n[settings]\nthis_profile=Living room (2) - TV\n")));
 			}
 			{
 				Settings s(couch_set);
@@ -1154,11 +1173,12 @@ static bool IsPrivateKey(const QString &key)
 		"settings/audio_in_device", "settings/audio_out_device" });
 }
 
-// State of this PC and this installation: never exported, never imported
+// State of this PC and this installation, and whether it may ask GitHub for updates: never exported, never imported
 static bool IsPerPcKey(const QString &key)
 {
 	return KeyIn(key, { "settings/vulkan_startup_pending", "settings/vulkan_startup_failures",
-		"settings/update_last_check", "settings/update_notified_version", "settings/intel_vk_decode_failed" });
+		"settings/update_last_check", "settings/update_notified_version", "settings/update_check_on_start",
+		"settings/intel_vk_decode_failed" });
 }
 
 // Decides whose program the updater installs, so a file must not set it
@@ -1252,6 +1272,24 @@ bool Settings::IsSettingsExport(const QString &filepath)
 			&& std::any_of(keys.begin(), keys.end(), [](const QString &k) { return k.startsWith(QLatin1String("settings/")); }));
 }
 
+// The name of the set becomes part of a registry path (a file path elsewhere). With a separator in it, the import
+// would land inside another set.
+static bool IsSetName(const QString &name)
+{
+	return std::none_of(name.begin(), name.end(), [](QChar c) {
+#ifndef Q_OS_WIN
+		if(c == QLatin1Char('/'))
+			return true;
+#endif
+		return c == QLatin1Char('\\') || c.category() == QChar::Other_Control;
+	});
+}
+
+bool Settings::CanImport(const QString &filepath)
+{
+	return IsSettingsExport(filepath) && (SettingsExportWithoutPrivate(filepath) || IsSetName(SettingsExportProfile(filepath)));
+}
+
 QString Settings::SettingsExportProfile(const QString &filepath)
 {
 	return QSettings(filepath, QSettings::IniFormat).value(QStringLiteral("settings/this_profile")).toString();
@@ -1285,9 +1323,9 @@ bool Settings::BackupSettings(QSettings *store, const QString &profile, const QS
 
 bool Settings::ImportSettings(const QString &filepath, QString *backup_path)
 {
-	if(!IsSettingsExport(filepath))
+	if(!CanImport(filepath))
 	{
-		CHIAKI_LOGE(NULL, "Settings import: the file is not a settings export, nothing changed");
+		CHIAKI_LOGE(NULL, "Settings import: the file is not a settings export or names an impossible set, nothing changed");
 		return false;
 	}
 	QSettings settings_backup(filepath, QSettings::IniFormat);

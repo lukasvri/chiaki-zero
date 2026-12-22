@@ -439,8 +439,7 @@ class StreamSession : public QObject
 		QAtomicInteger<bool> mic_active = true;
 		QElapsedTimer connect_timer;
 		// All of the following: GUI thread only
-		QElapsedTimer connected_timer; // since the last connection was made
-		QElapsedTimer reconnect_timer; // since the stream was lost, see chiaki_session_starts_reconnect_window()
+		ChiakiReconnectWindow reconnect_window = {};
 		bool reconnecting = false;
 		// In memory only, for as long as this session exists: a PIN that let the player in is not asked for again
 		// when the connection was lost.

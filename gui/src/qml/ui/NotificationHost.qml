@@ -184,13 +184,9 @@ Item {
         width: host.compact ? Math.min(Math.round(460 * Theme.s), host.width - 2 * Theme.space4)
                             : Math.min(Math.round(440 * Theme.s), host.width - 2 * Theme.space6)
         height: contentHeight
-        anchors {
-            top: host.compact ? parent.top : undefined
-            bottom: host.compact ? undefined : parent.bottom
-            topMargin: Theme.space4
-            // clear of the hint bar of the home screen and the settings pages
-            bottomMargin: Math.round(Theme.barHeight) + Theme.space4
-        }
+        // Not with anchors: switching from top to bottom would leave the list at the top. Below, it stays clear of the
+        // hint bar of the home screen and the settings pages.
+        y: host.compact ? Theme.space4 : host.height - height - Math.round(Theme.barHeight) - Theme.space4
         x: host.compact ? Math.round((host.width - width) / 2) : host.width - width - Theme.space6
         model: cards
 

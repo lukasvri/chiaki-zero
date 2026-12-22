@@ -1590,6 +1590,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
         goto offer_cleanup;
     }
     ConnectionRequest *console_req = console_offer_msg->conn_request;
+    if (!console_req) // the parser allows it, because the answers to a message have none
+    {
+        CHIAKI_LOGE(session->log, "chiaki_holepunch_session_punch_holes: OFFER without a connection request.");
+        err = CHIAKI_ERR_UNKNOWN;
+        goto cleanup;
+    }
     memcpy(session->hashed_id_console, console_req->local_hashed_id, sizeof(session->hashed_id_console));
     session->sid_console = console_req->sid;
 
@@ -5742,6 +5748,7 @@ static ChiakiErrorCode session_message_parse(
             }
             const char *addr_str = json_object_get_string(jobj);
             strncpy(candidate.addr, addr_str, sizeof(candidate.addr));
+            candidate.addr[sizeof(candidate.addr) - 1] = '\0';
 
             json_object_object_get_ex(candidate_json, "mappedAddr", &jobj);
             if (jobj == NULL || !json_object_is_type(jobj, json_type_string))
@@ -5751,6 +5758,7 @@ static ChiakiErrorCode session_message_parse(
             }
             const char *mapped_addr_str = json_object_get_string(jobj);
             strncpy(candidate.addr_mapped, mapped_addr_str, sizeof(candidate.addr_mapped));
+            candidate.addr_mapped[sizeof(candidate.addr_mapped) - 1] = '\0';
 
             json_object_object_get_ex(candidate_json, "port", &jobj);
             if (jobj == NULL || !json_object_is_type(jobj, json_type_int))

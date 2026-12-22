@@ -15,13 +15,17 @@ QtObject {
     // Calls the tests check
     property var stops: [] // the argument of each stopSession()
     property var pins: []  // the argument of each enterPin()
+    property int homes: 0  // calls of sessionGoHome()
     property int grabs: 0  // as grab_input in QmlMainWindow
 
     signal sessionError(string title, string text)
     signal sessionPinDialogRequested()
     signal sessionStopDialogRequested()
+    signal error(string title, string text)
+    signal notice(string level, string title, string text, string action)
 
     function stopSession(sleep) { stops = stops.concat([sleep]); }
+    function sessionGoHome() { homes++; }
     function enterPin(pin) { pins = pins.concat([pin]); }
 
     readonly property QtObject window: QtObject {

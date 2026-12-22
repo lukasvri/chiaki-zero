@@ -1,5 +1,5 @@
 // What StreamView.qml shows when the connection to the console drops, and where the input goes:
-//   qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml
+//   qmltestrunner -platform offscreen -import test/qml/mock -input test/qml
 // The page is the real one; mock/ stands in for the C++ side. Missing icons and settings only give warnings.
 import QtQuick
 import QtQuick.Controls.Material
@@ -15,7 +15,10 @@ Item {
     function showMainView() {}
     Item {
         id: overlayHost
+        anchors.fill: parent
+        z: 1
         property bool anyOpen: false
+        function closeAll() { anyOpen = false; }
     }
 
     Component {
@@ -55,7 +58,9 @@ Item {
             Chiaki.stops = [];
             Chiaki.pins = [];
             Chiaki.grabs = 0;
+            Chiaki.homes = 0;
             Chiaki.window.runtimeRendererBackend = 0;
+            Chiaki.settings.audioVideoDisabled = 0;
             session = sessionComponent.createObject(root);
             Chiaki.session = session;
             stack.push(viewComponent, {}, StackView.Immediate);
@@ -212,6 +217,117 @@ Item {
             compare(Chiaki.grabs, 1);
         }
 
+        // Afterwards the keys belong to the game again, also when the menu was used before
+        function useMenu() {
+            Chiaki.window.menuRequested();
+            tryCompare(view, "menuOpen", true);
+            view.closeMenu();
+            tryCompare(view, "menuOpen", false);
+            compare(Chiaki.grabs, 0);
+        }
+        function pressInGame() {
+            wait(1100);
+            compare(Chiaki.grabs, 0);
+            verify(!["Disconnect", "Cancel", "Go to PS5 home screen"].includes(focused), "still in focus: " + focused);
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Escape);
+            compare(Chiaki.stops, []);
+            compare(Chiaki.homes, 0);
+        }
+        function test_keys_after_outage() {
+            useMenu();
+            session.secondsWithoutData = 8;
+            tryCompare(testCase, "focused", "Disconnect");
+            session.secondsWithoutData = 0;
+            tryVerify(() => !shows("Connection lost"));
+            pressInGame();
+            session.secondsWithoutData = 8; // and once more
+            tryCompare(testCase, "focused", "Disconnect");
+            session.secondsWithoutData = 0;
+            tryVerify(() => !shows("Connection lost"));
+            pressInGame();
+        }
+        function test_keys_after_reconnect() {
+            useMenu();
+            loseConnection();
+            tryCompare(testCase, "focused", "Cancel");
+            session.connected = true;
+            session.reconnecting = false;
+            tryVerify(() => !shows("Connection lost"));
+            pressInGame();
+        }
+        function test_keys_after_blocked_screen() {
+            useMenu();
+            session.cantDisplay = true;
+            tryCompare(testCase, "focused", "Go to PS5 home screen");
+            session.cantDisplay = false;
+            tryVerify(() => !shows("can't be displayed"));
+            pressInGame();
+        }
+
+        // The stream ends for good while something is open over it: the error screen gets the input
+        function test_error_closes_what_is_open_data() {
+            return [{ tag: "pin", open: () => Chiaki.sessionPinDialogRequested() },
+                    { tag: "disconnect", open: () => view.askDisconnect() },
+                    { tag: "page", open: () => overlayHost.anyOpen = true },
+                    { tag: "pin, OpenGL", opengl: true, open: () => Chiaki.sessionPinDialogRequested() },
+                    { tag: "disconnect, OpenGL", opengl: true, open: () => view.askDisconnect() }];
+        }
+        function test_error_closes_what_is_open(data) {
+            if (data.opengl)
+                useOpenGl();
+            data.open();
+            tryVerify(() => view.dialogOpen || overlayHost.anyOpen);
+            wait(300); // the dialog has the focus now
+            Chiaki.sessionError("Connection lost", "Try again");
+            Chiaki.session = null;
+            tryVerify(() => !view.dialogOpen && !overlayHost.anyOpen);
+            tryCompare(testCase, "focused", "Try again");
+            wait(500);
+            compare(focused, "Try again");
+            compare(Chiaki.stops, []);
+        }
+
+        // A settings page keeps the input, so the overlay waits, but the player still reads what is going on
+        function test_notice_over_page() {
+            overlayHost.anyOpen = true;
+            session.secondsWithoutData = 3;
+            tryVerify(() => shows("No data from the console", overlayHost));
+            session.secondsWithoutData = 8;
+            wait(300);
+            verify(shows("Connection lost", overlayHost));
+            verify(!shows("Connection lost"));
+            compare(Chiaki.grabs, 0);
+            loseConnection();
+            wait(300);
+            verify(shows("Reconnecting", overlayHost));
+            overlayHost.anyOpen = false;
+            tryVerify(() => shows("Reconnecting"));
+            tryVerify(() => !shows("Reconnecting", overlayHost));
+        }
+
+        // The console would not hear the command, so the dialog must not offer it
+        function test_no_rest_mode_while_lost() {
+            view.askDisconnect();
+            tryCompare(testCase, "focused", "Disconnect and put PS5 in rest mode");
+            session.secondsWithoutData = 8;
+            tryCompare(testCase, "focused", "Disconnect, keep PS5 on");
+            loseConnection();
+            for (let i = 0; i < 4; ++i) { // around the other two buttons
+                keyClick(Qt.Key_Up);
+                verify(focused === "Cancel" || focused === "Disconnect, keep PS5 on", focused);
+            }
+            compare(focused, "Disconnect, keep PS5 on");
+            keyClick(Qt.Key_Return);
+            tryCompare(Chiaki, "stops", [false]);
+        }
+
+        function test_video_off_names_the_page() {
+            Chiaki.settings.audioVideoDisabled = 2;
+            tryVerify(() => shows("Settings > Advanced"));
+            verify(!shows("General tab"));
+        }
+
         // OpenGL draws no QML over the video, so there the same texts are in windows of their own
         function openWindows(text) {
             const windows = [];
@@ -220,12 +336,15 @@ Item {
                     windows.push(object);
             return windows;
         }
-        function test_opengl_windows() {
+        function useOpenGl() {
             stack.clear(StackView.Immediate);
             wait(0); // the first view is deleted now
             Chiaki.window.runtimeRendererBackend = 1;
             stack.push(viewComponent, {}, StackView.Immediate);
             view = stack.currentItem;
+        }
+        function test_opengl_windows() {
+            useOpenGl();
 
             session.secondsWithoutData = 3;
             compare(openWindows("No data from the console").length, 1);

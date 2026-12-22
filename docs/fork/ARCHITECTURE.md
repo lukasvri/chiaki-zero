@@ -343,8 +343,9 @@ The renderer re-applies the preset after a profile switch or import.
   3 s for 45 s (`chiaki_session_should_retry` in `session.h` decides, also for the first connection, which gets 20 s).
   Never after the console ended the stream itself, and never over PSN, where hole punching would have to start anew.
   - A connection that breaks again within 60 s shares the window of the loss before it, so a stream that comes and
-    goes ends after a while. When the window is over, the session quits with `STREAM_CONNECTION_LOST`; what the last
-    attempt failed with is in the log.
+    goes ends after a while. Only the time without a connection uses up the window (`ChiakiReconnectWindow`), not the
+    30 s of silence before a loss is reported. When the window is over, the session quits with
+    `STREAM_CONNECTION_LOST`; what the last attempt failed with is in the log.
   - `StreamSession` stays the same object: window, decoder, last picture and session log are kept. `connected` is
     false and `reconnecting` true meanwhile. Connecting, quitting and the PIN are handled on the GUI thread, in the
     order of the library's events, so Cancel, closing the window and sleep only need `Stop()`.
@@ -504,7 +505,8 @@ These library changes are also active in the Android and Switch front-ends, whic
   From 8 s "Connection lost" covers the last picture and takes the input. Neither depends on the setting for the
   network warning, both go away when data comes again, and the connection stays up until the library gives up
   after 30 s. While the session then connects again (section 6), the same overlay says "Reconnecting" and its button
-  "Cancel". A dialog for the login PIN takes its place. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
+  "Cancel". A dialog for the login PIN takes its place. Over an open settings page it is only the notice, which then
+  says the same. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
   `stream/ConnectionState.js`. OpenGL shows both as separate windows.
 - **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
   `Privacy.onlineId()`, and a console name through `PlayerVisibleName()`, because a console without a name
@@ -520,7 +522,10 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **Import of a marked file** goes into the settings set in use, which keeps its own private keys. A file without
   the mark replaces the set it came from and switches to it. Both write a backup first.
 - **Never taken from a file:** `settings/update_repo`, because it decides whose program the updater installs.
-- **Never exported or imported:** the state of this PC (`IsPerPcKey`). Add new keys of that kind there.
+- **Never exported or imported:** the state of this PC and whether it looks for updates (`IsPerPcKey`). Add new keys
+  of that kind there.
+- **Refused** (`Settings::CanImport`): a file of a set with a backslash or control character in its name. In the
+  registry it would be a place inside another set, where none of these lists apply.
 - Versions up to 2.2.0 don't know the mark: importing such a file there clears consoles and sign-in, with a backup.
 
 ### 9.2 Updates
@@ -565,6 +570,9 @@ notice per version. It never downloads.
   fails, only the log and the About page say so.
 - `settings/update_check_on_start` (default on) switches it off.
 
+**Streams come first:** a stream that starts ends a running download, and the files are not replaced while one runs or
+is starting. The app restarts without the `stream` command it may have been started with (`UpdateRestartArguments`).
+
 ### 9.3 Installer
 `scripts/chiaki-zero.iss` (Inno Setup 6.7.1) makes `Chiaki-Zero-Setup.exe` from the same folder as the zip.
 - It installs for one user in `%LOCALAPPDATA%\Programs\Chiaki-Zero` without an administrator, because the updater has to
@@ -602,7 +610,7 @@ notice per version. It never downloads.
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
-| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml/tst_streamview.qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops. Missing icons and settings only give warnings | `test/qml/` |
+| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops or the stream ends; and where the real `NotificationHost.qml` puts its cards. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
 | Dummy stream: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 
@@ -632,9 +640,11 @@ Players share their logs, so these rules hold at every level and with "Sanitize 
 - Control messages are dumped only for the types in `ctrl_message_payload_loggable` (`lib/src/ctrl.c`); others, and all
   RUDP and stream messages, are logged as type and size.
 - `chiaki_log` checks its arguments like `printf`, and text from elsewhere as the format is a build error.
+- Names of audio devices are not written, because headsets are often named after their owner: only whether it was the
+  selected or the default device.
 - `SanitizeLogMessage` (`gui/src/sessionlog.cpp`) takes addresses and ids out of single lines on top of that, for the
   session log, the registration log and the PSN console list, unless "Sanitize logs" is off.
-- `registReasonFromLog` (`gui/src/qmlbackend.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
+- `RegistReasonFromLog` (`gui/src/playererror.cpp`) reads why linking failed from the log texts of `regist.c`. Keep them.
 - `/chiaki/log/sources` fails for a new hexdump in `lib/src` and for a PSN message logged without `chiaki_log_json`.
 - Still open: `lib/src/takion.c` dumps packets it could not check or did not expect.
 
