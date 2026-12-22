@@ -607,6 +607,17 @@ void QmlSettings::setWifiDroppedNotif(const uint percent)
     emit wifiDroppedNotifChanged();
 }
 
+bool QmlSettings::useTailscale() const
+{
+    return settings->GetUseTailscale();
+}
+
+void QmlSettings::setUseTailscale(bool use)
+{
+    settings->SetUseTailscale(use);
+    emit useTailscaleChanged();
+}
+
 bool QmlSettings::portGuessingEnabled() const
 {
     return settings->GetPortGuessingEnabled();
@@ -1008,6 +1019,7 @@ void QmlSettings::refreshAllKeys()
     emit audioOutDeviceChanged();
     emit audioInDeviceChanged();
     emit wifiDroppedNotifChanged();
+    emit useTailscaleChanged();
     emit portGuessingEnabledChanged();
     emit decoderChanged();
     emit useZeroCopyChanged();

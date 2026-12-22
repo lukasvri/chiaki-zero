@@ -65,14 +65,14 @@ Pane {
         return {
             hostId: h.id || "",
             name: h.name || "",
-            address: h.address || "",
+            address: h.viaPsn ? "" : h.address || "", // the card shows the way Play takes
             ps5: !!h.ps5,
             hostState: h.state || "unknown",
             app: h.app || "",
             discovered: !!h.discovered,
             manual: !!h.manual,
             registered: !!h.registered,
-            psnOnly: !!h.psnOnly,
+            psnOnly: !!h.psnOnly || !!h.viaPsn,
             duid: h.duid || "",
             mac: h.mac || "",
             canWake: !!h.canWake,

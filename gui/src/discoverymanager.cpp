@@ -3,6 +3,7 @@
 #include <discoverymanager.h>
 #include <exception.h>
 #include <settings.h>
+#include <chiaki/time.h>
 
 #include <cstring>
 
@@ -65,6 +66,7 @@ void DiscoveryManager::SetActive(bool active)
 
 	if(active)
 	{
+		broadcast_answers.SearchOn(chiaki_time_now_monotonic_ms());
 		if(!service_active)
 		{
 			ChiakiDiscoveryServiceOptions options = {};
@@ -261,8 +263,8 @@ void DiscoveryManager::SetActive(bool active)
 		qDeleteAll(manual_services);
 		manual_services.clear();
 
-		hosts = {};
-		emit HostsUpdated();
+		DiscoveryServiceHosts({});
+		broadcast_answers.SearchOff(chiaki_time_now_monotonic_ms());
 	}
 
 }
@@ -318,8 +320,19 @@ const QList<DiscoveryHost> DiscoveryManager::GetHosts() const
 	return ret;
 }
 
+bool DiscoveryManager::AnsweredBroadcast(const HostMAC &mac) const
+{
+	for(const auto &host : hosts)
+		if(host.GetHostMAC() == mac)
+			return true;
+	return broadcast_answers.Recent(mac, chiaki_time_now_monotonic_ms());
+}
+
 void DiscoveryManager::DiscoveryServiceHosts(QList<DiscoveryHost> hosts)
 {
+	// Only changes come here, so those of the old list were heard until now
+	for(const auto &host : std::as_const(this->hosts))
+		broadcast_answers.Heard(host.GetHostMAC(), chiaki_time_now_monotonic_ms());
 	this->hosts = std::move(hosts);
 	emit HostsUpdated();
 }
@@ -454,6 +467,24 @@ class DiscoveryManagerPrivate
 			QMetaObject::invokeMethod(discovery_manager, "DiscoveryServiceHosts", Qt::ConnectionType::QueuedConnection, Q_ARG(QList<DiscoveryHost>, hosts));
 		}
 
+		// For the self-test: a console that answers, to a broadcast or at a saved address
+		static void Answer(DiscoveryManager *discovery_manager, const HostMAC &mac, bool broadcast)
+		{
+			DiscoveryHost host = {};
+			host.host_id = mac.ToString();
+			host.host_addr = mac.ToString();
+			if(broadcast)
+			{
+				DiscoveryServiceHosts(discovery_manager, { host });
+				return;
+			}
+			ManualService *s = new ManualService;
+			s->manager = discovery_manager;
+			s->discovered = true;
+			s->discovery_host = host;
+			discovery_manager->manual_services[host.host_addr] = s;
+		}
+
 		static void DiscoveryServiceManualHost(DiscoveryManager *discovery_manager)
 		{
 			QMetaObject::invokeMethod(discovery_manager, &DiscoveryManager::HostsUpdated);
@@ -533,6 +564,26 @@ bool DiscoverySelfTest()
 		return false;
 	}
 	DiscoveryManager manager;
+	const uint8_t mac_home[6] = { 1, 2, 3, 4, 5, 6 }, mac_away[6] = { 1, 2, 3, 4, 5, 7 };
+	const HostMAC home(mac_home), away(mac_away);
+	DiscoveryManagerPrivate::Answer(&manager, home, true);
+	DiscoveryManagerPrivate::Answer(&manager, away, false);
+	QCoreApplication::processEvents();
+	report("only an answer to a broadcast counts as at home", manager.GetHosts().size() == 2
+		&& manager.AnsweredBroadcast(home) && !manager.AnsweredBroadcast(away));
+	DiscoveryManagerPrivate::DiscoveryServiceHosts(&manager, {});
+	QCoreApplication::processEvents();
+	report("still at home when an answer is missing", manager.GetHosts().size() == 1 && manager.AnsweredBroadcast(home));
+	{
+		const uint64_t MIN = 60 * 1000;
+		BroadcastAnswers a;
+		a.Heard(home, 5 * MIN);
+		report("not at home a minute later", a.Recent(home, 6 * MIN - 1) && !a.Recent(home, 6 * MIN + 1) && !a.Recent(away, 5 * MIN));
+		a.SearchOff(5 * MIN + 10000); // a stream of an hour
+		report("still at home after a stream", a.Recent(home, 65 * MIN));
+		a.SearchOn(65 * MIN);
+		report("the search after a stream decides", a.Recent(home, 65 * MIN + 49000) && !a.Recent(home, 65 * MIN + 51000));
+	}
 	int answers = 0;
 	bool found = false;
 	QObject::connect(&manager, &DiscoveryManager::ProbeFinished, [&](const QString &, bool probe_found, const DiscoveryHost &) {

@@ -106,7 +106,7 @@ function streamProfile(sys, loc) {
                      : "" };
     }
     return { value: "recommended", text: qsTranslate("SystemAdvice", "Recommended"),
-             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps takes advantage of fast fiber over Tailscale. On a slower network, adaptive bitrate makes the next stream ask for less.") };
+             reason: qsTranslate("SystemAdvice", "Up to 50 Mbps makes use of a fast internet connection. On a slower network, adaptive bitrate makes the next stream ask for less.") };
 }
 
 // Settings > Picture > Match display refresh rate (Windows only).

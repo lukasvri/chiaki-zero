@@ -243,6 +243,7 @@ static bool frame_can_use_direct_render(const AVFrame *frame, bool use_opengl_re
 #define PSN_DEVICES_TRIES 2
 #define MAX_PSN_RECONNECT_TRIES 6
 #define PSN_INTERNET_WAIT_SECONDS 5
+#define PSN_LIST_WAIT_SECONDS 10
 #define WAKEUP_PSN_IGNORE_SECONDS 10
 #define WAKEUP_WAIT_SECONDS 25
 // A wakeup is one UDP packet, so it is resent this often while a session waits for the console to wake
@@ -390,6 +391,7 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     });
     // Host names that are addresses follow streamer mode at once
     connect(settings_qml, &QmlSettings::streamerModeChanged, this, &QmlBackend::hostsChanged);
+    connect(settings_qml, &QmlSettings::useTailscaleChanged, this, &QmlBackend::hostsChanged);
     connect(settings_qml, &QmlSettings::pictureFiltersChanged, window, &QmlMainWindow::updatePictureFilters);
     // Debounced in the window, the hook is rebuilt on the render thread
     connect(settings_qml, &QmlSettings::upscaleSharpnessChanged, window, &QmlMainWindow::updateUpscaleSharpness);
@@ -451,6 +453,13 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(play_after_timer, &QTimer::timeout, this, [this]() {
         if (play_after_id.isEmpty())
             return;
+        const DisplayServer server = displayServerById(play_after_id);
+        if (waitsForPsnList(server) && !session && !active_regist) {
+            qCWarning(chiakiGui) << "Still no list of consoles from PSN, using the address";
+            play_after_id.clear();
+            connectToServer(server, server.discovery_host.host_name);
+            return;
+        }
         qCWarning(chiakiGui) << "Linked console" << play_after_id << "did not show up within 30 s, not starting the stream";
         play_after_id.clear();
         failConnect(tr("The console was linked, but it could not be found to start playing. Try Play on its card."), true);
@@ -1194,7 +1203,18 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
 QVariantList QmlBackend::hosts() const
 {
     QVariantList out;
-    buildDisplayServers(&out);
+    const auto servers = buildDisplayServers(&out);
+    for (int i = 0; i < servers.size(); i++) {
+        const DisplayServer &server = servers.at(i);
+        const bool via_psn = !server.psn_only && automaticServer(server).psn_only;
+        QVariantMap m = out.at(i).toMap();
+        m["viaPsn"] = via_psn;
+        // A saved Tailscale address that does not answer is of no use next to the PSN card of the same console
+        if (via_psn && !server.discovered && std::any_of(servers.begin(), servers.end(), [&server](const DisplayServer &other) {
+                return other.psn_only && other.psn_host.GetName() == server.registered_host.GetServerNickname(); }))
+            m["display"] = false;
+        out[i] = m;
+    }
     return out;
 }
 
@@ -1371,7 +1391,7 @@ void QmlBackend::abrTick()
             }
         } else {
             // Automatic picked Home because the host is a private IP; a sustained remote round trip (>= 10 ms)
-            // from 5 to 35 s suggests a VPN or Tailscale subnet route. Only a hint: the session keeps its profile.
+            // from 5 to 35 s suggests a VPN. Only a hint: the session keeps its profile.
             if (!(rtt >= 10.0)) {
                 location_hint_watch = false;
             } else if (abr_ticks >= 35) {
@@ -1379,9 +1399,9 @@ void QmlBackend::abrTick()
                 const QString today = QDate::currentDate().toString(Qt::ISODate);
                 if (settings->GetLocationHintDate() != today) {
                     settings->SetLocationHintDate(today);
-                    qCInfo(chiakiGui).noquote() << QStringLiteral("[location] round trip >= 10 ms on private IP for 30 s (last=%1 ms): likely VPN/Tailscale, showing the Away hint")
+                    qCInfo(chiakiGui).noquote() << QStringLiteral("[location] round trip >= 10 ms on private IP for 30 s (last=%1 ms): likely a VPN, showing the Away hint")
                                                        .arg(rtt, 0, 'f', 1);
-                    emit locationHint(tr("This private address has a remote round trip (~%1 ms), which usually means Tailscale or a VPN. "
+                    emit locationHint(tr("This private address has a remote round trip (~%1 ms), which usually means a VPN. "
                                          "Switch to Away in Settings > Stream > Choose Home or Away to enable Away settings and adaptive bitrate.")
                                           .arg(qRound(rtt)));
                 }
@@ -3001,10 +3021,12 @@ void QmlBackend::tryPlayAfter()
         }
         return;
     }
+    if (waitsForPsnList(server))
+        return;
     const QString id = play_after_id;
     play_after_id.clear();
     play_after_timer->stop();
-    qCInfo(chiakiGui) << "Linked console" << id << "is ready, starting the stream";
+    qCInfo(chiakiGui) << "Console" << id << "is ready, starting the stream";
     connectToHostId(id);
     applyDiscoveryState();
 }
@@ -3052,7 +3074,7 @@ void QmlBackend::setWebEngineHints(QQuickWebEngineProfile *profile)
 
 void QmlBackend::connectToHost(int index, QString nickname)
 {
-    const DisplayServer server = displayServerAt(index);
+    const DisplayServer server = automaticServer(displayServerAt(index));
     if (!server.valid) {
         qCWarning(chiakiGui) << "connectToHost: no console at index" << index;
         return;
@@ -3062,14 +3084,98 @@ void QmlBackend::connectToHost(int index, QString nickname)
 
 void QmlBackend::connectToHostId(const QString &id)
 {
-    const DisplayServer server = displayServerById(id);
-    if (!server.valid) {
+    const DisplayServer card = displayServerById(id);
+    if (!card.valid) {
         qCWarning(chiakiGui) << "connectToHostId: the console is not in the list";
         emit notice(QStringLiteral("error"), tr("Console not found"),
                     tr("That console is no longer in the list. Wait for the list to refresh and try again."), QString());
         return;
     }
+    if (!session && waitsForPsnList(card)) {
+        current_host_id = id;
+        current_host_name = displayNameOf(card);
+        current_host_ps5 = card.IsPS5();
+        startPlayAfter(id);
+        play_after_timer->start(PSN_LIST_WAIT_SECONDS * 1000);
+        setProgress(QStringLiteral("psnRefreshingToken"));
+        emit showPsnView();
+        return;
+    }
+    const DisplayServer server = automaticServer(card);
     connectToServer(server, server.discovered ? server.discovery_host.host_name : QString());
+}
+
+bool QmlBackend::atHome(const DisplayServer &server) const
+{
+    return server.registered && discovery_manager.AnsweredBroadcast(server.registered_host.GetServerMAC());
+}
+
+QString QmlBackend::psnRoute(const QString &id) const
+{
+    if (!psnSignedIn())
+        return QStringLiteral("signIn");
+    return displayServerVia(id, QStringLiteral("psn")).valid ? QStringLiteral("ready") : QStringLiteral("missing");
+}
+
+static QString AddressKind(const QString &address)
+{
+    return Settings::RouteKind(address, Settings::RouteSource(address));
+}
+
+QmlBackend::DisplayServer QmlBackend::automaticServer(const DisplayServer &card) const
+{
+    if (!card.valid || !card.registered)
+        return card;
+    const bool at_home = atHome(card);
+    if (card.psn_only || card.GetHostAddr().isEmpty()) {
+        const DisplayServer again = at_home ? lastAddressServer(card) : DisplayServer();
+        return again.valid ? again : card;
+    }
+    const QString kind = AddressKind(card.GetHostAddr());
+    if (Settings::AutomaticRoute(at_home, kind, psnRoute(card.id), settings->GetUseTailscale()) != QLatin1String("psn"))
+        return card;
+    // A forwarded port that answers as well is as good as ever
+    for (const auto &other : buildDisplayServers(nullptr)) {
+        if (other.discovered && other.id == card.id && AddressKind(other.GetHostAddr()) != QLatin1String("tailscale"))
+            return other;
+    }
+    DisplayServer server = displayServerVia(card.id, QStringLiteral("psn"));
+    server.route.clear(); // not the player's choice: Try again decides anew
+    return server;
+}
+
+QmlBackend::DisplayServer QmlBackend::lastAddressServer(const DisplayServer &card) const
+{
+    if (!card.registered || card.id != last_connect_id || last_connect_address.isEmpty())
+        return {};
+    DisplayServer again;
+    again.valid = true;
+    again.registered = true;
+    again.registered_host = card.registered_host;
+    again.manual_host = ManualHost(-1, last_connect_address, true, card.registered_host.GetServerMAC());
+    again.id = card.id;
+    return again;
+}
+
+// Play would go over PSN if the account has the console
+bool QmlBackend::prefersPsn(const DisplayServer &card) const
+{
+    return card.valid && card.registered && !card.psn_only && psnSignedIn()
+        && Settings::AutomaticRoute(atHome(card), AddressKind(card.GetHostAddr()), QStringLiteral("ready"),
+                                    settings->GetUseTailscale()) == QLatin1String("psn");
+}
+
+// and whether it has it is not known yet
+bool QmlBackend::waitsForPsnList(const DisplayServer &card) const
+{
+    return !psn_devices_updated_at.isValid() && (psn_devices_loading || psn_token_refreshing) && prefersPsn(card);
+}
+
+QString QmlBackend::tailscaleHostId() const
+{
+    if (session || reconnecting_session || last_connect_id.isEmpty() || !last_connect_address.isEmpty())
+        return QString();
+    return displayServerVia(last_connect_id, QStringLiteral("tailscale")).valid ? last_connect_id : QString();
 }
 
 // The console with this id, reached over the chosen route; not valid when that route doesn't lead to it.
@@ -3111,8 +3217,22 @@ QmlBackend::DisplayServer QmlBackend::displayServerVia(const QString &id, const 
         server.route = route;
         return server;
     }
+    if (route == QLatin1String("tailscale")) {
+        // Only while the console answers this way
+        if (atHome(server))
+            return {};
+        for (const auto &other : buildDisplayServers(nullptr)) {
+            if (!other.discovered || !other.registered || other.registered_host.GetServerMAC() != server.registered_host.GetServerMAC()
+                || AddressKind(other.GetHostAddr()) != QLatin1String("tailscale"))
+                continue;
+            server = other;
+            server.route = route;
+            return server;
+        }
+        return {};
+    }
     if (server.psn_only || server.GetHostAddr().isEmpty()) {
-        // The card is the PSN one: find a saved address of the same console, a Tailscale one first.
+        // The card is the PSN one: find a saved address of the same console, a Tailscale one first if it is wanted.
         const HostMAC mac = server.registered_host.GetServerMAC();
         DisplayServer found;
         if (mac.GetValue() != 0) {
@@ -3120,11 +3240,10 @@ QmlBackend::DisplayServer QmlBackend::displayServerVia(const QString &id, const 
             for (const auto &other : servers) {
                 if (!other.registered || other.psn_only || other.registered_host.GetServerMAC() != mac)
                     continue;
-                const QString address = other.GetHostAddr();
-                const bool tailscale = Settings::RouteKind(address, Settings::RouteSource(address)) == QLatin1String("tailscale");
-                if (!found.valid || tailscale)
+                const bool preferred = (AddressKind(other.GetHostAddr()) == QLatin1String("tailscale")) == settings->GetUseTailscale();
+                if (!found.valid || preferred)
                     found = other;
-                if (tailscale)
+                if (preferred)
                     break;
             }
         }
@@ -3146,18 +3265,15 @@ static QString TailscaleApp()
 
 QVariantMap QmlBackend::connectRoutes(const QString &id) const
 {
-    QVariantMap m{{"psn", QString()}, {"address", QString()}, {"tailscale", QString()}};
+    QVariantMap m{{"psn", QString()}, {"address", QString()}, {"tailscale", QString()}, {"useTailscale", settings->GetUseTailscale()}};
     const DisplayServer server = displayServerById(id);
     if (!server.valid || !server.registered)
         return m;
-    if (!psnSignedIn())
-        m["psn"] = QStringLiteral("signIn");
-    else
-        m["psn"] = displayServerVia(id, QStringLiteral("psn")).valid ? QStringLiteral("ready") : QStringLiteral("missing");
+    m["psn"] = psnRoute(id);
     const DisplayServer direct = displayServerVia(id, QStringLiteral("address"));
     if (direct.valid && !direct.GetHostAddr().isEmpty())
     {
-        const QString kind = Settings::RouteKind(direct.GetHostAddr(), Settings::RouteSource(direct.GetHostAddr()));
+        const QString kind = direct.discovered && atHome(direct) ? QStringLiteral("lan") : AddressKind(direct.GetHostAddr());
         // A private address may belong to another network, unless the console answers there.
         m["address"] = kind == QLatin1String("lan") && !direct.discovered ? QStringLiteral("saved") : kind;
     }
@@ -3184,14 +3300,9 @@ void QmlBackend::connectToHostVia(const QString &id, const QString &route)
         return;
     }
     const DisplayServer card = displayServerById(id);
-    if (route == QLatin1String("address") && card.registered && id == last_connect_id && !last_connect_address.isEmpty()) {
-        // Try again right after a lost stream: the search has not found the console again yet, but its address is known.
-        DisplayServer again;
-        again.valid = true;
-        again.registered = true;
-        again.registered_host = card.registered_host;
-        again.manual_host = ManualHost(-1, last_connect_address, true, card.registered_host.GetServerMAC());
-        again.id = id;
+    DisplayServer again = route != QLatin1String("psn") ? lastAddressServer(card) : DisplayServer();
+    if (again.valid) {
+        // Try again right after a lost stream
         again.route = route;
         connectToServer(again, QString());
         return;
@@ -4065,6 +4176,9 @@ void QmlBackend::updateDiscoveryHosts()
         for (int i = 0; i < hosts_count; ++i) {
             if (discovery_manager.GetHosts().at(i).GetHostMAC() != auto_connect_mac)
                 continue;
+            // Over Tailscale: the timer gives the home network and the list from PSN time to answer
+            if (psn_auto_connect_timer->isActive() && prefersPsn(displayServerAt(i)))
+                break;
             psn_auto_connect_timer->stop();
             connectToHost(i, discovery_manager.GetHosts().at(i).host_name);
             break;
@@ -4262,11 +4376,13 @@ void QmlBackend::refreshAuth(bool from_ui)
     auto unauthorized = std::make_shared<bool>(false);
     auto ok = std::make_shared<bool>(false);
     PSNToken *psnToken = new PSNToken(settings, this);
+    psn_token_refreshing = true;
     connect(psnToken, &PSNToken::PSNTokenError, this, [error_text](const QString &error) { *error_text = error; });
     connect(psnToken, &PSNToken::UnauthorizedError, this, [unauthorized]() { *unauthorized = true; });
     connect(psnToken, &PSNToken::PSNTokenSuccess, this, [ok]() { *ok = true; });
     connect(psnToken, &PSNToken::Finished, this, [this, psnToken, error_text, unauthorized, ok, from_ui]() {
         psnToken->deleteLater();
+        psn_token_refreshing = false;
         if (*ok) {
             qCInfo(chiakiGui) << "PSN Remote Connection Tokens Refreshed.";
             emit settings_qml->psnAuthTokenChanged();
@@ -4280,6 +4396,7 @@ void QmlBackend::refreshAuth(bool from_ui)
             return;
         }
         qCWarning(chiakiGui) << "Could not refresh token. Automatic PSN Connection Unavailable!" << *error_text;
+        QTimer::singleShot(0, this, &QmlBackend::tryPlayAfter); // it may wait for the list
         if (*unauthorized) {
             handlePsnCredsExpired(); // shows its own notice
             return;
@@ -4792,10 +4909,12 @@ void QmlBackend::setupPsnTimers()
                 return;
             for (const auto &server : buildDisplayServers(nullptr))
             {
-                if (server.psn_only && server.psn_host.GetName() == auto_connect_nickname)
+                if ((server.psn_only && server.psn_host.GetName() == auto_connect_nickname)
+                    || (server.discovered && server.discovery_host.GetHostMAC() == auto_connect_mac))
                 {
-                    qCInfo(chiakiGui) << "Auto-connecting to" << auto_connect_nickname << "over PSN";
-                    connectToServer(server, QString());
+                    const DisplayServer to = automaticServer(server);
+                    qCInfo(chiakiGui) << "Auto-connecting to" << auto_connect_nickname << (to.psn_only ? "over PSN" : "at its address");
+                    connectToServer(to, to.discovery_host.host_name);
                     return;
                 }
             }

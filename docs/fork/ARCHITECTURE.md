@@ -437,9 +437,22 @@ Both are off and only start with their override; what an old store says about th
 - **`lib/src/ctrl.c`:** logs the RP-Server-Type bytes at verbose level.
 - **`lib/src/takion.c`:** SO_RCVBUF is best effort (4 MB, halved on failure); logs
   `[netquality] socket rcvbuf requested=N effective=M`.
-- **Choosing the route:** Play uses the address when the console answers, else PSN. The card menu also offers both
-  (`ui/RouteText.js`, `QmlBackend::connectRoutes` / `connectToHostVia`), because a console that answers over Tailscale
-  hides its PSN card. Try again keeps the chosen route. Nothing is stored.
+- **Choosing the route:** `Settings::AutomaticRoute` decides, `QmlBackend::automaticServer` carries it out. Play uses the
+  address when the console answers, except over Tailscale: then it uses PSN, if the player is signed in and the account
+  has the console. Why: on the one evening both were measured, the detour through a home PC on Wi-Fi gave 23 % late
+  frames, PSN 0.5 %. A forwarded port is used as before.
+  - **At home** means that the console answered a broadcast on this network (`DiscoveryManager::AnsweredBroadcast`), now
+    or within the last minute of searching. The address does not tell: on a PC with Tailscale, a `/32` route to the
+    console makes `RouteKind` say "tailscale" although the console is in the same room. Never PSN then, also not for
+    Try again right after a stream, before the search has found the console again.
+  - `settings/use_tailscale` (Settings > Advanced, off) brings back Tailscale as the first choice, and its rows in the
+    card menu. While it is off, no page mentions Tailscale; `routetext.test.mjs` checks that. Two exceptions: the stream
+    panel names the way a running stream takes, and after a failure over PSN the error screen offers Tailscale when the
+    console answers that way (`tailscaleHostId`).
+  - The card menu also offers the ways by name (`ui/RouteText.js`, `connectRoutes` / `connectToHostVia`). Try again keeps
+    a chosen way and decides anew otherwise.
+  - Play waits up to 10 s for the console list from PSN when it is still loading, and auto-connect gives the home network
+    and PSN 5 s before it uses a Tailscale address.
 - **PSN connect** (ported from other forks):
   - `lib/src/session.c`: over PSN, waits for the control Login success instead of a 10 s Session-ID
     timeout. If the RUDP connection or the registration cannot be started, the session quits at once with
@@ -619,7 +632,7 @@ as long as one ping, at most 1 s.
 - **Pages** (`gui/src/qml/settings/`): StreamPage (Home/Away profiles; advanced fold with frame rate, bitrate,
   adaptive bitrate, codec, resolution, the Wi-Fi warning, sleep, and PS4 resolution when a PS4 is linked), PicturePage (Picture filters,
   sharpness, window mode, HDR brightness when an HDR codec is chosen, statistics; advanced fold with refresh
-  matching and vsync), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (interface size, port
+  matching and vsync), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (interface size, Tailscale, port
   guessing, renderer, decoder, zero copy), ConsolesPage, AccountPage, AboutPage.
 - **Shared components** (`gui/src/qml/ui/`): Theme, SettingRow (`overrideKey`), SettingCard,
   ExpertSection (extra settings are folded, not deleted; row ids stay stable), SegmentedControl,
@@ -751,11 +764,12 @@ is starting. The app restarts without the `stream` command it may have been star
 | `CHIAKI_RENDER_SELFTEST=1` with `CHIAKI_TEST_STORE=1` | Shows grey video frames with uneven gaps for 11 s, changes the overlay meanwhile, and counts the pictures drawn: one per video frame, and the overlay must still be seen. Ends with exit code 0 or 1. `scripts/dev.ps1 test` runs it as `render-count`, last and alone; it opens a window and needs a GPU, so CI does not run it | `startRenderSelfTest` in `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, the router ping numbers, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, the way Play takes, a console search that cannot start, what counts as at home, the router ping numbers, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
+| `node test/qml/routetext.test.mjs` | The rows for PSN and the address in the menu of a console, and that no page mentions Tailscale | `test/qml/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
-| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops or the stream ends; and where the real `NotificationHost.qml` puts its cards. Missing icons and settings only give warnings | `test/qml/` |
+| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops or the stream ends; what the real `ConnectOverlay.qml` offers after a failure; and where the real `NotificationHost.qml` puts its cards. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
 | Dummy stream, with `CHIAKI_TEST_STORE=1`: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 

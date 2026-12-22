@@ -10,11 +10,14 @@ QtObject {
     property var controllers: []
     property bool lastInputFromController: false
     property var connectProgress: ({})
+    property string tailscaleHostId: ""
+    property bool autoConnect: false
     readonly property var caps: ({ modifierLabel: "Ctrl", kbmPlay: true })
 
     // Calls the tests check
     property var stops: [] // the argument of each stopSession()
     property var pins: []  // the argument of each enterPin()
+    property var connects: [] // the arguments of each connectToHostVia(), "retry" for retryLastConnect()
     property int homes: 0  // calls of sessionGoHome()
     property int grabs: 0  // as grab_input in QmlMainWindow
 
@@ -25,6 +28,8 @@ QtObject {
     signal notice(string level, string title, string text, string action)
 
     function stopSession(sleep) { stops = stops.concat([sleep]); }
+    function connectToHostVia(id, route) { connects = connects.concat([id + " " + route]); }
+    function retryLastConnect() { connects = connects.concat(["retry"]); }
     function sessionGoHome() { homes++; }
     function enterPin(pin) { pins = pins.concat([pin]); }
 

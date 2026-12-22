@@ -75,6 +75,22 @@ SettingsPage {
         title: qsTr("Network tuning")
 
         SettingRow {
+            rowId: "useTailscale"
+            title: qsTr("Use Tailscale when away")
+            help: qsTr("For players who have set up Tailscale at home. Play then uses it instead of PlayStation Network, and the menu of your console shows it. At home nothing changes.")
+            applies: "next"
+            value: Chiaki.settings.useTailscale
+            defaultValue: false
+            defaultText: qsTr("Off")
+            recommendedValue: false
+            recommendedText: qsTr("leave at default (%1)").arg(qsTr("Off"))
+            onResetRequested: Chiaki.settings.useTailscale = false
+            Toggle {
+                checked: Chiaki.settings.useTailscale
+                onToggled: Chiaki.settings.useTailscale = checked
+            }
+        }
+        SettingRow {
             rowId: "portGuessingEnabled"
             title: qsTr("Force STUN port guessing")
             help: qsTr("Tries many ports to get through strict routers; turn on only if playing over the internet fails to connect.")

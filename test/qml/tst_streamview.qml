@@ -287,6 +287,27 @@ Item {
             compare(Chiaki.stops, []);
         }
 
+        // PSN did not work, but the console answers over Tailscale: one more button
+        function test_error_offers_tailscale() {
+            Chiaki.connects = [];
+            Chiaki.sessionError("Connection lost", "Try again");
+            Chiaki.session = null;
+            tryCompare(testCase, "focused", "Try again");
+            verify(!shows("Tailscale"));
+            Chiaki.tailscaleHostId = "mac:1"; // found a moment later
+            verify(shows("Play over Tailscale"));
+            compare(focused, "Try again");
+            keyClick(Qt.Key_Right);
+            compare(focused, "Play over Tailscale");
+            keyClick(Qt.Key_Right);
+            compare(focused, "Back");
+            keyClick(Qt.Key_Left);
+            keyClick(Qt.Key_Return);
+            compare(Chiaki.connects, ["mac:1 tailscale"]);
+            Chiaki.tailscaleHostId = ""; // gone again
+            compare(focused, "Try again");
+        }
+
         // A settings page keeps the input, so the overlay waits, but the player still reads what is going on
         function test_notice_over_page() {
             overlayHost.anyOpen = true;

@@ -121,6 +121,8 @@ class QmlBackend : public QObject
     Q_PROPERTY(QDateTime psnDevicesUpdatedAt READ psnDevicesUpdatedAt NOTIFY psnDevicesChanged)
     Q_PROPERTY(QVariantMap connectProgress READ connectProgress NOTIFY connectProgressChanged)
     Q_PROPERTY(bool reconnecting READ reconnecting NOTIFY reconnectingChanged)
+    // The console of the last connect over PSN, when it answers over Tailscale now: a way in after a failure. Else empty.
+    Q_PROPERTY(QString tailscaleHostId READ tailscaleHostId NOTIFY hostsChanged)
     Q_PROPERTY(bool psnSignedIn READ psnSignedIn NOTIFY psnTokenChanged)
     Q_PROPERTY(QString psnOnlineId READ psnOnlineId NOTIFY psnTokenChanged)
     Q_PROPERTY(QString psnSignInStage READ psnSignInStage NOTIFY psnSignInStateChanged)
@@ -174,6 +176,7 @@ public:
     QDateTime psnDevicesUpdatedAt() const { return psn_devices_updated_at; }
     QVariantMap connectProgress() const { return connect_progress; }
     bool reconnecting() const { return reconnecting_session; }
+    QString tailscaleHostId() const;
     bool psnSignedIn() const;
     QString psnOnlineId() const;
     QString psnSignInStage() const { return psn_signin_stage; }
@@ -272,9 +275,9 @@ public:
 
     // ---- UI overhaul (U3) ----
     Q_INVOKABLE void connectToHostId(const QString &id);
-    // The ways to reach a linked console: { psn, address, tailscale }, see ui/RouteText.js
+    // The ways to reach a linked console: { psn, address, tailscale, useTailscale }, see ui/RouteText.js
     Q_INVOKABLE QVariantMap connectRoutes(const QString &id) const;
-    // Like connectToHostId, but over the chosen route: "psn" or "address"
+    // Like connectToHostId, but over the chosen route: "psn", "address" or "tailscale"
     Q_INVOKABLE void connectToHostVia(const QString &id, const QString &route);
     Q_INVOKABLE void openTailscale();
     Q_INVOKABLE bool wakeUpHostId(const QString &id);
@@ -383,7 +386,7 @@ private:
         bool psn_only = false;
         bool display = true;
         QString id;
-        QString route; // chosen by the player: "psn" or "address", empty = automatic
+        QString route; // chosen by the player: "psn", "address" or "tailscale", empty = automatic
 
         QString GetHostAddr() const { return discovered ? discovery_host.host_addr : manual_host.GetHost(); }
         bool IsPS5() const { return discovered ? discovery_host.ps5 :
@@ -402,6 +405,14 @@ private:
     DisplayServer displayServerAt(int index) const;
     DisplayServer displayServerById(const QString &id) const;
     DisplayServer displayServerVia(const QString &id, const QString &route) const;
+    // The way Play takes to the console of this card (Settings::AutomaticRoute)
+    DisplayServer automaticServer(const DisplayServer &card) const;
+    // The address of the last connect, right after it: the search has not found the console again yet
+    DisplayServer lastAddressServer(const DisplayServer &card) const;
+    bool atHome(const DisplayServer &server) const;
+    QString psnRoute(const QString &id) const;
+    bool prefersPsn(const DisplayServer &card) const;
+    bool waitsForPsnList(const DisplayServer &card) const;
     QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
@@ -538,6 +549,7 @@ private:
     // ---- UI overhaul (U3) state ----
     QVariantList psn_devices_raw;               // every PS5 on the account (duid, name, ps5, remotePlayEnabled)
     bool psn_devices_loading = false;
+    bool psn_token_refreshing = false;          // refreshAuth() runs; the devices are loaded after it
     QDateTime psn_devices_updated_at;
     bool psn_hosts_refresh_again = false;       // a refresh was requested while one was running
     QVariantMap connect_progress;

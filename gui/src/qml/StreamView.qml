@@ -210,6 +210,11 @@ Item {
         root.showMainView();
         Chiaki.retryLastConnect();
     }
+    function playOverTailscale() {
+        const id = Chiaki.tailscaleHostId;
+        root.showMainView();
+        Chiaki.connectToHostVia(id, "tailscale");
+    }
     function menuKeys() {
         const keys = ["F1", view.mod + "+O"];
         const combo = Chiaki.settings.stringForStreamMenuShortcut();
@@ -391,8 +396,21 @@ Item {
                     glyph: Chiaki.controllers.length ? "confirm" : ""
                     text: qsTr("Try again")
                     Layout.preferredWidth: 200 * Theme.s
-                    KeyNavigation.right: errorBackButton
+                    KeyNavigation.right: errorTailscaleButton.visible ? errorTailscaleButton : errorBackButton
                     onClicked: view.tryAgain()
+                }
+                // PSN did not work, and the console answers this way right now
+                AppButton {
+                    id: errorTailscaleButton
+                    kind: "secondary"
+                    visible: Chiaki.tailscaleHostId !== ""
+                    glyph: Chiaki.controllers.length && activeFocus ? "confirm" : ""
+                    text: qsTr("Play over Tailscale")
+                    Layout.preferredWidth: 240 * Theme.s
+                    KeyNavigation.left: tryAgainButton
+                    KeyNavigation.right: errorBackButton
+                    onVisibleChanged: if (!visible && activeFocus) tryAgainButton.forceActiveFocus(Qt.TabFocusReason)
+                    onClicked: view.playOverTailscale()
                 }
                 AppButton {
                     id: errorBackButton
@@ -400,7 +418,7 @@ Item {
                     glyph: Chiaki.controllers.length ? "back" : ""
                     text: qsTr("Back")
                     Layout.preferredWidth: 200 * Theme.s
-                    KeyNavigation.left: tryAgainButton
+                    KeyNavigation.left: errorTailscaleButton.visible ? errorTailscaleButton : tryAgainButton
                     onClicked: view.backToHome()
                 }
             }
