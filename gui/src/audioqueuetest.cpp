@@ -237,6 +237,30 @@ void Play(const Trace &trace, AudioQueue::Mode mode, bool uneven_device, Result 
 	result.seconds += (trace.back() - start) / 1000.0;
 }
 
+// Muted for a second while a gap is being filled. The largest step when the sound comes back
+int StepAfterMute()
+{
+	const std::vector<int16_t> chord = Chord();
+	AudioQueue queue;
+	queue.Open(AudioQueue::Mode::Adaptive, 2, kRate);
+	int16_t out[kFrame * 2], last = 0;
+	int step = 0;
+	for (int i = 0; i < 400; i++) {
+		const int64_t now_us = (i + 1) * 10000;
+		if (i < 200 || i >= 302)
+			queue.Push(now_us, &chord[(i % 100) * kFrame * 2], kFrame);
+		else if (i >= 202)
+			queue.Pause();
+		queue.Pull(out, kFrame);
+		for (int k = 0; k < kFrame; k++) {
+			if (i >= 302)
+				step = std::max(step, std::abs(out[2 * k] - last));
+			last = out[2 * k];
+		}
+	}
+	return step;
+}
+
 } // namespace
 
 bool AudioQueueSelfTest()
@@ -304,5 +328,6 @@ bool AudioQueueSelfTest()
 		play("detour", {DetourTrace()}, false, r);
 		check("detour: no worse", r[1].dropouts <= r[0].dropouts && r[1].silent_ms <= r[0].silent_ms);
 	}
+	check("muted during a gap: no click", StepAfterMute() < 500);
 	return all;
 }

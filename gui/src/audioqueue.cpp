@@ -324,8 +324,11 @@ void AudioQueue::Pull(int16_t *out, size_t frames)
 	if (!frames)
 		return;
 	memset(out, 0, frames * channels * sizeof(int16_t));
-	if (!pushed) // nothing is expected
+	const size_t limit = static_cast<size_t>(kFillMs * per_ms);
+	if (!pushed) { // nothing is expected, and what comes next starts from silence
+		filled = limit;
 		return;
+	}
 	if (!filled) {
 		stats.starved++;
 		if (mode == Mode::Adaptive)
@@ -337,7 +340,6 @@ void AudioQueue::Pull(int16_t *out, size_t frames)
 		return;
 	}
 	Fill(out, frames, filled);
-	const size_t limit = static_cast<size_t>(kFillMs * per_ms);
 	const size_t sound = filled < limit && !period.empty() ? std::min(frames, limit - filled) : 0;
 	stats.filled_ms += sound / per_ms;
 	stats.silent_ms += (frames - sound) / per_ms;

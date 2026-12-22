@@ -207,7 +207,7 @@ class StreamSession : public QObject
 	// A left click in the picture captures the mouse now (mouse aim available, "capture on click" on,
 	// and a game key was used in this session or no game controller is connected; decision D2)
 	Q_PROPERTY(bool clickToCapture READ ClickToCapture NOTIFY ClickToCaptureChanged)
-	// {queueMs, targetMs, safetyMs, starves, lowLatency}, updated every second
+	// {queueMs, targetMs, starves, lowLatency}, updated every second
 	Q_PROPERTY(QVariantMap audioStats READ GetAudioStats NOTIFY AudioStatsChanged)
 	// The PS5 asked for text input (needs the setting ps5KeyboardTyping at session start)
 	Q_PROPERTY(bool ps5KeyboardOpen READ Ps5KeyboardOpen NOTIFY ps5KeyboardOpenChanged)
