@@ -195,7 +195,8 @@ static const int route_interval_ms = 30000;
 static const int route_timeout_ms = 3000;
 
 // Wi-Fi without scans for other networks while one object of this exists and Ask() was called. A scan leaves the
-// channel, and packets wait meanwhile. Moonlight does the same (enterLowLatencyMode in moonlight-common-c).
+// channel, and packets wait meanwhile. Moonlight asks for the streaming mode too, but leaves the scans alone
+// (enterLowLatencyMode in moonlight-common-c).
 // Windows keeps both modes per client ("enabled if at least one client enables it") and only while the adapter stays
 // connected, so closing the handle ends them and a new connection needs them again.
 // Never ask for the current connection, networks or a scan here: that needs the location permission, and Windows 11
@@ -443,7 +444,7 @@ void NetworkWatchThread::run()
 		}
 		if(diagnosis && clock.elapsed() >= next_log)
 		{
-			next_log += log_interval_ms;
+			next_log = clock.elapsed() + log_interval_ms; // not one line per missed window after a sleep
 			if(!rtts.empty() || lost)
 				Log(QStringLiteral("[wifi] router_rtt_ms %1 link=%2").arg(RouterRttText(std::move(rtts), lost),
 					LinkName(outer.link)));
