@@ -852,6 +852,25 @@ static MunitResult test_console_comes_back(const MunitParameter params[], void *
 	return MUNIT_OK;
 }
 
+/** The console gave up during an outage, and says so when the network is back. Nobody ended the stream on purpose. */
+static MunitResult test_console_gave_up_during_outage(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	ChiakiStreamConnection *stream_connection = &f->client.session.stream_connection;
+	client_wait_connected(&f->client);
+	atomic_store(&f->console.silent, true);
+	sleep_ms(6500);
+	atomic_store(&f->console.silent, false);
+	atomic_store(&f->console.send_disconnect, true);
+	munit_assert_true(client_wait_done(&f->client, END_TIMEOUT_MS));
+	munit_assert_int(f->client.result, ==, CHIAKI_ERR_DISCONNECTED);
+	munit_assert_string_equal(stream_connection->remote_disconnect_reason, "Server shutting down");
+	munit_assert_int(chiaki_quit_reason_from_stream_connection(f->client.result, stream_connection), ==,
+		CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST);
+	return MUNIT_OK;
+}
+
 /** The same before STREAMINFO: the client must not wait for a message that cannot come. */
 static MunitResult test_console_vanishes_before_streaminfo(const MunitParameter params[], void *data)
 {
@@ -1080,6 +1099,7 @@ MunitTest tests_stream_connection[] = {
 	{ "/console_sends_wrong_mac", test_console_sends_wrong_mac, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_only_acks", test_console_only_acks, setup_lost_after_2s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_comes_back", test_console_comes_back, setup_lost_after_10s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/console_gave_up_during_outage", test_console_gave_up_during_outage, setup_lost_after_10s, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/console_refuses_handshake", test_console_refuses_handshake, setup_refuse, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lost_data", test_lost_data, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lost_data_burst", test_lost_data_burst, setup_streaming, fixture_tear_down, MUNIT_TEST_OPTION_NONE, NULL },

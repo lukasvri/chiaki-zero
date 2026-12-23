@@ -181,6 +181,8 @@ CHIAKI_EXPORT ChiakiQuitReason chiaki_quit_reason_from_stream_connection(ChiakiE
 		case CHIAKI_ERR_CANCELED:
 			return CHIAKI_QUIT_REASON_STOPPED;
 		case CHIAKI_ERR_DISCONNECTED:
+			if(stream_connection->lost)
+				return CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST;
 			return strcmp(stream_connection->remote_disconnect_reason, "Server shutting down") == 0
 				? CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN
 				: CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED;

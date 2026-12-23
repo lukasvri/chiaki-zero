@@ -85,10 +85,12 @@ typedef struct chiaki_stream_connection_t
 	bool takion_disconnected;
 	/**
 	 * The stream was running and ended because nothing came from the console for lost_after_ms, or because Takion
-	 * failed, not because one side ended it.
+	 * failed, or because the console had given up during an outage, not because one side ended it.
 	 */
 	bool lost;
 	uint32_t lost_after_ms;
+	uint64_t alive_ms; // when the running stream last saw packets come in, checked every second. 0 before it runs
+	uint64_t outage_end_ms; // when they came again after half of lost_after_ms or more. 0 if that never happened
 	/**
 	 * See chiaki_stream_connection_get_silence_ms()
 	 */

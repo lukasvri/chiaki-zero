@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 // Adaptive. Chosen with the simulation in audioqueuetest.cpp, see docs/fork/ARCHITECTURE.md section 4.
 static constexpr double kWindowUs = 3e6; // for the fastest frame and the usual lateness
 static constexpr double kPeakWindowUs = 45e6; // stalls are remembered this long
+static constexpr double kLonePeakUs = 10e6; // but one that did not come again only this long
+static constexpr double kApartUs = 2e6; // peaks closer than this are the same stall
 static constexpr double kUsual = 0.97; // share of the frames that should be in time without any filling
 static constexpr double kStallFillMs = 25; // of the worst stall, this much is left to the filling
 static constexpr double kSpareMs = 4;
@@ -149,9 +152,11 @@ AudioQueue::Step AudioQueue::DecideAdaptive(int64_t now_us, double queued_ms, do
 		peaks.back().second = std::max(peaks.back().second, late_ms);
 	while (peaks.front().first < now_us - kPeakWindowUs)
 		peaks.pop_front();
+	const auto worst = *std::max_element(peaks.begin(), peaks.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
 	double peak_ms = 0.0;
 	for (const auto &x : peaks)
-		peak_ms = std::max(peak_ms, x.second);
+		if (now_us - x.first <= kLonePeakUs || std::abs(x.first - worst.first) >= kApartUs)
+			peak_ms = std::max(peak_ms, x.second);
 
 	// The device takes a whole period at once. When it ran dry although this frame was in time, it takes them less
 	// evenly than that, and needs more.

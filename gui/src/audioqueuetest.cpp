@@ -174,6 +174,25 @@ Trace PsnTrace(uint64_t seed)
 	return out;
 }
 
+// Like the session over the home Wi-Fi of 2026-12-23: the frames come three at a time every 30 ms, and once a minute
+// everything stops for 100-190 ms
+Trace HomeWifiTrace(uint64_t seed)
+{
+	Random r{seed};
+	Trace out;
+	double next = 5000.0 + 20000.0 * r.Uniform(), until = 0.0;
+	for (int i = 0; i < 24000; i++) {
+		const double sent = (i / 3) * 3 * kFrameMs;
+		if (sent >= next) {
+			until = next + 100.0 + 90.0 * r.Uniform();
+			next = until + 45000.0 + r.Exponential(15000.0);
+		}
+		const double at = std::max(sent, until) + r.Exponential(2.5);
+		out.push_back(out.empty() ? at : std::max(at, out.back() + 0.3 + r.Exponential(0.9)));
+	}
+	return out;
+}
+
 // The way there gets 150 ms longer for half a minute, and shorter again
 Trace DetourTrace()
 {
@@ -336,12 +355,19 @@ bool AudioQueueSelfTest()
 		{"rare stalls", {RareStallTrace(1), RareStallTrace(2), RareStallTrace(3)}, false},
 		{"uneven device", {CalmTrace(5, 0.0)}, true},
 		{"over PSN", {PsnTrace(1), PsnTrace(2), PsnTrace(3)}, false},
+		{"home Wi-Fi", {HomeWifiTrace(1), HomeWifiTrace(2), HomeWifiTrace(3)}, false},
 	};
 	for (const auto &o : others) {
 		Result r[2];
 		play(o.name, o.traces, o.uneven_device, r);
 		check((std::string(o.name) + ": no worse").c_str(), r[1].Average() <= r[0].Average() + 1.0
 			&& r[1].dropouts <= r[0].dropouts && r[1].silent_ms <= r[0].silent_ms && r[1].largest_step < 500);
+	}
+	{
+		// One hiccup a minute must not cost delay for the whole minute
+		Result r[2];
+		play("home Wi-Fi", {HomeWifiTrace(4), HomeWifiTrace(5), HomeWifiTrace(6)}, false, r);
+		check("home Wi-Fi: half the delay", r[1].Average() <= 0.5 * r[0].Average());
 	}
 	{
 		Result r[2];

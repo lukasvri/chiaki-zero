@@ -391,6 +391,8 @@ private:
         QString id;
         QString route; // chosen by the player: "psn", "address" or "tailscale", empty = automatic
 
+        // Linked, and there is a way to it. displayServerById also finds a console that only the settings know.
+        bool CanPlay() const { return valid && registered && (psn_only || !GetHostAddr().isEmpty()); }
         QString GetHostAddr() const { return discovered ? discovery_host.host_addr : manual_host.GetHost(); }
         bool IsPS5() const { return discovered ? discovery_host.ps5 :
             (registered ? chiaki_target_is_ps5(registered_host.GetTarget()) : (psn_only ? psn_host.IsPS5() : true)); }

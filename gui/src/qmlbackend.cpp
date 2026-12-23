@@ -454,8 +454,8 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
         if (play_after_id.isEmpty())
             return;
         const DisplayServer server = displayServerById(play_after_id);
-        if (waitsForPsnList(server) && !session && !active_regist) {
-            qCWarning(chiakiGui) << "Still no list of consoles from PSN, using the address";
+        if (server.CanPlay() && !session && !active_regist) {
+            qCWarning(chiakiGui) << "Not waiting any longer for the best way to the console, using" << (server.psn_only ? "PSN" : "the address");
             play_after_id.clear();
             connectToServer(server, server.discovery_host.host_name);
             return;
@@ -1037,6 +1037,7 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
     // Hidden-host housekeeping is applied after the list is built (it emits change signals).
     QList<HostMAC> unhide_registered;
     QList<HiddenHost> rename_hidden;
+    QList<ManualHost> link_manual;
 
     auto entry_for = [](const DisplayServer &server) {
         QVariantMap m;
@@ -1085,6 +1086,11 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
                 discovered_manual_hosts.append(manual_host);
                 if (server.manual_host.GetID() < 0)
                     server.manual_host = manual_host;
+            } else if (!manual_host.GetRegistered() && manual_host.GetHost() == host.host_addr && !hidden) {
+                // The same console, saved before it was linked: one card is enough
+                discovered_manual_hosts.append(manual_host);
+                if (server.registered)
+                    link_manual.append(ManualHost(manual_host.GetID(), manual_host.GetHost(), true, host_mac));
             }
         }
         if (!server.registered) {
@@ -1188,9 +1194,9 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
         out.append(server);
     }
 
-    if (entries && (!unhide_registered.isEmpty() || !rename_hidden.isEmpty())) {
+    if (entries && (!unhide_registered.isEmpty() || !rename_hidden.isEmpty() || !link_manual.isEmpty())) {
         Settings *s = settings;
-        QTimer::singleShot(0, const_cast<QmlBackend *>(this), [this, s, unhide_registered, rename_hidden]() {
+        QTimer::singleShot(0, const_cast<QmlBackend *>(this), [this, s, unhide_registered, rename_hidden, link_manual]() {
             if (s != settings)
                 return; // profile switched meanwhile
             for (const auto &mac : unhide_registered)
@@ -1199,6 +1205,8 @@ QList<QmlBackend::DisplayServer> QmlBackend::buildDisplayServers(QVariantList *e
                 settings->RemoveHiddenHost(hidden_host.GetMAC());
                 settings->AddHiddenHost(hidden_host);
             }
+            for (const auto &manual_host : link_manual)
+                settings->SetManualHost(manual_host);
         });
     }
     return out;
@@ -1366,7 +1374,9 @@ void QmlBackend::abrFirstFrame()
     abr.reset();
     abr_ticks = 0;
     const bool watch_psn_home = abr_location_remote && session_info.location_reason == QLatin1String("psn");
-    const bool watch_lan_vpn = !abr_location_remote && session_info.location_reason == QLatin1String("lan");
+    // A console that answered the search is in this network, however slow the Wi-Fi is
+    const bool watch_lan_vpn = !abr_location_remote && session_info.location_reason == QLatin1String("lan")
+        && !atHome(displayServerById(current_host_id));
     location_hint_watch = (watch_psn_home || watch_lan_vpn) && settings->GetLocationMode() == 0;
     abr_timer->start();
 }
@@ -3061,7 +3071,7 @@ void QmlBackend::tryPlayAfter()
     if (play_after_id.isEmpty() || session || active_regist)
         return; // wait for the link session / registration to end
     const DisplayServer server = displayServerById(play_after_id);
-    if (!server.valid || !server.registered) {
+    if (!server.CanPlay()) {
         // Over PSN the console appears after the device list refresh started by the link.
         if (!play_after_psn_requested && psnSignedIn()) {
             play_after_psn_requested = true;
@@ -3071,6 +3081,8 @@ void QmlBackend::tryPlayAfter()
     }
     if (waitsForPsnList(server))
         return;
+    if (server.psn_only && atHome(server))
+        return; // the search starts again after a link over PSN, so the console itself answers in a moment
     const QString id = play_after_id;
     play_after_id.clear();
     play_after_timer->stop();

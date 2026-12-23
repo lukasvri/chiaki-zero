@@ -40,6 +40,8 @@
 // session after 30 seconds without a reply to its own heartbeats (see ctrl.c).
 #define LOST_AFTER_MS 30000
 #define SILENCE_LOG_MS 3000
+// A console that shuts the session down this soon after an outage had given up on us
+#define OUTAGE_SHUTDOWN_MS 5000
 
 
 typedef enum {
@@ -142,6 +144,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_init(ChiakiStreamConnecti
 	stream_connection->remote_disconnect_reason = NULL;
 	stream_connection->takion_disconnected = false;
 	stream_connection->lost = false;
+	stream_connection->alive_ms = 0;
+	stream_connection->outage_end_ms = 0;
 	stream_connection->lost_after_ms = LOST_AFTER_MS;
 	stream_connection->silence_ms = 0;
 
@@ -190,6 +194,8 @@ CHIAKI_EXPORT void chiaki_stream_connection_reset(ChiakiStreamConnection *stream
 	stream_connection->remote_disconnect_reason = NULL;
 	stream_connection->takion_disconnected = false;
 	stream_connection->lost = false;
+	stream_connection->alive_ms = 0;
+	stream_connection->outage_end_ms = 0;
 	__atomic_store_n(&stream_connection->silence_ms, 0, __ATOMIC_RELAXED);
 
 	// Every connection negotiates its own keys
@@ -236,6 +242,11 @@ static bool stream_connection_check_silence(ChiakiStreamConnection *stream_conne
 	uint32_t packets_received_now = chiaki_takion_get_packets_received(&stream_connection->takion);
 	if(packets_received_now != *packets_received)
 	{
+		// By the clock, unlike the silence: the console did not wait while this PC was asleep or stuck
+		uint64_t now_ms = chiaki_time_now_monotonic_ms();
+		if(now_ms - stream_connection->alive_ms >= stream_connection->lost_after_ms / 2)
+			__atomic_store_n(&stream_connection->outage_end_ms, now_ms, __ATOMIC_RELAXED);
+		__atomic_store_n(&stream_connection->alive_ms, now_ms, __ATOMIC_RELAXED);
 		*packets_received = packets_received_now;
 		if(silence_ms >= SILENCE_LOG_MS)
 			CHIAKI_LOGI(stream_connection->log, "StreamConnection receives data from the console again after about %u s", (unsigned int)(silence_ms / 1000));
@@ -249,6 +260,16 @@ static bool stream_connection_check_silence(ChiakiStreamConnection *stream_conne
 	}
 	__atomic_store_n(&stream_connection->silence_ms, silence_ms, __ATOMIC_RELAXED);
 	return silence_ms >= stream_connection->lost_after_ms;
+}
+
+/** Called when the console shuts the session down. @return whether an outage made it do so, and not its user */
+static bool stream_connection_outage_ended_it(ChiakiStreamConnection *stream_connection)
+{
+	uint64_t alive_ms = __atomic_load_n(&stream_connection->alive_ms, __ATOMIC_RELAXED);
+	uint64_t outage_end_ms = __atomic_load_n(&stream_connection->outage_end_ms, __ATOMIC_RELAXED);
+	uint64_t now_ms = chiaki_time_now_monotonic_ms();
+	return alive_ms && (now_ms - alive_ms >= stream_connection->lost_after_ms / 2
+		|| (outage_end_ms && now_ms - outage_end_ms < OUTAGE_SHUTDOWN_MS));
 }
 
 CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnection *stream_connection, chiaki_socket_t *socket)
@@ -429,6 +450,7 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnectio
 	assert(err == CHIAKI_ERR_SUCCESS);
 
 	uint32_t packets_received = chiaki_takion_get_packets_received(&stream_connection->takion);
+	__atomic_store_n(&stream_connection->alive_ms, chiaki_time_now_monotonic_ms(), __ATOMIC_RELAXED);
 	while(true)
 	{
 		err = chiaki_cond_timedwait_pred(&stream_connection->state_cond, &stream_connection->state_mutex, HEARTBEAT_INTERVAL_MS, state_finished_cond_check, stream_connection);
@@ -810,6 +832,11 @@ static void stream_connection_takion_data_handle_disconnect(ChiakiStreamConnecti
 	reason[decode_buf.size] = '\0';
 	CHIAKI_LOGI(stream_connection->log, "Remote disconnected from StreamConnection with reason \"%s\"", reason);
 
+	if(strcmp(reason, "Server shutting down") == 0 && stream_connection_outage_ended_it(stream_connection))
+	{
+		CHIAKI_LOGW(stream_connection->log, "StreamConnection was given up by the console during an outage");
+		stream_connection->lost = true;
+	}
 	stream_connection->remote_disconnected = true;
 	free(stream_connection->remote_disconnect_reason);
 	stream_connection->remote_disconnect_reason = strdup(reason);
