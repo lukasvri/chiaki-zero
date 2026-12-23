@@ -280,10 +280,13 @@ Both are off and only start with their override; what an old store says about th
   - **What is measured:** how late each frame is compared with the fastest one of the last 3 s. The queue plus that
     lateness is the delay the player hears. Unlike the queue alone it does not swing when packets come in clumps.
   - **Target:** the larger of the 97 % lateness of the last 3 s and the worst of the last 45 s minus 25 ms, plus one
-    device period and 4 ms, at most 90 ms. A device that runs dry although the frame was in time gets up to 40 ms more.
+    device period and 4 ms, at most 90 ms. A stall that did not come again counts for 10 s only: in the first session
+    on the home Wi-Fi (2026-12-23) one of 183 ms kept the queue at 69 ms for 45 s, and it was 25 ms after that. A device that runs dry although the frame was in time gets up to 40 ms more.
   - **Device runs dry:** the last sound goes on, one period of its waveform repeated, and fades to silence within 50 ms.
     The late frames that then come in a burst are skipped down to the target, so a stall leaves no delay behind.
     Every join is a 2.5 ms crossfade.
+  - **The way gets longer** (the last 20 frames all 20 ms late or more, and the device ran dry): those 20 are the new
+    measure, so that the queue fills again at once and not when the old frames are 3 s old.
   - **Any other excess** is played 1 % faster, 2 % from 5 ms on (17 and 34 cents higher).
 - **Why these numbers:** `AudioQueueSelfTest` runs both sets of rules through simulated networks that have the gap
   percentiles of four logged sessions away from home, and through calm, drifting and rarely stalling ones. The old rules
@@ -292,7 +295,7 @@ Both are off and only start with their override; what an old store says about th
   | | queue avg / p95 | dropouts (silence) | silence | filled | skipped |
   |---|---|---|---|---|---|
   | `legacy` | 100 / 170 ms | 0.44 | 30 ms | - | 20 ms |
-  | now | 68 / 88 ms | 0.25 | 24 ms | 28 ms | 45 ms |
+  | now | 67 / 88 ms | 0.26 | 24 ms | 28 ms | 45 ms |
 
   The cost: gaps in the real sound, filled or not, go from 0.44 to 1.0 per 5 s. The queue level alone gives no such gain:
   without the filling, any rule that waits less has more dropouts. Removing whole waveform periods instead of playing
@@ -404,6 +407,9 @@ Both are off and only start with their override; what an old store says about th
   a shorter outage may recover. It counts ticks, not time, so a PC that wakes from sleep gets the full limit.
   - `stream_connection->lost` is also set when Takion's socket fails while streaming. The session then ends
     with `CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST`; a console that says goodbye keeps `REMOTE_*`.
+  - Except when it says so within 5 s of an outage of half `lost_after_ms` or more, by the clock: then the console had
+    given up on us, and that is a loss too. Seen on a PS5 on 2026-12-23 (this app frozen for 25 s, the console says
+    "Server shutting down" one second after it runs again). Nobody pressed anything, so the app connects again.
   - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The player sees it as
     described under "No data" in section 9.
   - The stream then connects again, see "Reconnecting" below.
@@ -443,9 +449,11 @@ Both are off and only start with their override; what an old store says about th
     internet it may take 20 s, and the next connect over PSN waits for it (`StreamSession::PsnCleanupRunning`), for at most 30 s.
   - The library says CANCELED also when the console or PSN breaks the hole punch off. `PsnConnectResult` tells that from
     a cancel by the player or sleep, so that it counts as a failed attempt.
-  - `session.c` gives back `state_mutex` while it punches the data hole, and `chiaki_session_stop()` cancels the punch.
-    Before, Cancel at that moment froze the window until the punch was over.
-  - Not tested with a real console: how long it says "in use" after a loss, and so whether the pauses are right.
+  - `session.c` gives back `state_mutex` while it makes the data offer and punches the data hole, and
+    `chiaki_session_stop()` cancels the punch, which looks for that every half second. Before, Cancel at that moment
+    froze the window until the punch was over.
+  - Tested on a PS5 on 2026-12-23: the first try after a pause of 3 s worked, and the picture was back about 25 s after
+    the loss was noticed. A connect over PSN took 18.6 and 19.2 s.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
   lost-frames counter come from threads of the app. They go through `chiaki_stream_connection_send_mic_packet`,
   `_request_idr` and `_get_frames_lost_total`, which hold `feedback_sender_mutex` and return
@@ -460,12 +468,14 @@ Both are off and only start with their override; what an old store says about th
   `[netquality] socket rcvbuf requested=N effective=M`.
 - **Choosing the route:** `Settings::AutomaticRoute` decides, `QmlBackend::automaticServer` carries it out. Play uses the
   address when the console answers, except over Tailscale: then it uses PSN, if the player is signed in and the account
-  has the console. Why: on the one evening both were measured, the detour through a home PC on Wi-Fi gave 23 % late
+  has the console. A saved private address that does not answer 3 s into the search counts as away too. Why: on the one evening both were measured, the detour through a home PC on Wi-Fi gave 23 % late
   frames, PSN 0.5 %. A forwarded port is used as before.
   - **At home** means that the console answered a broadcast on this network (`DiscoveryManager::AnsweredBroadcast`), now
     or within the last minute of searching. The address does not tell: on a PC with Tailscale, a `/32` route to the
     console makes `RouteKind` say "tailscale" although the console is in the same room. Never PSN then, also not for
-    Try again right after a stream, before the search has found the console again.
+    Try again right after a stream, before the search has found the console again. Windows still sends that stream
+    through Tailscale (the sockets are not bound to an adapter), so the stream panel says Away and the card menu "saved
+    address". A PC that wakes up forgets the minute, because it may be somewhere else.
   - `settings/use_tailscale` (Settings > Advanced, off) brings back Tailscale as the first choice, and its rows in the
     card menu. While it is off, no page mentions Tailscale; `routetext.test.mjs` checks that. Two exceptions: the stream
     panel names the way a running stream takes, and after a failure over PSN the error screen offers Tailscale when the
@@ -783,6 +793,7 @@ is starting. The app restarts without the `stream` command it may have been star
 | `CHIAKI_TEST_STORE=1` | Starts the real app with a store of its own (organisation `ChiakiSelfTest`), so settings, logs and caches are never the player's. It is emptied at every start; `CHIAKI_TEST_SETTINGS=<file.ini>` fills it (`[settings]` and the key names of the real store). No console search and no update check. **Always set it when you start the app for a check** | `InTestStore`, `PrepareTestStore` in `settings.cpp`, `main.cpp` |
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row. Together with `CHIAKI_TEST_STORE=1` the app then ends by itself with exit code 0 or 1; `scripts/dev.ps1 test` runs that as `settings-pages`, which also fails on QML errors in the log. It opens a window for a few seconds and needs a GPU, so CI does not run it. With the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
 | `CHIAKI_RENDER_SELFTEST=1` with `CHIAKI_TEST_STORE=1` | Shows grey video frames with uneven gaps for 11 s, changes the overlay meanwhile, and counts the pictures drawn: one per video frame, and the overlay must still be seen. Ends with exit code 0 or 1. `scripts/dev.ps1 test` runs it as `render-count`, last and alone; it opens a window and needs a GPU, so CI does not run it | `startRenderSelfTest` in `qmlmainwindow.cpp` |
+| `CHIAKI_SCREEN=2` | Opens the window on the second screen, for tests on a PC that is in use. The saved place of the window is not used. Goes with every test above that shows a window | `QmlMainWindow::show` in `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
 | `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, the way Play takes, a console search that cannot start, what counts as at home, when a stream over PSN connects again, the router ping numbers, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |

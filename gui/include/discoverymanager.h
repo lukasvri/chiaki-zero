@@ -67,6 +67,7 @@ class BroadcastAnswers
 				off_ms += now_ms - off_since_ms;
 			off_since_ms = 0;
 		}
+		void Forget() { heard.clear(); }
 		bool Recent(const HostMAC &mac, uint64_t now_ms) const
 		{
 			const auto it = heard.constFind(mac.GetValue());
@@ -96,6 +97,8 @@ class DiscoveryManager : public QObject
 		bool service_active_ipv6;
 		QList<DiscoveryHost> hosts;
 		BroadcastAnswers broadcast_answers;
+		uint64_t search_since_ms = 0; // 0 while the search is off
+		uint64_t woke_ms = 0;
 		Settings *settings = {};
 		QHash<QString, ManualService*> manual_services;
 		QHash<int, ProbeService*> probes;
@@ -121,6 +124,10 @@ class DiscoveryManager : public QObject
 		const QList<DiscoveryHost> GetHosts() const;
 		/// The console is on this network: it answers a broadcast now or did within the last minute of searching
 		bool AnsweredBroadcast(const HostMAC &mac) const;
+		/// The search is on for so long that a console that is there has answered
+		bool SearchSettled() const;
+		/// The PC slept, and may be somewhere else now
+		void WokeUp();
 
 		// Sends discovery requests (PS4 port 987 and PS5 port 9302) to one address (IPv4/IPv6 literal or a
 		// hostname) for up to timeout_ms. Emits ProbeFinished exactly once. Works with discovery off.

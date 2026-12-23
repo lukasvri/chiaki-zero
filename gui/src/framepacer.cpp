@@ -98,8 +98,11 @@ void FramePacerSchedule::SetFixedHoldUs(int64_t us)
 
 void FramePacerSchedule::DropFront(std::vector<Item> &dropped)
 {
+	const int32_t lost = std::max<int32_t>(0, queue.front().item.frames_lost);
 	dropped.push_back(queue.front().item);
 	queue.pop_front();
+	if (!queue.empty())
+		queue.front().item.frames_lost = std::max<int32_t>(0, queue.front().item.frames_lost) + lost; // they still count as lost
 }
 
 void FramePacerSchedule::Push(const Item &item, int64_t now_us, std::vector<Item> &dropped)

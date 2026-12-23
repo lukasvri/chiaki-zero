@@ -1616,6 +1616,16 @@ cleanup:
     return err;
 }
 
+/** @return whether chiaki_holepunch_main_thread_cancel() was called. The answer is given once. */
+static bool take_cancel(Session *session)
+{
+    chiaki_mutex_lock(&session->stop_mutex);
+    bool canceled = session->main_should_stop;
+    session->main_should_stop = false;
+    chiaki_mutex_unlock(&session->stop_mutex);
+    return canceled;
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* session, ChiakiHolepunchPortType port_type)
 {
     ChiakiErrorCode err;
@@ -1637,6 +1647,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
         goto offer_cleanup;
     }
     chiaki_mutex_unlock(&session->state_mutex);
+    if (!session->our_offer_msg || !session->local_candidates)
+    {
+        CHIAKI_LOGE(session->log, "chiaki_holepunch_session_punch_holes: There is no offer of ours.");
+        err = CHIAKI_ERR_UNKNOWN;
+        goto offer_cleanup;
+    }
 
     session->connect_hole = port_type == CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL ? CONNECT_STEP_CTRL_HOLE : CONNECT_STEP_DATA_HOLE;
 
@@ -1737,6 +1753,12 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_session_punch_hole(Session* sessi
     }
     Candidate selected_candidate;
     err = check_candidates(session, session->local_candidates, console_req->candidates, console_req->num_candidates, &sock, &selected_candidate);
+    if (err == CHIAKI_ERR_CANCELED)
+    {
+        CHIAKI_LOGI(session->log, "chiaki_holepunch_session_punch_holes: canceled");
+        sock = CHIAKI_INVALID_SOCKET; // closed there
+        goto cleanup;
+    }
     if (err != CHIAKI_ERR_SUCCESS)
     {
         CHIAKI_LOGE(
@@ -2053,7 +2075,11 @@ CHIAKI_EXPORT void chiaki_holepunch_main_thread_cancel(Session *session, bool st
         CHIAKI_LOGI(session->log, "Canceling establishing connection over PSN");
     session->main_should_stop = true;
     chiaki_mutex_unlock(&session->stop_mutex);
+    // With the lock, so that a thread that is about to wait does not miss it. Not both locks at once: that thread
+    // takes them the other way round.
+    chiaki_mutex_lock(&session->notif_mutex);
     chiaki_cond_signal(&session->notif_cond);
+    chiaki_mutex_unlock(&session->notif_mutex);
     chiaki_cond_signal(&session->state_cond);
 }
 
@@ -4373,6 +4399,7 @@ static ChiakiErrorCode check_candidates(
     bool received_response = false;
     bool responded = false;
     bool connecting = false;
+    int connecting_rounds = 0;
     int retry_counter = 0;
 #if !defined(__SWITCH__) && !defined(__ANDROID__)
     size_t socket_slots = 0;
@@ -4443,6 +4470,11 @@ static ChiakiErrorCode check_candidates(
 
     while (!selected_candidate)
     {
+        if (take_cancel(session))
+        {
+            err = CHIAKI_ERR_CANCELED;
+            goto cleanup_sockets;
+        }
         bool timed_out = false;
         chiaki_socket_t ready_sock = CHIAKI_INVALID_SOCKET;
 #if !defined(__SWITCH__)
@@ -4476,9 +4508,7 @@ static ChiakiErrorCode check_candidates(
                 npollfds++;
             }
         }
-        int timeout_ms = connecting
-            ? SELECT_CANDIDATE_CONNECTION_SEC * 1000
-            : (int)(SELECT_CANDIDATE_TIMEOUT_SEC * 1000);
+        int timeout_ms = (int)(SELECT_CANDIDATE_TIMEOUT_SEC * 1000);
 
         int ret = poll(pollfds, npollfds, timeout_ms);
         if (ret < 0 && errno != EINTR)
@@ -4527,16 +4557,8 @@ static ChiakiErrorCode check_candidates(
             }
         }
         maxfd = maxfd + 1;
-        if(connecting)
-        {
-            timeout.tv_sec = SELECT_CANDIDATE_CONNECTION_SEC;
-            timeout.tv_usec = 0;
-        }
-        else
-        {
-            timeout.tv_usec = (int)(SELECT_CANDIDATE_TIMEOUT_SEC * SECOND_US);
-            timeout.tv_sec = 0;
-        }
+        timeout.tv_usec = (int)(SELECT_CANDIDATE_TIMEOUT_SEC * SECOND_US);
+        timeout.tv_sec = 0;
         int ret = select(maxfd, &fds, NULL, NULL, &timeout);
         if (ret < 0 && errno != EINTR)
         {
@@ -4584,16 +4606,8 @@ static ChiakiErrorCode check_candidates(
             }
         }
 #else
-        if (connecting)
-        {
-            timeout.tv_sec = SELECT_CANDIDATE_CONNECTION_SEC;
-            timeout.tv_usec = 0;
-        }
-        else
-        {
-            timeout.tv_sec = 0;
-            timeout.tv_usec = (int)(SELECT_CANDIDATE_TIMEOUT_SEC * SECOND_US);
-        }
+        timeout.tv_sec = 0;
+        timeout.tv_usec = (int)(SELECT_CANDIDATE_TIMEOUT_SEC * SECOND_US);
         poll_ctx.event_triggered = false;
         poll_ctx.ready_sock = CHIAKI_INVALID_SOCKET;
         event_base_loopexit(poll_ctx.base, &timeout);
@@ -4607,6 +4621,11 @@ static ChiakiErrorCode check_candidates(
         timed_out = !poll_ctx.event_triggered;
         ready_sock = poll_ctx.ready_sock;
 #endif
+        // SELECT_CANDIDATE_CONNECTION_SEC, in short rounds so that a cancel does not have to wait for it
+        if (!timed_out)
+            connecting_rounds = 0;
+        else if (connecting && ++connecting_rounds * SELECT_CANDIDATE_TIMEOUT_SEC < SELECT_CANDIDATE_CONNECTION_SEC)
+            continue;
         if (timed_out)
         {
             if (CHIAKI_SOCKET_IS_INVALID(selected_sock))
@@ -5435,27 +5454,22 @@ static ChiakiErrorCode wait_for_notification(
     while (true) {
         while (session->ws_notification_queue->rear == last_known || session->ws_notification_queue->rear == NULL)
         {
-            err = chiaki_cond_timedwait(&session->notif_cond, &session->notif_mutex, timeout_ms);
+            if (take_cancel(session))
+            {
+                err = CHIAKI_ERR_CANCELED;
+                goto cleanup;
+            }
             if (err == CHIAKI_ERR_TIMEOUT)
             {
                 now = chiaki_time_now_monotonic_us();
                 if ((now - waiting_since) > (timeout_ms * MILLISECONDS_US))
                 {
                     CHIAKI_LOGE(session->log, "wait_for_notification: Timed out waiting for holepunch session messages");
-                    err = CHIAKI_ERR_TIMEOUT;
                     goto cleanup;
                 }
             }
+            err = chiaki_cond_timedwait(&session->notif_cond, &session->notif_mutex, timeout_ms);
             assert(err == CHIAKI_ERR_SUCCESS || err == CHIAKI_ERR_TIMEOUT);
-            chiaki_mutex_lock(&session->stop_mutex);
-            if(session->main_should_stop)
-            {
-                session->main_should_stop = false;
-                chiaki_mutex_unlock(&session->stop_mutex);
-                err = CHIAKI_ERR_CANCELED;
-                goto cleanup;
-            }
-            chiaki_mutex_unlock(&session->stop_mutex);
         }
         Notification *notif;
         if(last_known)

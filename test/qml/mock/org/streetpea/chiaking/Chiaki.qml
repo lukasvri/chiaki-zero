@@ -6,6 +6,7 @@ QtObject {
     id: chiaki
 
     property var session: null
+    property string sessionName: "PS5-123"
     property bool reconnecting: false
     property var controllers: []
     property bool lastInputFromController: false

@@ -672,11 +672,15 @@ static void *session_thread_func(void *arg)
 	chiaki_socket_t *data_sock = NULL;
 	if(session->rudp)
 	{
+		// Asks the router and other servers, so not with the lock: chiaki_session_stop() would wait for them too
+		chiaki_mutex_unlock(&session->state_mutex);
 		ChiakiErrorCode err = holepunch_session_create_offer(session->holepunch_session);
+		chiaki_mutex_lock(&session->state_mutex);
+		CHECK_STOP(quit_ctrl);
 		if (err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(session->log, "!! Failed to create offer msg for data connection");
-			CHECK_STOP(quit_ctrl);
+			QUIT(quit_ctrl);
 		}
 		CHIAKI_LOGI(session->log, "Punching hole for data connection");
 		ChiakiEvent event_start = { 0 };

@@ -102,6 +102,8 @@ class QmlBackend : public QObject
     Q_PROPERTY(QmlSettings* settings READ qmlSettings CONSTANT)
     Q_PROPERTY(AppUpdater* updater READ qmlUpdater CONSTANT)
     Q_PROPERTY(StreamSession* session READ qmlSession NOTIFY sessionChanged)
+    // The console of the session by name, or by address if it has none
+    Q_PROPERTY(QString sessionName READ sessionName NOTIFY sessionChanged)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList hiddenHosts READ hiddenHosts NOTIFY hiddenHostsChanged)
@@ -165,6 +167,7 @@ public:
     QmlSettings *qmlSettings() const;
     AppUpdater *qmlUpdater() const { return updater; }
     StreamSession *qmlSession() const;
+    QString sessionName() const;
     QList<QmlController*> qmlControllers() const;
 
     // Whether the app looks for consoles on the local network now: always, except while streaming.
@@ -418,6 +421,10 @@ private:
     QString psnRoute(const QString &id) const;
     bool prefersPsn(const DisplayServer &card) const;
     bool waitsForPsnList(const DisplayServer &card) const;
+    // Play has to wait until the search has told whether the saved home address of this console answers
+    bool waitsForSearch(const DisplayServer &card) const;
+    void tryAutoConnect();
+    void retryPsnList();
     QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
     // The console of the running session again, with the current settings and the same window
@@ -456,6 +463,7 @@ private:
     void updatePsnHosts();
     void updateAudioVolume();
     void resumeFromSleep();
+    void wokeUp();
     uint32_t getStreamShortcut() const;
     void updateStreamShortcut();
     QString getExecutable();
@@ -474,6 +482,8 @@ private:
     QThread *frame_thread = {};
     QTimer *psn_reconnect_timer = {};
     QTimer *psn_auto_connect_timer = {};
+    QTimer *psn_list_retry_timer = {}; // after a failed first try to get the console list
+    int psn_list_retries = 0;
     QTimer *wakeup_start_timer = {};
     QTimer *wakeup_resend_timer = {};
     int psn_reconnect_tries = 0;

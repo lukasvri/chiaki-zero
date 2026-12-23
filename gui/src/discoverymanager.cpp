@@ -25,6 +25,7 @@
 #define PING_MS		500
 #define HOSTS_MAX	16
 #define DROP_PINGS	3
+#define SETTLE_MS	3000 // more than DROP_PINGS pings, for a slow Wi-Fi
 
 HostMAC DiscoveryHost::GetHostMAC() const
 {
@@ -64,8 +65,11 @@ void DiscoveryManager::SetActive(bool active)
 	if(service_active == active && service_active_ipv6 == active)
 		return;
 
+	search_since_ms = active ? chiaki_time_now_monotonic_ms() : 0;
 	if(active)
 	{
+		// Which way Play takes can depend on it, and nothing else tells when no console answers
+		QTimer::singleShot(SETTLE_MS + 100, this, [this]() { if(SearchSettled()) emit HostsUpdated(); });
 		broadcast_answers.SearchOn(chiaki_time_now_monotonic_ms());
 		if(!service_active)
 		{
@@ -328,11 +332,25 @@ bool DiscoveryManager::AnsweredBroadcast(const HostMAC &mac) const
 	return broadcast_answers.Recent(mac, chiaki_time_now_monotonic_ms());
 }
 
+bool DiscoveryManager::SearchSettled() const
+{
+	return search_since_ms && chiaki_time_now_monotonic_ms() - search_since_ms >= SETTLE_MS;
+}
+
+void DiscoveryManager::WokeUp()
+{
+	// The list stays: the search reports only changes, and drops a console that does not answer any more in 2 s
+	broadcast_answers.Forget();
+	woke_ms = chiaki_time_now_monotonic_ms();
+}
+
 void DiscoveryManager::DiscoveryServiceHosts(QList<DiscoveryHost> hosts)
 {
-	// Only changes come here, so those of the old list were heard until now
-	for(const auto &host : std::as_const(this->hosts))
-		broadcast_answers.Heard(host.GetHostMAC(), chiaki_time_now_monotonic_ms());
+	// Only changes come here, so those of the old list were heard until now, or until the PC went to sleep
+	const uint64_t now_ms = chiaki_time_now_monotonic_ms();
+	if(!woke_ms || now_ms - woke_ms > 10000)
+		for(const auto &host : std::as_const(this->hosts))
+			broadcast_answers.Heard(host.GetHostMAC(), now_ms);
 	this->hosts = std::move(hosts);
 	emit HostsUpdated();
 }
@@ -574,6 +592,16 @@ bool DiscoverySelfTest()
 	DiscoveryManagerPrivate::DiscoveryServiceHosts(&manager, {});
 	QCoreApplication::processEvents();
 	report("still at home when an answer is missing", manager.GetHosts().size() == 1 && manager.AnsweredBroadcast(home));
+	{
+		DiscoveryManager woken;
+		DiscoveryManagerPrivate::Answer(&woken, home, true);
+		QCoreApplication::processEvents();
+		woken.WokeUp();
+		const bool in_list = woken.AnsweredBroadcast(home);
+		DiscoveryManagerPrivate::DiscoveryServiceHosts(&woken, {});
+		QCoreApplication::processEvents();
+		report("not at home when the PC wakes up elsewhere", in_list && !woken.AnsweredBroadcast(home));
+	}
 	{
 		const uint64_t MIN = 60 * 1000;
 		BroadcastAnswers a;

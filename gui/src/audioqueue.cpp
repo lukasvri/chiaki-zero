@@ -12,6 +12,8 @@ static constexpr double kWindowUs = 3e6; // for the fastest frame and the usual 
 static constexpr double kPeakWindowUs = 45e6; // stalls are remembered this long
 static constexpr double kLonePeakUs = 10e6; // but one that did not come again only this long
 static constexpr double kApartUs = 2e6; // peaks closer than this are the same stall
+static constexpr size_t kShiftFrames = 20; // this many frames that are all later by
+static constexpr double kShiftMs = 20; // this mean that the way got longer, not that something stalled
 static constexpr double kUsual = 0.97; // share of the frames that should be in time without any filling
 static constexpr double kStallFillMs = 25; // of the worst stall, this much is left to the filling
 static constexpr double kSpareMs = 4;
@@ -143,6 +145,21 @@ AudioQueue::Step AudioQueue::DecideAdaptive(int64_t now_us, double queued_ms, do
 			late.push_back(a.second);
 		fastest_ms = *std::min_element(late.begin(), late.end());
 		usual_ms = Quantile(late, kUsual) - fastest_ms;
+	}
+	// Ran dry, and not one of the last frames was near the fastest: the way got longer. Waiting until the old frames
+	// are out of the window would be seconds of an empty queue.
+	if (filled && arrivals.size() > kShiftFrames) {
+		const auto recent = arrivals.end() - kShiftFrames;
+		const auto by_time = [](const auto &a, const auto &b) { return a.second < b.second; };
+		const double fastest_now_ms = std::min_element(recent, arrivals.end(), by_time)->second;
+		if (fastest_now_ms - fastest_ms > kShiftMs) {
+			arrivals.erase(arrivals.begin(), recent);
+			fastest_ms = fastest_now_ms;
+			std::vector<double> late;
+			for (const auto &a : arrivals)
+				late.push_back(a.second);
+			usual_ms = Quantile(late, kUsual) - fastest_ms;
+		}
 	}
 	const double late_ms = arrival - fastest_ms;
 

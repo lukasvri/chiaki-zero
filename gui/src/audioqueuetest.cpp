@@ -194,12 +194,12 @@ Trace HomeWifiTrace(uint64_t seed)
 }
 
 // The way there gets 150 ms longer for half a minute, and shorter again
-Trace DetourTrace()
+Trace DetourTrace(double jitter_ms = 1.0, double longer_ms = 150.0)
 {
 	Random r{8};
 	Trace out;
 	for (int i = 0; i < 18000; i++) {
-		const double at = i * kFrameMs + (i / 3000 % 2 ? 150.0 : 0.0) + r.Exponential(1.0);
+		const double at = i * kFrameMs + (i / 3000 % 2 ? longer_ms : 0.0) + r.Exponential(jitter_ms);
 		out.push_back(out.empty() ? at : std::max(at, out.back() + 0.2));
 	}
 	return out;
@@ -373,6 +373,15 @@ bool AudioQueueSelfTest()
 		Result r[2];
 		play("detour", {DetourTrace()}, false, r);
 		check("detour: no worse", r[1].dropouts <= r[0].dropouts && r[1].silent_ms <= r[0].silent_ms);
+	}
+	for (double jitter_ms : {3.0, 6.0, 10.0}) {
+		Result r[2], without[2];
+		const std::string name = "detour, " + std::to_string(static_cast<int>(jitter_ms)) + " ms";
+		play(name.c_str(), {DetourTrace(jitter_ms)}, false, r);
+		play("  without it", {DetourTrace(jitter_ms, 0.0)}, false, without);
+		// It gets longer three times
+		check((name + ": sound again at once").c_str(), r[1].gaps - without[1].gaps <= 3 * 15
+			&& r[1].filled_ms - without[1].filled_ms <= 3 * 200.0);
 	}
 	check("muted during a gap: no click", StepAfterMute() < 500);
 	return all;

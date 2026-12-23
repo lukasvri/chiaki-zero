@@ -351,7 +351,7 @@ Item {
                     if (view.reconnecting)
                         return qsTr("Reconnecting to apply your changes…");
                     if (Chiaki.session && !Chiaki.session.connected)
-                        return qsTr("Connecting to %1…").arg(Chiaki.settings.streamerMode ? qsTr("your PlayStation") : Chiaki.session.host);
+                        return qsTr("Connecting to %1…").arg(Chiaki.settings.streamerMode ? qsTr("your PlayStation") : Chiaki.sessionName);
                     return qsTr("Starting the stream…");
                 }
             }

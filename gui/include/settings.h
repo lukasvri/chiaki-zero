@@ -375,7 +375,7 @@ class Settings : public QObject
 		 * @param kind of the address, see RouteKind()
 		 * @param psn "ready", or anything else when the console cannot be played over PSN now
 		 */
-		static QString AutomaticRoute(bool at_home, const QString &kind, const QString &psn, bool use_tailscale);
+		static QString AutomaticRoute(bool at_home, const QString &kind, bool answers, const QString &psn, bool use_tailscale);
 		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,
 		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
 		static bool HomeAwaySelfTest();

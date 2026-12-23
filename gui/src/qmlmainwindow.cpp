@@ -3251,7 +3251,16 @@ void QmlMainWindow::show()
         fullscreenTime();
     else
     {
-        if(!settings->GetGeometry().isEmpty())
+        // For tests on a PC that is in use: CHIAKI_SCREEN=2 opens the window on the second screen. The saved place is
+        // neither used nor changed by that.
+        const auto screens = QGuiApplication::screens();
+        const int test_screen = qEnvironmentVariableIntValue("CHIAKI_SCREEN") - 1;
+        if(test_screen >= 0 && test_screen < screens.size())
+        {
+            setGeometry(screens[test_screen]->availableGeometry().adjusted(50, 50, -50, -50));
+            showMaximized();
+        }
+        else if(!settings->GetGeometry().isEmpty())
         {
             setGeometry(FitToScreens(settings->GetGeometry()));
             showNormal();
@@ -3372,6 +3381,15 @@ constexpr double kPtsStaleMarginS = 0.0005; // 500 µs
 bool QmlMainWindow::configuredFrameMixerEnabledForScheduling() const
 {
     return effectiveFrameMixerConfig() != nullptr;
+}
+
+void QmlMainWindow::presentStreamFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us)
+{
+    if (stream_session_active.loadAcquire() == 0) {
+        av_frame_free(&frame.frame);
+        return;
+    }
+    presentFrame(frame, frames_lost, decoder_delivery_us);
 }
 
 void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us)

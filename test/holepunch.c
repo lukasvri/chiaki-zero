@@ -268,6 +268,8 @@ typedef struct
 	chiaki_socket_t sock;
 	struct sockaddr_in client;
 	bool silent;
+	bool no_offer; // the router and the STUN servers did not answer, so there is no offer of ours
+	uint64_t cancel_after_ms; // the player gives up
 	unsigned int requests; // to send, 500 ms apart, the first when the client is heard
 	ChiakiThread thread;
 	ChiakiMutex mutex;
@@ -445,6 +447,14 @@ static void fake_console_fini(FakeConsole *console)
 	psn = NULL;
 }
 
+static void *cancel_thread_func(void *user)
+{
+	FakeConsole *console = user;
+	sleep_ms(console->cancel_after_ms);
+	chiaki_holepunch_main_thread_cancel(console->session, false);
+	return NULL;
+}
+
 /** Runs the hole punching the way it goes after holepunch_session_create_offer(). @return how long it took, in ms */
 static uint64_t fake_console_punch(FakeConsole *console, ChiakiHolepunchPortType port, ChiakiErrorCode expected)
 {
@@ -470,10 +480,21 @@ static uint64_t fake_console_punch(FakeConsole *console, ChiakiHolepunchPortType
 			"\"port\":%d,\"mappedPort\":0}]", ntohs(addr.sin_port));
 	psn_message(session, "OFFER", 50, request);
 
+	if(console->no_offer)
+	{
+		session_message_free(session->our_offer_msg);
+		session->our_offer_msg = NULL;
+	}
+	ChiakiThread cancel_thread;
+	if(console->cancel_after_ms)
+		munit_assert_int(chiaki_thread_create(&cancel_thread, cancel_thread_func, console), ==, CHIAKI_ERR_SUCCESS);
+
 	munit_assert_int(chiaki_thread_create(&console->thread, console_thread_func, console), ==, CHIAKI_ERR_SUCCESS);
 	const uint64_t start = chiaki_time_now_monotonic_ms();
 	const ChiakiErrorCode err = chiaki_holepunch_session_punch_hole(session, port);
 	const uint64_t took = chiaki_time_now_monotonic_ms() - start;
+	if(console->cancel_after_ms)
+		chiaki_thread_join(&cancel_thread, NULL);
 	sleep_ms(50); // for the last answer to arrive
 	chiaki_mutex_lock(&console->mutex);
 	console->stop = true;
@@ -541,6 +562,53 @@ static MunitResult test_punch_hole_silent_console(const MunitParameter params[],
 	fake_console_punch(&console, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL, CHIAKI_ERR_HOST_UNREACH);
 	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, >=, 10000);
 	munit_assert_uint(console.heard, ==, 1 + SELECT_CANDIDATE_TRIES);
+	fake_console_fini(&console);
+	return MUNIT_OK;
+}
+
+// Canceled while nothing gets through: at once, not after all the tries, and the port is free again.
+static MunitResult test_punch_hole_canceled(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	FakeConsole console;
+	fake_console_init(&console, get_test_log());
+	console.requests = 0;
+	console.silent = true;
+	console.cancel_after_ms = 1200;
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	fake_console_punch(&console, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL, CHIAKI_ERR_CANCELED);
+	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, <, 2500);
+	chiaki_socket_t again = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	munit_assert_int(bind(again, (struct sockaddr *)&console.client, sizeof(console.client)), ==, 0);
+	CHIAKI_SOCKET_CLOSE(again);
+	fake_console_fini(&console);
+	return MUNIT_OK;
+}
+
+// Canceled just before the wait for the console's OFFER, which does not come: no wait.
+static MunitResult test_punch_hole_canceled_before(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	FakeConsole console;
+	fake_console_init(&console, get_test_log());
+	console.session->local_candidates = calloc(2, sizeof(Candidate));
+	console.session->our_offer_msg = calloc(1, sizeof(SessionMessage));
+	chiaki_holepunch_main_thread_cancel(console.session, false);
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	munit_assert_int(chiaki_holepunch_session_punch_hole(console.session, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL), ==, CHIAKI_ERR_CANCELED);
+	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, <, 1000);
+	fake_console_fini(&console);
+	return MUNIT_OK;
+}
+
+// The console offers a connection and we could not: an error, not a crash.
+static MunitResult test_punch_hole_without_offer(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	FakeConsole console;
+	fake_console_init(&console, get_test_log());
+	console.no_offer = true;
+	fake_console_punch(&console, CHIAKI_HOLEPUNCH_PORT_TYPE_CTRL, CHIAKI_ERR_UNKNOWN);
 	fake_console_fini(&console);
 	return MUNIT_OK;
 }
@@ -713,6 +781,9 @@ MunitTest tests_holepunch[] = {
 	{ "/punch_hole_late_request", test_punch_hole_late_request, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/punch_hole_one_way", test_punch_hole_one_way, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/punch_hole_silent_console", test_punch_hole_silent_console, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/punch_hole_canceled", test_punch_hole_canceled, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/punch_hole_canceled_before", test_punch_hole_canceled_before, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/punch_hole_without_offer", test_punch_hole_without_offer, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests", test_psn_requests, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests_at_once", test_psn_requests_at_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/punch_hole_failed_accept", test_punch_hole_failed_accept, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

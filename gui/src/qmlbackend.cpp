@@ -512,16 +512,16 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     });
     sleep_inhibit = new SystemdInhibit(QGuiApplication::applicationName(), tr("Remote Play session"), "sleep", "delay", this);
     connect(sleep_inhibit, &SystemdInhibit::sleep, this, &QmlBackend::goToSleep);
-    connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::resumeFromSleep);
+    connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::wokeUp);
     connect(ControllerManager::GetInstance(), &ControllerManager::ControllerMoved, sleep_inhibit, &SystemdInhibit::simulateUserActivity);
     network_watch = new NetworkWatch(this);
 #ifdef Q_OS_MACOS
     mac_wake_sleep = new MacWakeSleep(this);
-    connect(mac_wake_sleep, &MacWakeSleep::wokeUp, this, &QmlBackend::resumeFromSleep);
+    connect(mac_wake_sleep, &MacWakeSleep::wokeUp, this, &QmlBackend::wokeUp);
     connect(ControllerManager::GetInstance(), &ControllerManager::ControllerMoved, mac_wake_sleep, &MacWakeSleep::simulateUserActivity);
 #elif defined(Q_OS_WINDOWS)
     windows_wake_sleep = new WindowsWakeSleep(this);
-    connect(windows_wake_sleep, &WindowsWakeSleep::wokeUp, this, &QmlBackend::resumeFromSleep);
+    connect(windows_wake_sleep, &WindowsWakeSleep::wokeUp, this, &QmlBackend::wokeUp);
     connect(windows_wake_sleep, &WindowsWakeSleep::sleeping, this, &QmlBackend::goToSleep);
 #endif
     refreshPsnToken();
@@ -818,6 +818,11 @@ QmlSettings *QmlBackend::qmlSettings() const
     return settings_qml;
 }
 
+QString QmlBackend::sessionName() const
+{
+    return current_host_name.isEmpty() && session ? session->GetHost() : current_host_name;
+}
+
 StreamSession *QmlBackend::qmlSession() const
 {
     return session;
@@ -845,6 +850,12 @@ void QmlBackend::goToSleep()
         resume_session = !(reconnect_pending && psn_reconnect.IsActive());
     }
 }
+void QmlBackend::wokeUp()
+{
+    discovery_manager.WokeUp(); // not in resumeFromSleep, which runs after every stream as well
+    resumeFromSleep();
+}
+
 void QmlBackend::resumeFromSleep()
 {
 #ifdef Q_OS_WINDOWS
@@ -915,17 +926,17 @@ void QmlBackend::profileChanged()
     sleep_inhibit->deleteLater();
     sleep_inhibit = new SystemdInhibit(QGuiApplication::applicationName(), tr("Remote Play session"), "sleep", "delay", this);
     connect(sleep_inhibit, &SystemdInhibit::sleep, this, &QmlBackend::goToSleep);
-    connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::resumeFromSleep);
+    connect(sleep_inhibit, &SystemdInhibit::resume, this, &QmlBackend::wokeUp);
     connect(ControllerManager::GetInstance(), &ControllerManager::ControllerMoved, sleep_inhibit, &SystemdInhibit::simulateUserActivity);
 #ifdef Q_OS_MACOS
     mac_wake_sleep->deleteLater();
     mac_wake_sleep = new MacWakeSleep(this);
-    connect(mac_wake_sleep, &MacWakeSleep::wokeUp, this, &QmlBackend::resumeFromSleep);
+    connect(mac_wake_sleep, &MacWakeSleep::wokeUp, this, &QmlBackend::wokeUp);
     connect(ControllerManager::GetInstance(), &ControllerManager::ControllerMoved, mac_wake_sleep, &MacWakeSleep::simulateUserActivity);
 #elif defined(Q_OS_WINDOWS)
     windows_wake_sleep->deleteLater();
     windows_wake_sleep = new WindowsWakeSleep(this);
-    connect(windows_wake_sleep, &WindowsWakeSleep::wokeUp, this, &QmlBackend::resumeFromSleep);
+    connect(windows_wake_sleep, &WindowsWakeSleep::wokeUp, this, &QmlBackend::wokeUp);
     connect(windows_wake_sleep, &WindowsWakeSleep::sleeping, this, &QmlBackend::goToSleep);
 #endif
     refreshPsnToken();
@@ -1627,7 +1638,7 @@ void QmlBackend::setupFramePacer(unsigned int stream_fps)
                 const int32_t lost = item.frames_lost;
                 const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
                 QMetaObject::invokeMethod(target, [target, f, lost, delivery_us]() mutable {
-                    target->presentFrame(f, lost, delivery_us);
+                    target->presentStreamFrame(f, lost, delivery_us);
                 });
             },
             [](FramePacer::Item &item) {
@@ -2028,7 +2039,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         updater->setStreamActive(true);
     connect(session, &StreamSession::FecFailure, this, [this]() { fec_failures++; });
 
-    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, path_counts = VideoPathState()]() mutable {
+    connect(session, &StreamSession::FfmpegFrameAvailable, frame_thread->parent(), [this, use_opengl_renderer, path_counts = VideoPathState(), first_frame = true]() mutable {
         ChiakiFfmpegDecoder *decoder = session->GetFfmpegDecoder();
         if (!decoder) {
             qCCritical(chiakiGui) << "Session has no FFmpeg decoder";
@@ -2144,8 +2155,13 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
             // Prepare time split by path: D3D11->Vulkan bridge frames vs all others (readback, Smooth, VPP...)
             static thread_local qint64 sum_zc_prep_us = 0, sum_other_prep_us = 0;
             static thread_local int n_zc = 0;
-            if (!win_start_us)
+            if (!win_start_us || first_frame) {
+                // The rest of the session before does not belong in the first second of this one
                 win_start_us = prepare_end_us;
+                sum_decode_us = max_decode_us = sum_prep_us = max_prep_us = sum_zc_prep_us = sum_other_prep_us = 0;
+                n = lost = windows = n_zc = 0;
+                first_frame = false;
+            }
             const qint64 prep_us = prepare_end_us - prepare_begin_us;
             // Counted per session, unlike the statics above, so the last frames of the session before do not
             // decide the first video path text of this one.
@@ -2302,7 +2318,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
         FramePacer::Deliver(frame_pacer.get(), {frame, frames_lost}, [target_window](FramePacer::Item &item) {
             const qint64 delivery_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
             QMetaObject::invokeMethod(target_window, [target_window, frame = item.frame, frames_lost = item.frames_lost, delivery_us]() mutable {
-                target_window->presentFrame(frame, frames_lost, delivery_us);
+                target_window->presentStreamFrame(frame, frames_lost, delivery_us);
             });
         });
     }, Qt::QueuedConnection); // queued also from the frame thread itself, so frames held by the decoder keep their order
@@ -2463,9 +2479,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     }
     else
     {
-        applyDiscoveryState(); // off during the PSN connect
-        // While reconnecting the stream view stays (PsnView would replace it); ConnectOverlay shows progress.
-        if (!reconnecting_session)
+        applyDiscoveryState(); // off during the PSN connect. startPsnConnect showed the view
+        if (session_info.auto_regist && !reconnecting_session)
             emit showPsnView();
         auto_regist_running = session_info.auto_regist;
         if(session_info.auto_regist)
@@ -2478,7 +2493,8 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
 
 bool QmlBackend::closeRequested()
 {
-    if (psn_reconnect.IsActive()) {
+    // Also during a first connect over PSN: there Stop() reaches nothing yet, and the next try would start anyway
+    if (psn_reconnect.IsActive() || (session && !session_started && !session_info.duid.isEmpty())) {
         cancelConnect(); // back home, as when a stream is closed
         return false;
     }
@@ -3079,7 +3095,7 @@ void QmlBackend::tryPlayAfter()
         }
         return;
     }
-    if (waitsForPsnList(server))
+    if (waitsForPsnList(server) || waitsForSearch(server))
         return;
     if (server.psn_only && atHome(server))
         return; // the search starts again after a link over PSN, so the console itself answers in a moment
@@ -3151,7 +3167,7 @@ void QmlBackend::connectToHostId(const QString &id)
                     tr("That console is no longer in the list. Wait for the list to refresh and try again."), QString());
         return;
     }
-    if (!session && waitsForPsnList(card)) {
+    if (!session && (waitsForPsnList(card) || waitsForSearch(card))) {
         current_host_id = id;
         current_host_name = displayNameOf(card);
         current_host_ps5 = card.IsPS5();
@@ -3192,7 +3208,8 @@ QmlBackend::DisplayServer QmlBackend::automaticServer(const DisplayServer &card)
         return again.valid ? again : card;
     }
     const QString kind = AddressKind(card.GetHostAddr());
-    if (Settings::AutomaticRoute(at_home, kind, psnRoute(card.id), settings->GetUseTailscale()) != QLatin1String("psn"))
+    const bool answers = card.discovered || !discovery_manager.SearchSettled(); // or it may still answer
+    if (Settings::AutomaticRoute(at_home, kind, answers, psnRoute(card.id), settings->GetUseTailscale()) != QLatin1String("psn"))
         return card;
     // A forwarded port that answers as well is as good as ever
     for (const auto &other : buildDisplayServers(nullptr)) {
@@ -3221,7 +3238,7 @@ QmlBackend::DisplayServer QmlBackend::lastAddressServer(const DisplayServer &car
 bool QmlBackend::prefersPsn(const DisplayServer &card) const
 {
     return card.valid && card.registered && !card.psn_only && psnSignedIn()
-        && Settings::AutomaticRoute(atHome(card), AddressKind(card.GetHostAddr()), QStringLiteral("ready"),
+        && Settings::AutomaticRoute(atHome(card), AddressKind(card.GetHostAddr()), card.discovered, QStringLiteral("ready"),
                                     settings->GetUseTailscale()) == QLatin1String("psn");
 }
 
@@ -3229,6 +3246,13 @@ bool QmlBackend::prefersPsn(const DisplayServer &card) const
 bool QmlBackend::waitsForPsnList(const DisplayServer &card) const
 {
     return !psn_devices_updated_at.isValid() && (psn_devices_loading || psn_token_refreshing) && prefersPsn(card);
+}
+
+bool QmlBackend::waitsForSearch(const DisplayServer &card) const
+{
+    return card.valid && card.registered && !card.psn_only && !card.discovered && psnSignedIn() && !atHome(card)
+        && discovery_manager.GetActive() && !discovery_manager.SearchSettled()
+        && AddressKind(card.GetHostAddr()) == QLatin1String("lan");
 }
 
 QString QmlBackend::tailscaleHostId() const
@@ -3333,9 +3357,12 @@ QVariantMap QmlBackend::connectRoutes(const QString &id) const
     const DisplayServer direct = displayServerVia(id, QStringLiteral("address"));
     if (direct.valid && !direct.GetHostAddr().isEmpty())
     {
-        const QString kind = direct.discovered && atHome(direct) ? QStringLiteral("lan") : AddressKind(direct.GetHostAddr());
-        // A private address may belong to another network, unless the console answers there.
-        m["address"] = kind == QLatin1String("lan") && !direct.discovered ? QStringLiteral("saved") : kind;
+        const QString kind = AddressKind(direct.GetHostAddr());
+        // A private address may belong to another network, unless the console answers there. At home with a Tailscale
+        // route to the console Windows sends the stream through Tailscale, so that is not "local network" either.
+        const bool saved = kind == QLatin1String("lan") ? !direct.discovered
+            : kind == QLatin1String("tailscale") && direct.discovered && atHome(direct);
+        m["address"] = saved ? QStringLiteral("saved") : kind;
     }
     bool on = false;
     const auto addresses = QNetworkInterface::allAddresses();
@@ -3571,6 +3598,8 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
         failConnect(why, false, QStringLiteral("signIn"));
         return;
     }
+    if (!registering && !reconnecting_session)
+        emit showPsnView(); // from the start: the sign-in and the end of the connection before can take a while
     const QDateTime expiry = QDateTime::fromString(expiry_s, settings->GetTimeFormat());
     // give 1 minute buffer. After a loss the refresh also tells whether the internet is there.
     if (!psn_reconnect.IsActive() && QDateTime::currentDateTime().addSecs(60).secsTo(expiry) >= 1) {
@@ -4499,6 +4528,7 @@ void QmlBackend::refreshAuth(bool from_ui)
             handlePsnCredsExpired(); // shows its own notice
             return;
         }
+        retryPsnList();
         if (from_ui)
             emit notice(QStringLiteral("error"), tr("Could not refresh the PlayStation sign-in"),
                         error_text->isEmpty() ? tr("No answer from PlayStation Network - try again.") : *error_text,
@@ -4615,10 +4645,30 @@ void QmlBackend::applyPsnHostsResult(const PsnHostsResult &result)
     else if (!result.ok)
     {
         qCWarning(chiakiGui) << "Could not update PSN hosts, keeping the previous list";
+        retryPsnList();
     }
     psn_devices_loading = false;
     emit psnDevicesChanged();
     emit hostsChanged();
+    if (result.ok && autoConnect() && psn_auto_connect_timer && !psn_auto_connect_timer->isActive())
+        tryAutoConnect(); // the list was not there yet when the timer ran out
+}
+
+// Without a first list the app does not know that the console can be reached over PSN
+void QmlBackend::retryPsnList()
+{
+    if (psn_devices_updated_at.isValid() || InTestStore())
+        return;
+    static const int pauses_s[] = {5, 15, 30, 60};
+    if (!psn_list_retry_timer) {
+        psn_list_retry_timer = new QTimer(this);
+        psn_list_retry_timer->setSingleShot(true);
+        connect(psn_list_retry_timer, &QTimer::timeout, this, [this]() {
+            if (!psn_devices_updated_at.isValid() && psnSignedIn())
+                refreshPsnToken(false);
+        });
+    }
+    psn_list_retry_timer->start(1000 * pauses_s[std::min<size_t>(psn_list_retries++, std::size(pauses_s) - 1)]);
 }
 
 QVariantList QmlBackend::psnDevices() const
@@ -4983,6 +5033,24 @@ void QmlBackend::handlePsnCredsExpired()
                     tr("Sign in again to play over the internet."), QStringLiteral("signIn"));
 }
 
+void QmlBackend::tryAutoConnect()
+{
+    if (session || !autoConnect() || auto_connect_nickname.isEmpty())
+        return;
+    for (const auto &server : buildDisplayServers(nullptr))
+    {
+        if ((server.psn_only && server.psn_host.GetName() == auto_connect_nickname)
+            || (server.discovered && server.discovery_host.GetHostMAC() == auto_connect_mac))
+        {
+            const DisplayServer to = automaticServer(server);
+            qCInfo(chiakiGui) << "Auto-connecting to" << auto_connect_nickname << (to.psn_only ? "over PSN" : "at its address");
+            connectToServer(to, to.discovery_host.host_name);
+            return;
+        }
+    }
+    qCWarning(chiakiGui) << "Couldn't find PSN host with the requested nickname: " << auto_connect_nickname;
+}
+
 void QmlBackend::setupPsnTimers()
 {
     auto_connect_mac = settings->GetAutoConnectHost().GetServerMAC();
@@ -5001,23 +5069,7 @@ void QmlBackend::setupPsnTimers()
     psn_reconnect_timer = new QTimer(this);
     if (autoConnect() && !auto_connect_nickname.isEmpty())
     {
-        connect(psn_auto_connect_timer, &QTimer::timeout, this, [this]
-        {
-            if (session || !autoConnect())
-                return;
-            for (const auto &server : buildDisplayServers(nullptr))
-            {
-                if ((server.psn_only && server.psn_host.GetName() == auto_connect_nickname)
-                    || (server.discovered && server.discovery_host.GetHostMAC() == auto_connect_mac))
-                {
-                    const DisplayServer to = automaticServer(server);
-                    qCInfo(chiakiGui) << "Auto-connecting to" << auto_connect_nickname << (to.psn_only ? "over PSN" : "at its address");
-                    connectToServer(to, to.discovery_host.host_name);
-                    return;
-                }
-            }
-            qCWarning(chiakiGui) << "Couldn't find PSN host with the requested nickname: " << auto_connect_nickname;
-        });
+        connect(psn_auto_connect_timer, &QTimer::timeout, this, &QmlBackend::tryAutoConnect);
         psn_auto_connect_timer->start(PSN_INTERNET_WAIT_SECONDS * 1000);
     }
     // Resume after sleep over PSN: refresh the token (waits for the internet) and connect again.

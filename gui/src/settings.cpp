@@ -545,10 +545,11 @@ QString Settings::RouteKind(const QString &host, const QString &source)
 	return kind;
 }
 
-QString Settings::AutomaticRoute(bool at_home, const QString &kind, const QString &psn, bool use_tailscale)
+QString Settings::AutomaticRoute(bool at_home, const QString &kind, bool answers, const QString &psn, bool use_tailscale)
 {
-	const bool tailscale = !at_home && kind == QLatin1String("tailscale");
-	return tailscale && !use_tailscale && psn == QLatin1String("ready") ? QStringLiteral("psn") : QStringLiteral("address");
+	// A private address that does not answer is the one the console has at home
+	const bool away = !at_home && ((kind == QLatin1String("tailscale") && !use_tailscale) || (kind == QLatin1String("lan") && !answers));
+	return away && psn == QLatin1String("ready") ? QStringLiteral("psn") : QStringLiteral("address");
 }
 
 bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason, const QString &source)
@@ -1360,20 +1361,25 @@ bool Settings::HomeAwaySelfTest()
 			&& RouteSource(QStringLiteral("203.0.113.10")).isEmpty()
 			&& RouteSource(QStringLiteral("127.0.0.1")).isEmpty(), QStringLiteral("subnet route, LAN, Tailscale, internet"));
 		{
-			const struct { const char *name; bool at_home; const char *kind, *psn; bool use_tailscale; const char *want; } routes[] = {
-				{ "at home", true, "lan", "ready", false, "address" },
+			const struct { const char *name; bool at_home; const char *kind; bool answers; const char *psn; bool use_tailscale; const char *want; } routes[] = {
+				{ "at home", true, "lan", true, "ready", false, "address" },
+				{ "at home, just after a stream", true, "lan", false, "ready", false, "address" },
 				// Tailscale runs on this PC and has a route to the console, which is in the same house
-				{ "at home with a Tailscale route", true, "tailscale", "ready", false, "address" },
-				{ "away, the console answers over Tailscale", false, "tailscale", "ready", false, "psn" },
-				{ "away, not signed in to PSN", false, "tailscale", "signIn", false, "address" },
-				{ "away, not on the PSN account", false, "tailscale", "missing", false, "address" },
-				{ "away, Tailscale switched on", false, "tailscale", "ready", true, "address" },
-				{ "away, forwarded port", false, "internet", "ready", false, "address" },
-				{ "a network without broadcast", false, "lan", "ready", false, "address" },
+				{ "at home with a Tailscale route", true, "tailscale", true, "ready", false, "address" },
+				{ "away, the console answers over Tailscale", false, "tailscale", true, "ready", false, "psn" },
+				{ "away, not signed in to PSN", false, "tailscale", true, "signIn", false, "address" },
+				{ "away, not on the PSN account", false, "tailscale", true, "missing", false, "address" },
+				{ "away, Tailscale switched on", false, "tailscale", true, "ready", true, "address" },
+				{ "away, forwarded port", false, "internet", false, "ready", false, "address" },
+				{ "a network without broadcast", false, "lan", true, "ready", false, "address" },
+				{ "away, a saved home address", false, "lan", false, "ready", false, "psn" },
+				{ "away, a saved home address and Tailscale switched on", false, "lan", false, "ready", true, "psn" },
+				{ "away, a saved home address, not signed in to PSN", false, "lan", false, "signIn", false, "address" },
+				{ "away, a saved home address, not on the PSN account", false, "lan", false, "missing", false, "address" },
 			};
 			for(const auto &r : routes)
 			{
-				const QString got = AutomaticRoute(r.at_home, QLatin1String(r.kind), QLatin1String(r.psn), r.use_tailscale);
+				const QString got = AutomaticRoute(r.at_home, QLatin1String(r.kind), r.answers, QLatin1String(r.psn), r.use_tailscale);
 				report(QByteArray("automatic route: ").append(r.name).constData(), got == QLatin1String(r.want), got);
 			}
 		}

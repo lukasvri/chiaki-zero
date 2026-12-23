@@ -206,6 +206,8 @@ public slots:
     void updateVSync();
     void show();
     void presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us = 0);
+    // The same, but a frame that was still on its way when its session ended is dropped
+    void presentStreamFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us);
 
     AVBufferRef *vulkanHwDeviceCtx();
     // Set per session by QmlBackend::createSession: Intel "auto" picked Vulkan video decode.
