@@ -601,6 +601,30 @@ static MunitResult test_punch_hole_canceled_before(const MunitParameter params[]
 	return MUNIT_OK;
 }
 
+// Canceled while the router is still being asked: no wait for it, now or when the worker thread ends.
+static MunitResult test_offer_canceled(const MunitParameter params[], void *user)
+{
+	(void)params; (void)user;
+	FakeConsole console;
+	fake_console_init(&console, get_test_log());
+	Session *session = console.session;
+	console.cancel_after_ms = 300;
+	session->upnp_thread_running = true; // and does not end
+	session->upnp_start_ms = chiaki_time_now_monotonic_ms();
+	ChiakiThread cancel_thread;
+	munit_assert_int(chiaki_thread_create(&cancel_thread, cancel_thread_func, &console), ==, CHIAKI_ERR_SUCCESS);
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	munit_assert_int(holepunch_session_create_offer(session), ==, CHIAKI_ERR_CANCELED);
+	munit_assert_int(upnp_wait_discovery(session), ==, GATEWAY_STATUS_NOT_FOUND);
+	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, <, 1500);
+	munit_assert_null(session->our_offer_msg);
+	munit_assert_true(CHIAKI_SOCKET_IS_INVALID(session->ipv4_sock));
+	chiaki_thread_join(&cancel_thread, NULL);
+	session->upnp_thread_running = false;
+	fake_console_fini(&console);
+	return MUNIT_OK;
+}
+
 // The console offers a connection and we could not: an error, not a crash.
 static MunitResult test_punch_hole_without_offer(const MunitParameter params[], void *user)
 {
@@ -783,6 +807,7 @@ MunitTest tests_holepunch[] = {
 	{ "/punch_hole_silent_console", test_punch_hole_silent_console, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/punch_hole_canceled", test_punch_hole_canceled, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/punch_hole_canceled_before", test_punch_hole_canceled_before, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/offer_canceled", test_offer_canceled, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/punch_hole_without_offer", test_punch_hole_without_offer, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests", test_psn_requests, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_requests_at_once", test_psn_requests_at_once, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

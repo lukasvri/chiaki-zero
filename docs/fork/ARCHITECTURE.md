@@ -453,7 +453,7 @@ Both are off and only start with their override; what an old store says about th
     `chiaki_session_stop()` cancels the punch, which looks for that every half second. Before, Cancel at that moment
     froze the window until the punch was over.
   - Tested on a PS5 on 2026-12-23: the first try after a pause of 3 s worked, and the picture was back about 25 s after
-    the loss was noticed. A connect over PSN took 18.6 and 19.2 s.
+    the loss was noticed. A connect over PSN took 18.4 to 21.4 s.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
   lost-frames counter come from threads of the app. They go through `chiaki_stream_connection_send_mic_packet`,
   `_request_idr` and `_get_frames_lost_total`, which hold `feedback_sender_mutex` and return
@@ -491,6 +491,9 @@ Both are off and only start with their override; what an old store says about th
   - `lib/src/remote/holepunch.c`: asynchronous UPnP (`upnp_wait_discovery` /
     `chiaki_holepunch_upnp_finish`); `state_cond` uses broadcast. It `#define`s `CURLSSLOPT_SCHANNEL_AIA`
     if the curl headers lack it.
+  - Asks only for routers, 1 s for each of two types. `upnpDiscover()` waits 2 s for each of four types: without a
+    router that answers, the offer took 5.7 s of a connect of 21.4 s (PS5, 2026-12-23), now 1.9 s of 18.4 s. Cancel
+    ends the wait.
 - **PSN connect, waits** (`lib/src/remote/holepunch.c`, checked against a fake console in `test/holepunch.c`):
   - After the console answered, a hole waits for 1 s without a request from it, before we send ACCEPT. Upstream waits
     that second again after ACCEPT. Here the second wait only answers what came meanwhile, and lasts 1 s only if

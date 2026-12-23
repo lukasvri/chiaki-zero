@@ -372,6 +372,7 @@ typedef struct session_t
     bool upnp_thread_running;
     bool upnp_thread_created;
     uint64_t upnp_start_ms;
+    bool upnp_given_up; // canceled while waiting for it: nobody waits again
 
     uint8_t data1[16];
     uint8_t data2[16];
@@ -842,6 +843,7 @@ CHIAKI_EXPORT Session* chiaki_holepunch_session_init(
     session->upnp_thread_running = false;
     session->upnp_thread_created = false;
     session->upnp_start_ms = 0;
+    session->upnp_given_up = false;
 
     ChiakiErrorCode err;
     err = chiaki_mutex_init(&session->notif_mutex, false);
@@ -960,8 +962,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_holepunch_upnp_discover(Session *session)
     return CHIAKI_ERR_SUCCESS;
 }
 
-// Waits for background UPnP discovery, at most UPNP_DISCOVER_TIMEOUT_MS after it started, and returns
-// the gateway status to use. A discovery still running after that counts as no gateway.
+// Waits for background UPnP discovery, at most UPNP_DISCOVER_TIMEOUT_MS after it started or until
+// chiaki_holepunch_main_thread_cancel(), which stays pending for the caller, and returns the gateway status to use. A discovery still running after that counts as no gateway.
 static UPNPGatewayStatus upnp_wait_discovery(Session *session)
 {
     chiaki_mutex_lock(&session->state_mutex);
@@ -970,12 +972,22 @@ static UPNPGatewayStatus upnp_wait_discovery(Session *session)
         const uint64_t wait_start = chiaki_time_now_monotonic_ms();
         const uint64_t deadline = session->upnp_start_ms + UPNP_DISCOVER_TIMEOUT_MS;
         uint64_t now = wait_start;
-        while(session->upnp_thread_running && now < deadline)
+        while(session->upnp_thread_running && now < deadline && !session->upnp_given_up)
         {
-            chiaki_cond_timedwait(&session->state_cond, &session->state_mutex, deadline - now);
+            // In short rounds: the cancel does not take state_mutex, so its signal can be missed
+            const uint64_t round = deadline - now < 200 ? deadline - now : 200;
+            chiaki_cond_timedwait(&session->state_cond, &session->state_mutex, round);
             now = chiaki_time_now_monotonic_ms();
+            chiaki_mutex_unlock(&session->state_mutex);
+            chiaki_mutex_lock(&session->stop_mutex);
+            const bool canceled = session->main_should_stop;
+            chiaki_mutex_unlock(&session->stop_mutex);
+            chiaki_mutex_lock(&session->state_mutex);
+            session->upnp_given_up |= canceled;
         }
-        if(session->upnp_thread_running)
+        if(session->upnp_thread_running && session->upnp_given_up)
+            CHIAKI_LOGI(session->log, "UPnP discovery: canceled, not waiting for it");
+        else if(session->upnp_thread_running)
             CHIAKI_LOGW(session->log, "UPnP discovery timed out after %d ms, skipping", UPNP_DISCOVER_TIMEOUT_MS);
         else
             CHIAKI_LOGI(session->log, "UPnP discovery finished, waited %llu ms for it", (unsigned long long)(now - wait_start));
@@ -2974,6 +2986,12 @@ CHIAKI_EXPORT ChiakiErrorCode holepunch_session_create_offer(Session *session)
             break;
         }
     }
+    if (take_cancel(session))
+    {
+        CHIAKI_LOGI(session->log, "holepunch_session_create_offer: canceled");
+        err = CHIAKI_ERR_CANCELED;
+        goto cleanup;
+    }
     memcpy(session->client_local_ip, candidate_local->addr, sizeof(candidate_local->addr));
     if (!have_addr)
     {
@@ -3948,10 +3966,16 @@ static ChiakiErrorCode get_client_addr_local(Session *session, Candidate *local_
 static ChiakiErrorCode upnp_get_gateway_info(ChiakiLog *log, UPNPGatewayInfo *info)
 {
     int success = 0;
-    struct UPNPDev *devlist = upnpDiscover(
-        2000 /** ms, delay*/, NULL, NULL, 0, 0, 2, &success);
+    // Only routers, one second each. upnpDiscover() asks for four types and waits for each in turn, so on a network
+    // without UPnP the connect took 5 s longer; the last type finds everything but routers.
+    static const char * const routers[] = {
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:1", // newer ones answer to :1 too
+        "urn:schemas-upnp-org:service:WANIPConnection:1",
+        NULL
+    };
+    struct UPNPDev *devlist = upnpDiscoverDevices(routers, 1000 /** ms, for each */, NULL, NULL, 0, 0, 2, &success, 0);
     if (devlist == NULL || success != UPNPDISCOVER_SUCCESS) {
-        CHIAKI_LOGI(log, "Failed to find UPnP-capable devices on network: err=%d", success);
+        CHIAKI_LOGI(log, "No router with UPnP on this network: err=%d", success);
         return CHIAKI_ERR_NETWORK;
     }
 

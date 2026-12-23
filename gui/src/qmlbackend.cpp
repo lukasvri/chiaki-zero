@@ -1359,6 +1359,8 @@ void QmlBackend::checkPsnConnection(const ChiakiErrorCode &result)
             applyDiscoveryState();
             if (reconnecting_session)
                 reconnectFailed(QString());
+            else
+                emit sessionChanged(nullptr); // "Cancelling" is over
             break;
         default:
             setConnectState(PsnConnectState::ConnectFailed);
