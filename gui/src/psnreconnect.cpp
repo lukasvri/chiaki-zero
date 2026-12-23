@@ -64,6 +64,13 @@ int PsnReconnect::NextTry()
 	return active ? pauses_ms[tries++] : GIVE_UP;
 }
 
+ChiakiErrorCode PsnConnectResult(ChiakiErrorCode result, bool stopped)
+{
+	if(stopped)
+		return CHIAKI_ERR_CANCELED; // also when it was done just then
+	return result == CHIAKI_ERR_CANCELED ? CHIAKI_ERR_UNKNOWN : result;
+}
+
 bool PsnReconnectSelfTest()
 {
 	bool all = true;
@@ -181,5 +188,11 @@ bool PsnReconnectSelfTest()
 		const bool started = pause > 1000 && r.IsActive() && r.GetCause() == PsnReconnect::Cause::Apply && r.GetTry() == 1;
 		report("new settings: the same tries", started && r.AttemptFailed(IN_USE) != GIVE_UP && r.GetTry() == 2);
 	}
+	report("a hole punch that the console broke off is a failure, a cancelled one is not",
+		PsnConnectResult(CHIAKI_ERR_CANCELED, false) == CHIAKI_ERR_UNKNOWN
+		&& PsnConnectResult(CHIAKI_ERR_CANCELED, true) == CHIAKI_ERR_CANCELED
+		&& PsnConnectResult(CHIAKI_ERR_SUCCESS, true) == CHIAKI_ERR_CANCELED // cancelled just as it was done
+		&& PsnConnectResult(CHIAKI_ERR_SUCCESS, false) == CHIAKI_ERR_SUCCESS
+		&& PsnConnectResult(CHIAKI_ERR_HOST_DOWN, false) == CHIAKI_ERR_HOST_DOWN);
 	return all;
 }

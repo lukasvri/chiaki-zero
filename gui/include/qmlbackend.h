@@ -423,7 +423,7 @@ private:
     // After the pause the connect in reconnect_info, or the end of reconnecting. The old session is gone.
     void continuePsnReconnect(int pause_ms, const QString &error);
     // With the stored sign-in, once the PSN connection before it is cleaned up
-    void createPsnSession(StreamSessionConnectInfo info);
+    void createPsnSession(StreamSessionConnectInfo info, int waited_ms = 0);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
     void setupPsnTimers();
     void applyDiscoveryState();

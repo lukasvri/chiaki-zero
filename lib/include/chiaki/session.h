@@ -329,6 +329,7 @@ typedef struct chiaki_session_t
 	ChiakiStopPipe stop_pipe;
 	bool auto_regist;
 	bool should_stop;
+	bool punching_data_hole; // chiaki_session_stop() has to cancel it
 	bool ctrl_failed;
 	bool ctrl_session_id_received;
 	bool ctrl_login_pin_requested;

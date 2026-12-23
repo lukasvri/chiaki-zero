@@ -837,7 +837,10 @@ void QmlBackend::goToSleep()
             session->GoToBed();
         session->Stop();
         if(!session_info.duid.isEmpty())
+        {
+            connect_canceled |= !session_started;
             psnCancel(true);
+        }
         // New settings over PSN: that connect waits for the internet by itself
         resume_session = !(reconnect_pending && psn_reconnect.IsActive());
     }
@@ -1280,7 +1283,7 @@ void QmlBackend::psnCancel(bool stop_thread)
 
 void QmlBackend::checkPsnConnection(const ChiakiErrorCode &result)
 {
-    const ChiakiErrorCode err = connect_canceled ? CHIAKI_ERR_CANCELED : result; // cancelled just as it was done
+    const ChiakiErrorCode err = PsnConnectResult(result, connect_canceled);
     if (err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_CANCELED && psn_auto_retries_left > 0 && !psn_reconnect.IsActive() && session) {
         // The first PSN holepunch after a fresh start or registration often times out; a second try
         // normally connects. Retry once on our own instead of sending the user back to the menu.
@@ -3519,13 +3522,14 @@ void QmlBackend::continuePsnReconnect(int pause_ms, const QString &error)
     });
 }
 
-void QmlBackend::createPsnSession(StreamSessionConnectInfo info)
+void QmlBackend::createPsnSession(StreamSessionConnectInfo info, int waited_ms)
 {
-    if (StreamSession::PsnCleanupRunning()) {
+    // A clean-up that hangs must not keep the player from playing until the app is restarted
+    if (StreamSession::PsnCleanupRunning() && waited_ms < 30000) {
         const quint64 generation = connect_generation;
-        QTimer::singleShot(250, this, [this, info, generation]() {
+        QTimer::singleShot(250, this, [this, info, waited_ms, generation]() {
             if (generation == connect_generation && !session)
-                createPsnSession(info);
+                createPsnSession(info, waited_ms + 250);
         });
         return;
     }

@@ -57,6 +57,10 @@ class PsnReconnect
 		int NextTry();
 };
 
+/** How a hole punch ended. The library also says CANCELED when the console or PSN broke it off, and that is a failure.
+ *  @param stopped by the player, or because the PC goes to sleep */
+ChiakiErrorCode PsnConnectResult(ChiakiErrorCode result, bool stopped);
+
 bool PsnReconnectSelfTest();
 
 #endif //CHIAKI_PSNRECONNECT_H

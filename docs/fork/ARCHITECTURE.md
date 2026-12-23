@@ -424,6 +424,8 @@ Both are off and only start with their override; what an old store says about th
     because the frame queue (direct frame mapping off) would take all later frames for late ones.
   - A login PIN that let the player in is kept in memory for as long as the session exists and sent once per attempt.
     If the console refuses it, the player is asked. Waiting for the player has no time limit.
+  - Not measured on a real console: how long it reports "in use" after a loss, and whether games send their trigger
+    effects again.
 - **Reconnecting over PSN** (`PsnReconnect` decides, `QmlBackend` does the work): the same causes as at home, and
   "Reconnect to apply". Every attempt is a new `StreamSession` with a new hole punch, so the last picture is gone and
   every attempt has its own session log.
@@ -438,10 +440,12 @@ Both are off and only start with their override; what an old store says about th
     `cancelConnect()`, and `connect_generation` stops what was still waiting. Discovery stays off meanwhile.
   - The login PIN that let the player in goes along in memory only.
   - Taking down the old hole punch talks to PSN and the router. That runs on a thread of its own, because without
-    internet it may take 20 s, and the next connect over PSN waits for it (`StreamSession::PsnCleanupRunning`).
+    internet it may take 20 s, and the next connect over PSN waits for it (`StreamSession::PsnCleanupRunning`), for at most 30 s.
+  - The library says CANCELED also when the console or PSN breaks the hole punch off. `PsnConnectResult` tells that from
+    a cancel by the player or sleep, so that it counts as a failed attempt.
+  - `session.c` gives back `state_mutex` while it punches the data hole, and `chiaki_session_stop()` cancels the punch.
+    Before, Cancel at that moment froze the window until the punch was over.
   - Not tested with a real console: how long it says "in use" after a loss, and so whether the pauses are right.
-  - Not measured on a real console: how long it reports "in use" after a loss, and whether games send their trigger
-    effects again.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
   lost-frames counter come from threads of the app. They go through `chiaki_stream_connection_send_mic_packet`,
   `_request_idr` and `_get_frames_lost_total`, which hold `feedback_sender_mutex` and return

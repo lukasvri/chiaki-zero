@@ -21,6 +21,10 @@
 
 #include "test_log.h"
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 // The two steps of a PSN link that can fail before anything is sent.
 static bool rudp_init_fails, regist_start_fails;
 static unsigned int regist_cleanups; // of a registration that never started
@@ -51,11 +55,42 @@ static void test_regist_fini(ChiakiRegist *regist)
 		chiaki_regist_fini(regist);
 }
 
+static void sleep_ms(unsigned int ms)
+{
+#ifdef _WIN32
+	Sleep(ms);
+#else
+	usleep(ms * 1000);
+#endif
+}
+
+// A hole punch that gets no answer, for up to 3 s. It ends when it is cancelled.
+static bool punch_running, punch_canceled;
+
+static ChiakiErrorCode test_punch_hole(ChiakiHolepunchSession session, ChiakiHolepunchPortType port_type)
+{
+	(void)session; (void)port_type;
+	__atomic_store_n(&punch_running, true, __ATOMIC_SEQ_CST);
+	for(int i = 0; i < 300 && !__atomic_load_n(&punch_canceled, __ATOMIC_SEQ_CST); i++)
+		sleep_ms(10);
+	return __atomic_load_n(&punch_canceled, __ATOMIC_SEQ_CST) ? CHIAKI_ERR_CANCELED : CHIAKI_ERR_TIMEOUT;
+}
+
+static void test_punch_cancel(ChiakiHolepunchSession session, bool stop_thread)
+{
+	(void)session; (void)stop_thread;
+	__atomic_store_n(&punch_canceled, true, __ATOMIC_SEQ_CST);
+}
+
+#define chiaki_holepunch_session_punch_hole test_punch_hole
+#define chiaki_holepunch_main_thread_cancel test_punch_cancel
 #define chiaki_rudp_init test_rudp_init
 #define chiaki_regist_start test_regist_start
 #define chiaki_regist_stop test_regist_stop
 #define chiaki_regist_fini test_regist_fini
 #include "../lib/src/session.c"
+#undef chiaki_holepunch_session_punch_hole
+#undef chiaki_holepunch_main_thread_cancel
 #undef chiaki_rudp_init
 #undef chiaki_regist_start
 #undef chiaki_regist_stop
@@ -275,6 +310,41 @@ static MunitResult test_psn_regist_cancel(const MunitParameter params[], void *d
 {
 	(void)params; (void)data;
 	munit_assert_int(link_over_psn(true), ==, CHIAKI_QUIT_REASON_STOPPED);
+	return MUNIT_OK;
+}
+
+static void *punch_thread_func(void *user)
+{
+	ChiakiSession *session = user;
+	chiaki_mutex_lock(&session->state_mutex);
+	const ChiakiErrorCode err = session_punch_data_hole(session);
+	chiaki_mutex_unlock(&session->state_mutex);
+	return (void *)(uintptr_t)err;
+}
+
+// Cancel while the data hole is punched, which may take a minute: the GUI thread calls this and must not wait, and
+// the punch ends early.
+static MunitResult test_cancel_data_hole(const MunitParameter params[], void *data)
+{
+	(void)params;
+	Fixture *f = data;
+	punch_running = punch_canceled = false;
+	ChiakiThread thread;
+	munit_assert_int(chiaki_thread_create(&thread, punch_thread_func, &f->session), ==, CHIAKI_ERR_SUCCESS);
+	while(!__atomic_load_n(&punch_running, __ATOMIC_SEQ_CST))
+		sleep_ms(1);
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	munit_assert_int(chiaki_session_stop(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	const uint64_t stop_ms = chiaki_time_now_monotonic_ms() - start;
+	void *result;
+	munit_assert_int(chiaki_thread_join(&thread, &result), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_uint64(stop_ms, <, 1000);
+	munit_assert_int((int)(uintptr_t)result, ==, CHIAKI_ERR_CANCELED);
+
+	// Without a punch there is nothing to cancel: it would stop the clean-up of the connection instead
+	punch_canceled = false;
+	munit_assert_int(chiaki_session_stop(&f->session), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_false(punch_canceled);
 	return MUNIT_OK;
 }
 
@@ -764,6 +834,7 @@ MunitTest tests_session[] = {
 	{ "/restart_after_stop", test_restart_after_stop, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_failed", test_psn_regist_failed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_cancel", test_psn_regist_cancel, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/cancel_data_hole", test_cancel_data_hole, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/psn_regist_not_started", test_psn_regist_not_started, NULL, NULL, MUNIT_TEST_OPTION_NONE, regist_step_params },
 	{ "/stream_quit_reason", test_stream_quit_reason, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/should_retry", test_should_retry, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
