@@ -586,7 +586,8 @@ function Invoke-StuckSetup([string]$Setup, [string]$At, [switch]$Kill) {
 	else {
 		$p = Start-Process $Setup '/SILENT', '/NORESTART' -PassThru
 		$ours = { @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $p.Id -and "$($_.CommandLine)".Contains($Setup) } | ForEach-Object { [int]$_.ProcessId }) }
-		$asks = Wait-For { $ids = & $ours; [Win]::Top() | Where-Object { [int][Win]::Pid($_) -in $ids -and (Get-Buttons $_).Count } }
+		# Its question, not the installer's own window: that one has a Cancel button for a moment, before the first file
+		$asks = Wait-For { $ids = & $ours; [Win]::Top() | Where-Object { [int][Win]::Pid($_) -in $ids -and [Win]::Class($_) -ne 'TWizardForm' -and (Get-Buttons $_).Count } }
 		$script:canCancel = @(Get-Wizards | Where-Object { [int][Win]::Pid($_) -in (& $ours) } | ForEach-Object { [Win]::Children($_) } | Where-Object { [Win]::Class($_) -eq 'TNewButton' }).Count -ne 0
 		# @() around the call: a single id comes back as a number, and number + number is the id of some other program
 		$ids = @(& $ours) + $p.Id
