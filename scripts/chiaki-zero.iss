@@ -210,14 +210,26 @@ end;
 procedure AddOwnList(var Lines: TArrayOfString; FileName: String);
 var
   List: TArrayOfString;
-  I, Known: Integer;
+  I: Integer;
+  HasExe, HasQt, HasChanges, HasList: Boolean;
 begin
   AddLines(List, FileName);
-  Known := 0;
+  HasExe := False;
+  HasQt := False;
+  HasChanges := False;
+  HasList := False;
   for I := 0 to GetArrayLength(List) - 1 do
-    if (List[I] = 'chiaki.exe') or (List[I] = 'Qt6Core.dll') or (List[I] = 'CHANGES-FORK.md') or (List[I] = FileList) then
-      Known := Known + 1;
-  if Known >= 4 then
+  begin
+    if List[I] = 'chiaki.exe' then
+      HasExe := True
+    else if List[I] = 'Qt6Core.dll' then
+      HasQt := True
+    else if List[I] = 'CHANGES-FORK.md' then
+      HasChanges := True
+    else if List[I] = FileList then
+      HasList := True;
+  end;
+  if HasExe and HasQt and HasChanges and HasList then
     AddLines(Lines, FileName);
 end;
 

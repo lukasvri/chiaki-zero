@@ -51,10 +51,12 @@ struct HiResTimer
 	HiResTimer &operator=(const HiResTimer &) = delete;
 };
 #endif
+} // namespace
 
-// Sleep until the deadline: Windows high-resolution waitable timer (~0.3 ms accuracy, minimal CPU spin),
-// falling back to coarse sleep + short yield on other platforms.
-void sleep_until_us(int64_t deadline, void *timer_handle)
+// Sleep until the deadline or until woken early (new frame arrival, hold change, or stop).
+// Uses a Windows high-resolution waitable timer (~0.3 ms accuracy, minimal CPU spin), falling back to
+// a wakeable condition_variable wait + short yield on other platforms.
+void FramePacer::SleepUntilUs(int64_t deadline, void *timer_handle, uint64_t gen)
 {
 	for (;;) {
 		const int64_t left = deadline - now_us();
@@ -66,20 +68,28 @@ void sleep_until_us(int64_t deadline, void *timer_handle)
 			// Negative 100 ns units = relative wait; wake 400 us early for final sub-ms spin.
 			due.QuadPart = -static_cast<LONGLONG>((left - 400) * 10);
 			if (SetWaitableTimer(static_cast<HANDLE>(timer_handle), &due, 0, nullptr, nullptr, FALSE)) {
-				WaitForSingleObject(static_cast<HANDLE>(timer_handle), INFINITE);
+				if (wake_event) {
+					HANDLE handles[2] = { static_cast<HANDLE>(timer_handle), static_cast<HANDLE>(wake_event) };
+					if (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
+						return;
+				} else {
+					WaitForSingleObject(static_cast<HANDLE>(timer_handle), INFINITE);
+				}
 				continue;
 			}
 		}
 #else
 		(void)timer_handle;
 #endif
-		if (left > 1500)
-			std::this_thread::sleep_for(std::chrono::microseconds(left - 1200));
-		else
+		if (left > 1500) {
+			std::unique_lock<std::mutex> l(mutex);
+			if (cv.wait_for(l, std::chrono::microseconds(left - 1200), [this, gen]() { return stop || wake_gen != gen; }))
+				return;
+		} else {
 			std::this_thread::yield();
+		}
 	}
 }
-} // namespace
 
 FramePacerSchedule::FramePacerSchedule(int64_t interval_us, int64_t grid_interval_us, bool legacy)
 	: interval_us(interval_us), grid_interval_us(grid_interval_us > 0 ? grid_interval_us : interval_us), legacy(legacy)
@@ -250,6 +260,9 @@ FramePacer::FramePacer(Release release, Discard discard, int64_t interval_us, in
 {
 	if (const char *e = chiaki_exp_get("CHIAKI_EXP_PACER_HOLD_US"))
 		schedule.SetFixedHoldUs(std::strtoll(e, nullptr, 10));
+#ifdef _WIN32
+	wake_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+#endif
 	thread = std::thread([this]() {
 #ifdef _WIN32
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -262,14 +275,30 @@ FramePacer::FramePacer(Release release, Discard discard, int64_t interval_us, in
 	});
 }
 
+void FramePacer::SignalWake()
+{
+	wake_gen++;
+#ifdef _WIN32
+	if (wake_event)
+		SetEvent(static_cast<HANDLE>(wake_event));
+#endif
+}
+
 FramePacer::~FramePacer()
 {
 	{
 		std::lock_guard<std::mutex> l(mutex);
 		stop = true;
+		SignalWake();
 	}
 	cv.notify_all();
 	thread.join();
+#ifdef _WIN32
+	if (wake_event) {
+		CloseHandle(static_cast<HANDLE>(wake_event));
+		wake_event = nullptr;
+	}
+#endif
 	std::vector<Item> left;
 	schedule.Clear(left);
 	for (Item &item : left)
@@ -283,6 +312,7 @@ void FramePacer::Push(const Item &item)
 		std::lock_guard<std::mutex> l(mutex);
 		schedule.Push(item, now_us(), dropped);
 		stat_drops += static_cast<int>(dropped.size());
+		SignalWake();
 	}
 	cv.notify_one();
 	for (Item &d : dropped)
@@ -301,8 +331,12 @@ void FramePacer::Deliver(FramePacer *pacer, const Item &item, const Release &dir
 
 void FramePacer::SetFixedHoldUs(int64_t us)
 {
-	std::lock_guard<std::mutex> l(mutex);
-	schedule.SetFixedHoldUs(us);
+	{
+		std::lock_guard<std::mutex> l(mutex);
+		schedule.SetFixedHoldUs(us);
+		SignalWake();
+	}
+	cv.notify_one();
 }
 
 void FramePacer::TakeStats(int *released, int *overflow_drops, double *avg_hold_ms, double *target_ms)
@@ -336,14 +370,20 @@ void FramePacer::Loop()
 	std::vector<Item> dropped;
 	for (;;) {
 		int64_t next;
+		uint64_t gen;
 		{
 			std::unique_lock<std::mutex> l(mutex);
 			cv.wait(l, [this]() { return stop || !schedule.Empty(); });
 			if (stop)
 				return;
 			next = schedule.NextUs(now_us());
+			gen = wake_gen;
+#ifdef _WIN32
+			if (wake_event)
+				ResetEvent(static_cast<HANDLE>(wake_event));
+#endif
 		}
-		sleep_until_us(next, timer_handle);
+		SleepUntilUs(next, timer_handle, gen);
 		Item item;
 		bool show;
 		{
@@ -535,6 +575,34 @@ bool FramePacerSelfTest()
 				break;
 		}
 		all &= check("recovered frame waits for the older one", {1, 2});
+	}
+	shown.clear();
+	{
+		// Lowering the hold while Loop() is sleeping must wake it up promptly instead of waiting out the old deadline
+		int64_t shown_at = 0;
+		std::condition_variable done_cv;
+		const auto timed_show = [&](FramePacer::Item &item) {
+			std::lock_guard<std::mutex> l(m);
+			shown.push_back(item.frame.pts);
+			shown_at = now_us();
+			done_cv.notify_all();
+		};
+		FramePacer pacer(timed_show, [](FramePacer::Item &) {});
+		pacer.SetFixedHoldUs(20000);
+		FramePacer::Deliver(&pacer, item(5, false), timed_show);
+		const int64_t t0 = now_us();
+		while (now_us() - t0 < 2000)
+			std::this_thread::yield();
+		const int64_t lowered_at = now_us();
+		pacer.SetFixedHoldUs(1000);
+		{
+			std::unique_lock<std::mutex> l(m);
+			done_cv.wait_for(l, std::chrono::milliseconds(100), [&]() { return !shown.empty(); });
+		}
+		const double wake_ms = shown_at ? (shown_at - lowered_at) / 1000.0 : 999.0;
+		const bool ok = shown == std::vector<int64_t>{5} && wake_ms < 8.0;
+		CHIAKI_LOGI(NULL, "Frame pacer selftest early wakeup: %s (%.1f ms)", ok ? "PASS" : "FAIL", wake_ms);
+		all &= ok;
 	}
 	shown.clear();
 	FramePacer::Deliver(nullptr, item(3, true), show);
