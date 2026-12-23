@@ -100,11 +100,15 @@ public:
 
 private:
 	void Loop();
+	void SleepUntilUs(int64_t deadline, void *timer_handle, uint64_t gen);
+	void SignalWake();
 
 	Release release;
 	Discard discard;
 	std::mutex mutex;
 	std::condition_variable cv;
+	void *wake_event = nullptr; // Windows auto-reset HANDLE to wake SleepUntilUs early
+	uint64_t wake_gen = 0;
 	FramePacerSchedule schedule;
 	bool stop = false;
 	int stat_released = 0, stat_drops = 0;

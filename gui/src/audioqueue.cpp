@@ -82,8 +82,12 @@ void AudioQueue::Open(Mode new_mode, int new_channels, int rate)
 	overlap = static_cast<size_t>(2.5 * per_ms);
 	ring_frames = static_cast<size_t>(300 * per_ms);
 	ring.assign(ring_frames * channels, 0);
+	const size_t fill_longest = static_cast<size_t>(15 * per_ms);
+	fill_last.assign((fill_longest + 2 * overlap) * channels, 0);
 	write_pos = fill = written = filled = pull_frames = 0;
 	period.clear();
+	period.reserve(fill_longest * channels);
+	period_step.assign(channels, 0.0);
 	stats = {};
 	tail.clear();
 	pushed = false;
@@ -118,6 +122,12 @@ double AudioQueue::QueuedMs() const
 {
 	std::lock_guard<std::mutex> l(mutex);
 	return fill / per_ms;
+}
+
+double AudioQueue::TargetMs() const
+{
+	std::lock_guard<std::mutex> l(mutex);
+	return target_ms;
 }
 
 AudioQueue::Stats AudioQueue::GetStats() const
@@ -372,17 +382,19 @@ void AudioQueue::Pull(int16_t *out, size_t frames)
 }
 
 // Finds the period of the sound that was played last. The ring still holds it.
+// Uses pre-allocated buffers from Open() so the real-time audio callback never allocates.
 void AudioQueue::StartFill()
 {
 	const size_t shortest = static_cast<size_t>(2.5 * per_ms), longest = static_cast<size_t>(15 * per_ms);
 	const size_t need = longest + 2 * overlap;
 	period.clear();
-	if (written < need)
+	if (written < need || fill_last.size() < need * channels || period_step.size() < channels)
 		return;
-	std::vector<int16_t> last(need * channels);
-	for (size_t i = 0; i < need; i++)
-		memcpy(&last[i * channels], &ring[((write_pos + ring_frames - need + i) % ring_frames) * channels], channels * sizeof(int16_t));
-	const int16_t *end = last.data() + need * channels;
+	const size_t start = (write_pos + ring_frames - need) % ring_frames;
+	const size_t first = std::min(need, ring_frames - start);
+	memcpy(fill_last.data(), &ring[start * channels], first * channels * sizeof(int16_t));
+	memcpy(fill_last.data() + first * channels, &ring[0], (need - first) * channels * sizeof(int16_t));
+	const int16_t *end = fill_last.data() + need * channels;
 	const int16_t *match = end - 2 * overlap * channels;
 	size_t lag = shortest;
 	double best = -2.0;
@@ -396,7 +408,6 @@ void AudioQueue::StartFill()
 	period.assign(end - lag * channels, end);
 	// The end of the period leads into its start
 	Crossfade(end - overlap * channels, end - (lag + overlap) * channels, overlap, channels, &period[(lag - overlap) * channels]);
-	period_step.resize(channels);
 	for (size_t c = 0; c < channels; c++)
 		period_step[c] = static_cast<double>((end - channels)[c]) - period[c];
 }

@@ -97,6 +97,9 @@ console --UDP/Takion--> lib/src/takion.c
   - Of several frames that are due, only the newest is shown. When the next one is overdue as well, the pacer waits up
     to 2 ms for it. At least 10 ms between two frames, at most two waiting.
   - Smooth 30->60 forces a hold of at least 4 ms.
+  - **Wakeable sleep:** `FramePacer::Loop()` waits on a Windows high-resolution waitable timer together with an
+    auto-reset wake event (`WaitForMultipleObjects`), and falls back to a wakeable `condition_variable` wait on
+    other platforms, so new frames, hold reductions, or shutdown wake the thread immediately.
 - **Before 2026-12-23** the clock restarted at the first late frame, so frames were shown at the time that one came plus
   the hold. `CHIAKI_EXP_PACER_LEGACY=1` brings that back. Simulated with arrivals like those in four session logs over
   the internet (5 x 60 s each, old -> new): average wait 7.6..8.6 -> 7.6..8.6 ms, longest wait 27 -> 20 ms, spread of the
@@ -122,8 +125,9 @@ The player has one switch, "Picture filters" (section 1.4), and a sharpness slid
 | **On** (default) | lanczos (`CHIAKI_EXP_UPSCALER` overrides) | CfL, or the luma scaler with `CHIAKI_EXP_CHROMA_LANCZOS=1` (disables CfL) | on | 0.65 | CfL, then the detail filter |
 | **Off** | spline16 | bilinear | off | 0 | none |
 
-With RCAS as the detail filter, On took about 2.1 ms from 1080p to 1440p on an integrated GPU. The cost of
-ZeroWave-43, the default filter, has not been measured there. `CHIAKI_EXP_GPU_PASSES=1` logs it on a live stream.
+With RCAS as the detail filter, On took about 2.1 ms from 1080p to 1440p on an integrated GPU. On an Intel
+Arc 140T (1080p to 1440p live PS5 stream, 2026-12-23), the 3-pass ZeroWave-43 filter measured 7.7 to 8.4 ms
+in `gpu_render`. `CHIAKI_EXP_GPU_PASSES=1` logs per-pass cost on a live stream.
 On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 ms), measured offline with
 `scripts/zerowave/compare.py gpu` while other programs used the PC too.
 
@@ -273,8 +277,10 @@ Both are off and only start with their override; what an old store says about th
 ---
 
 ## 4. Audio (`gui/src/audioqueue.cpp`, `gui/src/streamsession.cpp`)
-- **Entry point:** `StreamSession::PushAudioFrame` applies the volume and calls `AudioQueue::Push`; SDL's audio
-  callback calls `AudioQueue::Pull` with a 10 ms device buffer. `AudioQueue` knows neither SDL, Qt nor the clock.
+- **Entry point:** `StreamSession::PushAudioFrame` applies the volume (zero-copy at 100 %, reused buffer below
+  100 %) and calls `AudioQueue::Push`; SDL's audio callback calls `AudioQueue::Pull` with a 10 ms device buffer.
+  `AudioQueue::StartFill` uses pre-allocated buffers from `Open()` so the audio callback never allocates on the
+  heap. `AudioQueue` knows neither SDL, Qt nor the clock.
 - **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` plays everything as it
   comes, with a 30 ms device buffer):
   - **What is measured:** how late each frame is compared with the fastest one of the last 3 s. The queue plus that

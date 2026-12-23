@@ -71,3 +71,15 @@ Third-party parts are listed in `THIRD-PARTY.md`.
 - Fork CI workflow (`.github/workflows/ci.yaml`); upstream-only release, notification and maintenance
   workflows are skipped outside the upstream repository.
 - Portability and UI work for more platforms (in progress).
+
+### 2026-12-20 to 2026-12-23: v2.3.0
+
+- **ZeroWave-43**: replaced the 12-pass hand-tuned filter with a 3-pass steerable reconstruction kernel fitted on
+  real game video (`scripts/zerowave/`), with a dedicated PQ HDR10 path.
+- **Audio and frame pacing**: rewrote `AudioQueue` (`gui/src/audioqueue.cpp`) with adaptive jitter-based target,
+  waveform gap-filling (PLC), and zero heap allocations on the audio callback thread; improved `FramePacer`
+  (`gui/src/framepacer.cpp`) with adaptive burst-aware hold and wakeable high-resolution waits.
+- **Reconnect**: automatic reconnect on unexpected stream disconnects for both local LAN and PSN streams.
+- **Installer and updater**: Windows per-user Inno Setup installer (`scripts/chiaki-zero.iss`) and staged in-app
+  updater with automatic rollback on failed launch (`gui/src/updateinstall.cpp`).
+- **UI**: simplified settings and stream profiles, automatic "This PC" hardware advice, and QML/C++ self-tests.

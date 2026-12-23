@@ -23,10 +23,10 @@
 | **Picture sharpness on 1440p / 4K screens** | **ZeroWave-43**, an upscaling filter made from real game video | Basic scaling | FSR 1.0 |
 | **Ease of use** | **Plug & play** with simple choices + automatic "This PC" tips | Technical menus and jargon | Clean, manual tweaks |
 | **Input lag & smoothness** | **Ultra-low delay**, smooth 60 fps pacing, auto 120 Hz screen match | Occasional micro-stutter on 144 Hz screens | Smooth pacing |
-| **Sound sync** | **Tightly synced** with video, no sudden cutouts | Can lag slightly behind video | Good |
+| **Sound sync** | **Tightly synced** with video, smooths over brief network hiccups | Can lag slightly behind video | Good |
 | **Intel laptops & GPUs** | **Works smoothly out of the box** (no driver crashes) | Can crash with Intel Vulkan decode | Works well |
 | **Wireless DualSense haptics** | **Full Bluetooth haptics** + clean touchpad clicks | Basic rumble over Bluetooth (USB for full) | Basic rumble over Bluetooth (USB for full) |
-| **Playing away from home** | Over **PlayStation Network**, you only sign in. Up to **50 Mbps**, learns a bitrate that fits your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
+| **Playing away from home** | Over **PlayStation Network** (~30-40 sec connect), you only sign in. Up to **50 Mbps**, auto-reconnects on drops, learns a bitrate that fits your internet | PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
 | **Updates** | **1-click update** inside the app | Manual download each time | Built-in updater |
 
 ---
@@ -76,7 +76,7 @@ Chiaki-Zero also looks for a new version when you start it, at most once a day, 
 
 ## Play Away From Home
 
-Sign in to **PlayStation Network** in Chiaki-Zero and press **Play**. There is nothing else to set up: at home the stream goes straight over your own network, and away from home it goes over PlayStation Network, up to **50 Mbps**. Connecting that way takes about half a minute. If a stream lost packets, the next one starts at a lower bitrate.
+Sign in to **PlayStation Network** in Chiaki-Zero and press **Play**. There is nothing else to set up: at home the stream goes straight over your own network, and away from home it goes over PlayStation Network, up to **50 Mbps**. Connecting over PSN takes about 30 to 40 seconds. If the connection drops, Chiaki-Zero automatically reconnects (both at home and over PSN). If a stream lost packets, the next one starts at a lower bitrate.
 
 <details>
 <summary><b>Advanced: use Tailscale instead</b></summary>

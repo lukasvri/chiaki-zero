@@ -2254,7 +2254,7 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
                         stats["pacerDrops"] = drops;
                     }
                     if (log_now)
-                        qCInfo(chiakiGui).nospace() << "[latency] decoder=" << stats["decoder"].toString()
+                        qCInfo(chiakiGui).nospace().noquote() << "[latency] decoder=" << stats["decoder"].toString()
                             << " " << stats["width"].toInt() << "x" << stats["height"].toInt()
                             << " fps=" << QString::number(stats["fps"].toDouble(), 'f', 1)
                             << " decode_ms avg=" << QString::number(stats["decodeMs"].toDouble(), 'f', 2)

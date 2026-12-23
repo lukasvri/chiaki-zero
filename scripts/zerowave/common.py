@@ -8,6 +8,7 @@ import hashlib
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -15,7 +16,19 @@ import urllib.request
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SHADERS = REPO / 'gui/res/shaders'
 WORK = pathlib.Path(os.environ.get('ZEROWAVE_WORK', REPO / 'build/zerowave'))
-FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
+
+
+def _find_ffmpeg():
+    if os.environ.get('FFMPEG'):
+        return os.environ['FFMPEG']
+    found = shutil.which('ffmpeg')
+    if found:
+        return found
+    msys = pathlib.Path(r'C:\msys64\ucrt64\bin\ffmpeg.exe')
+    return str(msys) if msys.exists() else 'ffmpeg'
+
+
+FFMPEG = _find_ffmpeg()
 
 URL = 'https://media.xiph.org/video/derf/'
 W, H = 1920, 1080

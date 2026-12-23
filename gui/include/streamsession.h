@@ -332,6 +332,7 @@ class StreamSession : public QObject
 		SDL_AudioDeviceID audio_in;
 		size_t audio_out_sample_size;
 		AudioQueue audio_queue; // locks itself: filled by PushAudioFrame, emptied by SDL's audio thread
+		std::vector<uint8_t> audio_mix_buf; // reused by PushAudioFrame when scaling volume (< 100%)
 		// [audio] stats, logged every 5 s from PushAudioFrame (audio receive thread only)
 		unsigned int audio_out_rate = 48000;
 		// Low-latency audio (default; CHIAKI_EXP_AUDIO_LOWLAT=0 plays everything as it comes): 10 ms device

@@ -2518,35 +2518,31 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 	}
 	UpdateAudioQueueStats(now, samples_count);
 
-	const int buf_bytes = (int)(samples_count * audio_out_sample_size);
-	QByteArray buf;
+	const size_t buf_bytes = samples_count * audio_out_sample_size;
+	const int16_t *pcm = og_buf;
 	if(audio_volume < SDL_MIX_MAXVOLUME)
 	{
-		buf.fill(0, buf_bytes);
-		SDL_MixAudioFormat((uint8_t *)buf.data(), (uint8_t *)og_buf, AUDIO_S16SYS, buf.size(), audio_volume);
+		audio_mix_buf.assign(buf_bytes, 0);
+		SDL_MixAudioFormat(audio_mix_buf.data(), reinterpret_cast<const uint8_t *>(og_buf), AUDIO_S16SYS, (Uint32)buf_bytes, audio_volume);
+		pcm = reinterpret_cast<const int16_t *>(audio_mix_buf.data());
 	}
-	else
-	{
-		buf.resize(buf_bytes);
-		memcpy(buf.data(), og_buf, (size_t)buf_bytes);
-	}
-	if(!audio_queue.Push(now, reinterpret_cast<const int16_t *>(buf.constData()), samples_count))
+	if(!audio_queue.Push(now, pcm, samples_count))
 		return;
 #if CHIAKI_GUI_ENABLE_SPEEX
 	// change samples to mono for processing with SPEEX
 	if(echo_resampler_buf && speech_processing_enabled && !mic.muted)
 	{
-		if(buf.size() != (int)(mic_buf.size_bytes * 2))
+		if(buf_bytes != (size_t)(mic_buf.size_bytes * 2))
 		{
 			CHIAKI_LOGW(log.GetChiakiLog(),
-				"Skipping echo reference frame with unexpected size %d, expected %u",
-				buf.size(), mic_buf.size_bytes * 2);
+				"Skipping echo reference frame with unexpected size %zu, expected %u",
+				buf_bytes, mic_buf.size_bytes * 2);
 			return;
 		}
 		SDL_AudioCVT cvt = echo_speex_cvt;
 		cvt.len = mic_buf.size_bytes * 2;
 		cvt.buf = echo_resampler_buf;
-		memcpy(echo_resampler_buf, buf.constData(), mic_buf.size_bytes * 2);
+		memcpy(echo_resampler_buf, pcm, mic_buf.size_bytes * 2);
 		if(SDL_ConvertAudio(&cvt) != 0)
 		{
 			CHIAKI_LOGE(log.GetChiakiLog(), "Failed to resample echo audio: %s", SDL_GetError());

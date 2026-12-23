@@ -44,7 +44,7 @@ public:
 	void Pause();
 
 	double QueuedMs() const;
-	double TargetMs() const { return target_ms; }
+	double TargetMs() const;
 	Stats GetStats() const;
 
 private:
@@ -71,6 +71,7 @@ private:
 	Stats stats;
 
 	// Filling a gap: one period of the last sound, repeated
+	std::vector<int16_t> fill_last; // pre-allocated scratch for StartFill() on the audio thread
 	std::vector<int16_t> period;
 	std::vector<double> period_step; // from the last real sample to the period, per channel
 	size_t filled = 0; // frames since the queue ran dry, 0 while it has sound
