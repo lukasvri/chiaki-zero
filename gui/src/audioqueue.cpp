@@ -124,6 +124,12 @@ double AudioQueue::QueuedMs() const
 	return fill / per_ms;
 }
 
+double AudioQueue::TargetMs() const
+{
+	std::lock_guard<std::mutex> l(mutex);
+	return target_ms;
+}
+
 AudioQueue::Stats AudioQueue::GetStats() const
 {
 	std::lock_guard<std::mutex> l(mutex);

@@ -44,7 +44,7 @@ public:
 	void Pause();
 
 	double QueuedMs() const;
-	double TargetMs() const { return target_ms; }
+	double TargetMs() const;
 	Stats GetStats() const;
 
 private:
