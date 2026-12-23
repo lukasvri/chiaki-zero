@@ -3593,10 +3593,8 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
         const QString why = registering
             ? tr("Sign in to PlayStation Network to link %1 without a code.").arg(host_name)
             : tr("Sign in to PlayStation Network to play %1 over the internet.").arg(host_name);
-        if (reconnecting_session) {
-            reconnectFailed(why);
-            return;
-        }
+        if (reconnecting_session)
+            reconnectFailed(QString()); // home, where the notice has the button to sign in
         failConnect(why, false, QStringLiteral("signIn"));
         return;
     }
@@ -3645,10 +3643,12 @@ void QmlBackend::startPsnConnect(const StreamSessionConnectInfo &info_in, const 
         const QString why = *unauthorized
             ? tr("Your PlayStation sign-in has expired. Sign in again to play over the internet.")
             : tr("Could not refresh the PlayStation sign-in: %1").arg(*error_text);
-        if (reconnecting_session) {
+        if (reconnecting_session && !*unauthorized) {
             reconnectFailed(why);
             return;
         }
+        if (reconnecting_session)
+            reconnectFailed(QString()); // as above: trying again cannot work
         failConnect(why, !*unauthorized, *unauthorized ? QStringLiteral("signIn") : QStringLiteral("retry"));
     });
     psnToken->RefreshPsnToken(settings->GetPsnRefreshToken());
@@ -5111,6 +5111,9 @@ void QmlBackend::setupPsnTimers()
                 resume_session = false;
                 psn_reconnect_tries = 0;
                 psn_reconnect_timer->stop();
+                setProgress(QStringLiteral("psnLinking"));
+                if (!reconnecting_session)
+                    emit showPsnView(); // the clean-up of the connection before can take a while
                 createPsnSession(session_info);
                 return;
             }

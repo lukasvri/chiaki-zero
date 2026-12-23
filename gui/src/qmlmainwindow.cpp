@@ -5699,6 +5699,14 @@ renderer_backend_ready:
     present_stats_timer = new QTimer(this);
     present_stats_timer->setInterval(1000);
     connect(present_stats_timer, &QTimer::timeout, this, &QmlMainWindow::updatePresentStats);
+    if(exit_app_on_stream_exit)
+    {
+        // Gave up connecting again, or was cancelled meanwhile
+        connect(backend, &QmlBackend::reconnectingChanged, this, [this]() {
+            if(!backend->reconnecting() && !backend->qmlSession())
+                qGuiApp->quit();
+        }, Qt::QueuedConnection);
+    }
     connect(backend, &QmlBackend::sessionChanged, this, [this, exit_app_on_stream_exit](StreamSession *s) {
         const bool preserve_startup_warmup = s && startup_warmup_preserve_next_session_change;
         startup_warmup_preserve_next_session_change = false;
@@ -5816,7 +5824,12 @@ renderer_backend_ready:
         }
         if(session && exit_app_on_stream_exit)
         {
-            connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
+            // Not while the backend connects again: over PSN, and to apply settings, that ends the session and makes a
+            // new one. Its own handler is connected before this one, so it has decided by now.
+            connect(session, &StreamSession::SessionQuit, this, [this]() {
+                if(!backend->reconnecting())
+                    qGuiApp->quit();
+            }, Qt::QueuedConnection);
         }
         if(!session)
         {

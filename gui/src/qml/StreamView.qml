@@ -187,6 +187,7 @@ Item {
                     (useSeparateMenuWindow ? connectionContentWindow : connectionContentOverlay).show();
             });
         } else {
+            (useSeparateMenuWindow ? connectionContentWindow : connectionContentOverlay).hide();
             releaseInput();
         }
         updateOverlayInteractionActive();
@@ -831,6 +832,11 @@ Item {
         function show() {
             shownAt = Date.now();
             leaveButton.forceActiveFocus(Qt.TabFocusReason);
+        }
+        // Without this the button gets the focus back by itself at the next loss, for no reason that counts as keyboard
+        // or controller: then it has no ring, and Enter does nothing
+        function hide() {
+            leaveButton.focus = false;
         }
 
         Label {

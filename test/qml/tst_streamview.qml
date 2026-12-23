@@ -142,6 +142,25 @@ Item {
             compare(Chiaki.stops, [false]);
         }
 
+        // The button must work each time, not only for the first loss of a stream
+        function test_leave_from_second_overlay() {
+            // As in a stream: no control has the focus
+            for (let i = 0; i < 5 && root.Window.activeFocusItem; ++i)
+                root.Window.activeFocusItem.focus = false;
+            for (let i = 0; i < 2; ++i) {
+                session.secondsWithoutData = 8;
+                tryCompare(testCase, "focused", "Disconnect");
+                session.secondsWithoutData = 0;
+                tryVerify(() => !shows("Connection lost"));
+            }
+            session.secondsWithoutData = 8;
+            tryCompare(testCase, "focused", "Disconnect");
+            wait(1100);
+            compare(root.Window.activeFocusItem.visualFocus, true);
+            keyClick(Qt.Key_Return);
+            compare(Chiaki.stops, [false]);
+        }
+
         function test_overlay_replaces_menu() {
             Chiaki.window.menuRequested();
             compare(Chiaki.grabs, 1);
