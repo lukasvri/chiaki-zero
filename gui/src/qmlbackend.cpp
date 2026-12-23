@@ -3567,6 +3567,8 @@ void QmlBackend::createPsnSession(StreamSessionConnectInfo info, int waited_ms)
 {
     // A clean-up that hangs must not keep the player from playing until the app is restarted
     if (StreamSession::PsnCleanupRunning() && waited_ms < 30000) {
+        if (!waited_ms && !reconnecting_session && !info.auto_regist)
+            setProgress(QStringLiteral("psnLinking")); // not "starting", which ticks off every step before it
         const quint64 generation = connect_generation;
         QTimer::singleShot(250, this, [this, info, waited_ms, generation]() {
             if (generation == connect_generation && !session)
