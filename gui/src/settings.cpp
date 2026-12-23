@@ -545,6 +545,13 @@ QString Settings::RouteKind(const QString &host, const QString &source)
 	return kind;
 }
 
+QString Settings::AutomaticRoute(bool at_home, const QString &kind, bool answers, const QString &psn, bool use_tailscale)
+{
+	// A private address that does not answer is the one the console has at home
+	const bool away = !at_home && ((kind == QLatin1String("tailscale") && !use_tailscale) || (kind == QLatin1String("lan") && !answers));
+	return away && psn == QLatin1String("ready") ? QStringLiteral("psn") : QStringLiteral("address");
+}
+
 bool Settings::ResolveLocationFor(int mode, const QString &duid, const QString &host, QString *reason, const QString &source)
 {
 	bool remote;
@@ -1049,6 +1056,9 @@ bool Settings::FixedSettingsSelfTest()
 	}
 	report("sharpness 0 stays 0", with("upscale_sharpness=0", [](const Settings &s) { return s.GetEffectiveUpscaleSharpness() == 0; }));
 
+	report("Tailscale is off in a new store, and the choice is kept", with("", [](const Settings &s) { return !s.GetUseTailscale(); })
+		&& with("use_tailscale=true", [](const Settings &s) { return s.GetUseTailscale(); }));
+
 	report("picture filters are on in a new store", with("", [](const Settings &s) { return s.GetPictureFilters(); }));
 	report("the old Fast preset means filters off", with("placebo_preset=fast", [](const Settings &s) { return !s.GetPictureFilters(); }));
 	for(const char *preset : { "default", "high_quality", "high_quality_spatial", "high_quality_advanced_spatial", "custom", "unknown" })
@@ -1350,6 +1360,29 @@ bool Settings::HomeAwaySelfTest()
 			&& RouteKind(QStringLiteral("203.0.113.10"), {}) == QLatin1String("internet")
 			&& RouteSource(QStringLiteral("203.0.113.10")).isEmpty()
 			&& RouteSource(QStringLiteral("127.0.0.1")).isEmpty(), QStringLiteral("subnet route, LAN, Tailscale, internet"));
+		{
+			const struct { const char *name; bool at_home; const char *kind; bool answers; const char *psn; bool use_tailscale; const char *want; } routes[] = {
+				{ "at home", true, "lan", true, "ready", false, "address" },
+				{ "at home, just after a stream", true, "lan", false, "ready", false, "address" },
+				// Tailscale runs on this PC and has a route to the console, which is in the same house
+				{ "at home with a Tailscale route", true, "tailscale", true, "ready", false, "address" },
+				{ "away, the console answers over Tailscale", false, "tailscale", true, "ready", false, "psn" },
+				{ "away, not signed in to PSN", false, "tailscale", true, "signIn", false, "address" },
+				{ "away, not on the PSN account", false, "tailscale", true, "missing", false, "address" },
+				{ "away, Tailscale switched on", false, "tailscale", true, "ready", true, "address" },
+				{ "away, forwarded port", false, "internet", false, "ready", false, "address" },
+				{ "a network without broadcast", false, "lan", true, "ready", false, "address" },
+				{ "away, a saved home address", false, "lan", false, "ready", false, "psn" },
+				{ "away, a saved home address and Tailscale switched on", false, "lan", false, "ready", true, "psn" },
+				{ "away, a saved home address, not signed in to PSN", false, "lan", false, "signIn", false, "address" },
+				{ "away, a saved home address, not on the PSN account", false, "lan", false, "missing", false, "address" },
+			};
+			for(const auto &r : routes)
+			{
+				const QString got = AutomaticRoute(r.at_home, QLatin1String(r.kind), r.answers, QLatin1String(r.psn), r.use_tailscale);
+				report(QByteArray("automatic route: ").append(r.name).constData(), got == QLatin1String(r.want), got);
+			}
+		}
 		// 20: ResolveLocation (incl. Tailscale IPv4/IPv6 ranges)
 		QString r1, r2, r3, r4, r5, r6, r7, r8, r9;
 		const bool a = ResolveLocationFor(1, QStringLiteral("abcd"), QString(), &r1);
@@ -1997,6 +2030,16 @@ unsigned int Settings::GetWifiDroppedNotif() const
 void Settings::SetWifiDroppedNotif(unsigned int percent)
 {
 	settings.setValue("settings/wifi_dropped_notif_percent", percent);
+}
+
+bool Settings::GetUseTailscale() const
+{
+	return settings.value("settings/use_tailscale", false).toBool();
+}
+
+void Settings::SetUseTailscale(bool use)
+{
+	settings.setValue("settings/use_tailscale", use);
 }
 
 bool Settings::GetPortGuessingEnabled() const

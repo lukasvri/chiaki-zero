@@ -1,5 +1,6 @@
 #pragma once
 
+#include "psnreconnect.h"
 #include "streamsession.h"
 #include "discoverymanager.h"
 #include "qmlmainwindow.h"
@@ -32,6 +33,7 @@
 #endif
 
 class SystemdInhibit;
+class NetworkWatch;
 #ifdef Q_OS_MACOS
     class MacWakeSleep;
 #elif defined(Q_OS_WINDOWS)
@@ -100,6 +102,8 @@ class QmlBackend : public QObject
     Q_PROPERTY(QmlSettings* settings READ qmlSettings CONSTANT)
     Q_PROPERTY(AppUpdater* updater READ qmlUpdater CONSTANT)
     Q_PROPERTY(StreamSession* session READ qmlSession NOTIFY sessionChanged)
+    // The console of the session by name, or by address if it has none
+    Q_PROPERTY(QString sessionName READ sessionName NOTIFY sessionChanged)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList hiddenHosts READ hiddenHosts NOTIFY hiddenHostsChanged)
@@ -120,6 +124,8 @@ class QmlBackend : public QObject
     Q_PROPERTY(QDateTime psnDevicesUpdatedAt READ psnDevicesUpdatedAt NOTIFY psnDevicesChanged)
     Q_PROPERTY(QVariantMap connectProgress READ connectProgress NOTIFY connectProgressChanged)
     Q_PROPERTY(bool reconnecting READ reconnecting NOTIFY reconnectingChanged)
+    // The console of the last connect over PSN, when it answers over Tailscale now: a way in after a failure. Else empty.
+    Q_PROPERTY(QString tailscaleHostId READ tailscaleHostId NOTIFY hostsChanged)
     Q_PROPERTY(bool psnSignedIn READ psnSignedIn NOTIFY psnTokenChanged)
     Q_PROPERTY(QString psnOnlineId READ psnOnlineId NOTIFY psnTokenChanged)
     Q_PROPERTY(QString psnSignInStage READ psnSignInStage NOTIFY psnSignInStateChanged)
@@ -161,6 +167,7 @@ public:
     QmlSettings *qmlSettings() const;
     AppUpdater *qmlUpdater() const { return updater; }
     StreamSession *qmlSession() const;
+    QString sessionName() const;
     QList<QmlController*> qmlControllers() const;
 
     // Whether the app looks for consoles on the local network now: always, except while streaming.
@@ -173,6 +180,9 @@ public:
     QDateTime psnDevicesUpdatedAt() const { return psn_devices_updated_at; }
     QVariantMap connectProgress() const { return connect_progress; }
     bool reconnecting() const { return reconnecting_session; }
+    // A stream over PSN is being connected again by itself, or to apply new settings
+    bool psnReconnecting() const { return psn_reconnect.IsActive(); }
+    QString tailscaleHostId() const;
     bool psnSignedIn() const;
     QString psnOnlineId() const;
     QString psnSignInStage() const { return psn_signin_stage; }
@@ -224,7 +234,7 @@ public:
     void psnSessionStart();
     void startSession(bool emit_session_changed = true);
 
-    void checkPsnConnection(const ChiakiErrorCode &err);
+    void checkPsnConnection(const ChiakiErrorCode &result);
 
     void checkNickname(QString nickname);
 
@@ -271,9 +281,9 @@ public:
 
     // ---- UI overhaul (U3) ----
     Q_INVOKABLE void connectToHostId(const QString &id);
-    // The ways to reach a linked console: { psn, address, tailscale }, see ui/RouteText.js
+    // The ways to reach a linked console: { psn, address, tailscale, useTailscale }, see ui/RouteText.js
     Q_INVOKABLE QVariantMap connectRoutes(const QString &id) const;
-    // Like connectToHostId, but over the chosen route: "psn" or "address"
+    // Like connectToHostId, but over the chosen route: "psn", "address" or "tailscale"
     Q_INVOKABLE void connectToHostVia(const QString &id, const QString &route);
     Q_INVOKABLE void openTailscale();
     Q_INVOKABLE bool wakeUpHostId(const QString &id);
@@ -382,8 +392,10 @@ private:
         bool psn_only = false;
         bool display = true;
         QString id;
-        QString route; // chosen by the player: "psn" or "address", empty = automatic
+        QString route; // chosen by the player: "psn", "address" or "tailscale", empty = automatic
 
+        // Linked, and there is a way to it. displayServerById also finds a console that only the settings know.
+        bool CanPlay() const { return valid && registered && (psn_only || !GetHostAddr().isEmpty()); }
         QString GetHostAddr() const { return discovered ? discovery_host.host_addr : manual_host.GetHost(); }
         bool IsPS5() const { return discovered ? discovery_host.ps5 :
             (registered ? chiaki_target_is_ps5(registered_host.GetTarget()) : (psn_only ? psn_host.IsPS5() : true)); }
@@ -401,8 +413,26 @@ private:
     DisplayServer displayServerAt(int index) const;
     DisplayServer displayServerById(const QString &id) const;
     DisplayServer displayServerVia(const QString &id, const QString &route) const;
+    // The way Play takes to the console of this card (Settings::AutomaticRoute)
+    DisplayServer automaticServer(const DisplayServer &card) const;
+    // The address of the last connect, right after it: the search has not found the console again yet
+    DisplayServer lastAddressServer(const DisplayServer &card) const;
+    bool atHome(const DisplayServer &server) const;
+    QString psnRoute(const QString &id) const;
+    bool prefersPsn(const DisplayServer &card) const;
+    bool waitsForPsnList(const DisplayServer &card) const;
+    // Play has to wait until the search has told whether the saved home address of this console answers
+    bool waitsForSearch(const DisplayServer &card) const;
+    void tryAutoConnect();
+    void retryPsnList();
     QString displayNameOf(const DisplayServer &server) const;
     void connectToServer(const DisplayServer &server, QString nickname);
+    // The console of the running session again, with the current settings and the same window
+    StreamSessionConnectInfo connectInfoAgain() const;
+    // After the pause the connect in reconnect_info, or the end of reconnecting. The old session is gone.
+    void continuePsnReconnect(int pause_ms, const QString &error);
+    // With the stored sign-in, once the PSN connection before it is cleaned up
+    void createPsnSession(StreamSessionConnectInfo info, int waited_ms = 0);
     void startPsnConnect(const StreamSessionConnectInfo &info, const QString &host_id, const QString &host_name, bool registering);
     void setupPsnTimers();
     void applyDiscoveryState();
@@ -433,6 +463,7 @@ private:
     void updatePsnHosts();
     void updateAudioVolume();
     void resumeFromSleep();
+    void wokeUp();
     uint32_t getStreamShortcut() const;
     void updateStreamShortcut();
     QString getExecutable();
@@ -451,6 +482,8 @@ private:
     QThread *frame_thread = {};
     QTimer *psn_reconnect_timer = {};
     QTimer *psn_auto_connect_timer = {};
+    QTimer *psn_list_retry_timer = {}; // after a failed first try to get the console list
+    int psn_list_retries = 0;
     QTimer *wakeup_start_timer = {};
     QTimer *wakeup_resend_timer = {};
     int psn_reconnect_tries = 0;
@@ -478,6 +511,7 @@ private:
     void abrFirstFrame();
     void abrTick();
     SystemdInhibit *sleep_inhibit = {};
+    NetworkWatch *network_watch = {};
 #ifdef Q_OS_MACOS
     MacWakeSleep *mac_wake_sleep = {};
 #elif defined(Q_OS_WINDOWS)
@@ -536,6 +570,7 @@ private:
     // ---- UI overhaul (U3) state ----
     QVariantList psn_devices_raw;               // every PS5 on the account (duid, name, ps5, remotePlayEnabled)
     bool psn_devices_loading = false;
+    bool psn_token_refreshing = false;          // refreshAuth() runs; the devices are loaded after it
     QDateTime psn_devices_updated_at;
     bool psn_hosts_refresh_again = false;       // a refresh was requested while one was running
     QVariantMap connect_progress;
@@ -551,6 +586,8 @@ private:
     bool session_started = false;               // session->Start() ran (sessionChanged(session) was emitted)
     quint64 connect_generation = 0;             // bumps on cancel; async steps of an older connect give up
     bool reconnect_pending = false;             // waiting for the old session to quit
+    int reconnect_pause_ms = 0;                 // from then until the new connect
+    PsnReconnect psn_reconnect;
     StreamSessionConnectInfo reconnect_info = {};
     QString psn_signin_stage, psn_signin_message;
     QString psn_signin_url;                     // the one login URL of the running sign-in

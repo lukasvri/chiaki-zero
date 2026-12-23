@@ -78,6 +78,12 @@ QString ZeroWaveNativeShader(const QString &zerowave);
 enum class ScaleDirection { None, Up, Down };
 ScaleDirection ScaleDirectionFor(float src_w, float src_h, float dst_w, float dst_h);
 
+// How long a change of the menu, a message or the statistics waits for the next video frame, to be drawn with it: a
+// picture of its own costs the GPU the whole filter chain again (7.5 ms on an integrated one), and a video frame that
+// comes meanwhile has to wait for that. 0 = draw now: no video is running, or none came for 50 ms (20 ms while the menu
+// or a dialog is open, so that it moves evenly also at 30 fps). Times in us; last_frame_us 0 = no video yet.
+int64_t OverlayWaitUs(int64_t now_us, int64_t last_frame_us, int64_t last_picture_us, bool menu_open);
+
 // "HDR brightness" in nits for the target of this frame, 0 = Auto. Only for HDR pictures: on an SDR one it would
 // darken everything, and the row that could undo it is hidden then.
 int TargetPeakFor(int stored_nits, const struct pl_color_space *frame);

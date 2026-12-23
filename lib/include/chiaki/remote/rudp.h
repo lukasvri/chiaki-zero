@@ -193,7 +193,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_recv(ChiakiRudp rudp,
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_select_recv(ChiakiRudp rudp, size_t buf_size, RudpMessage *message);
 
 /**
- * Receives the rudp message. Must use select separately from this function
+ * Receives the rudp message. Must use select separately from this function. A late packet from punching the hole
+ * gives an empty message.
  *
  * @param rudp Pointer to the Rudp instance to use
  * @param[in] buf_size The size of the received message

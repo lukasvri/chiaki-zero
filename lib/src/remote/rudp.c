@@ -1,6 +1,7 @@
 #include <chiaki/remote/rudp.h>
 #include <chiaki/random.h>
 #include <chiaki/thread.h>
+#include <chiaki/time.h>
 #include <chiaki/remote/rudpsendbuffer.h>
 
 #include <math.h>
@@ -16,6 +17,7 @@
 #define RUDP_CONSTANT 0x244F244F
 #define RUDP_SEND_BUFFER_SIZE 16
 #define RUDP_EXPECT_TIMEOUT_MS 1000
+#define HOLE_PUNCH_PACKET_SIZE 88
 typedef struct rudp_t
 {
     uint16_t counter;
@@ -419,19 +421,32 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_send_raw(RudpInstance *rudp, uint8_t *
 	return CHIAKI_ERR_SUCCESS;
 }
 
+/** Whether a packet is a request or a response from punching the hole (holepunch.c). RUDP packets start with 0xC. */
+static bool is_hole_punch_packet(const uint8_t *buf, CHIAKI_SSIZET_TYPE size)
+{
+    return size == HOLE_PUNCH_PACKET_SIZE && (buf[0] == 0x06 || buf[0] == 0x07) && !buf[1] && !buf[2] && !buf[3];
+}
+
 CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_select_recv(RudpInstance *rudp, size_t buf_size,  RudpMessage *message)
 {
     uint8_t buf[buf_size]; 
-	ChiakiErrorCode err = chiaki_stop_pipe_select_single(&rudp->stop_pipe, rudp->sock, false, RUDP_EXPECT_TIMEOUT_MS);
-	if(err == CHIAKI_ERR_TIMEOUT || err == CHIAKI_ERR_CANCELED)
-		return err;
-	if(err != CHIAKI_ERR_SUCCESS)
+	ChiakiErrorCode err;
+	CHIAKI_SSIZET_TYPE received_sz;
+	const uint64_t deadline = chiaki_time_now_monotonic_ms() + RUDP_EXPECT_TIMEOUT_MS;
+	do
 	{
-		CHIAKI_LOGE(rudp->log, "Rudp select failed: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
-		return err;
-	}
+		const uint64_t now = chiaki_time_now_monotonic_ms();
+		err = chiaki_stop_pipe_select_single(&rudp->stop_pipe, rudp->sock, false, now < deadline ? deadline - now : 0);
+		if(err == CHIAKI_ERR_TIMEOUT || err == CHIAKI_ERR_CANCELED)
+			return err;
+		if(err != CHIAKI_ERR_SUCCESS)
+		{
+			CHIAKI_LOGE(rudp->log, "Rudp select failed: " CHIAKI_SOCKET_ERROR_FMT, CHIAKI_SOCKET_ERROR_VALUE);
+			return err;
+		}
 
-	CHIAKI_SSIZET_TYPE received_sz = recv(rudp->sock, (CHIAKI_SOCKET_BUF_TYPE) buf, buf_size, 0);
+		received_sz = recv(rudp->sock, (CHIAKI_SOCKET_BUF_TYPE) buf, buf_size, 0);
+	} while(is_hole_punch_packet(buf, received_sz)); // one that came late is no answer to what we sent
 	if(received_sz <= 8)
 	{
 		if(received_sz < 0)
@@ -451,6 +466,11 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_rudp_recv_only(RudpInstance *rudp, size_t b
 {
     uint8_t buf[buf_size];
 	CHIAKI_SSIZET_TYPE received_sz = recv(rudp->sock, (CHIAKI_SOCKET_BUF_TYPE) buf, buf_size, 0);
+	if(is_hole_punch_packet(buf, received_sz)) // its bytes could be read as an acknowledgement or a finish message
+	{
+		memset(message, 0, sizeof(*message));
+		return CHIAKI_ERR_SUCCESS;
+	}
 	if(received_sz <= 8)
 	{
 		if(received_sz < 0)

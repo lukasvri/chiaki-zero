@@ -49,6 +49,8 @@ set(SOURCE_FILES
 	src/deviceplan.cpp
 	include/playererror.h
 	src/playererror.cpp
+	include/psnreconnect.h
+	src/psnreconnect.cpp
 	include/playertext.h
 	src/playertext.cpp
 	res/resources.qrc
@@ -83,10 +85,15 @@ set(SOURCE_FILES
 	src/qmlsvgprovider.cpp
 	include/systemdinhibit.h
 	src/systemdinhibit.cpp
+	include/networkwatch.h
+	src/networkwatch.cpp # Wi-Fi mode, router ping (Windows; does nothing elsewhere)
 	include/d3d11vkbridge.h
 	src/d3d11vkbridge.cpp # D3D11->Vulkan zero-copy (Windows; no-op stubs elsewhere)
 	include/framepacer.h
 	src/framepacer.cpp # portable (std::thread + monotonic clock)
+	include/audioqueue.h
+	src/audioqueue.cpp
+	src/audioqueuetest.cpp # the simulation it was tuned with
 	include/picturelogic.h
 	src/picturelogic.cpp
 	include/systeminfo.h

@@ -25,6 +25,7 @@
 #include <QWindow>
 #include <QCursor>
 #include <QMutexLocker>
+#include <QThreadPool>
 #include <QtMath>
 #include <atomic>
 
@@ -258,38 +259,6 @@ class SdeckHapticsWorker : public QObject
 #endif
 
 
-// Shortens one interleaved int16 frame by `remove` sample frames with linear interpolation, i.e. it
-// plays slightly faster. Used to work off audio backlog: a few % speed-up for a fraction of a second
-// is not audible, unlike dropping a whole 10 ms frame. Returns the number of frames written to out.
-size_t ChiakiAudioCompressFrame(const int16_t *in, size_t frames, int channels, size_t remove, int16_t *out)
-{
-	if(channels <= 0 || frames < 2 || remove == 0 || remove >= frames / 2)
-	{
-		if(channels > 0)
-			memcpy(out, in, frames * (size_t)channels * sizeof(int16_t));
-		return frames;
-	}
-	const size_t out_frames = frames - remove;
-	// first and last input samples are kept, so consecutive frames join without a step
-	const double step = (double)(frames - 1) / (double)(out_frames - 1);
-	for(size_t i = 0; i < out_frames; i++)
-	{
-		const double pos = i * step;
-		size_t i0 = (size_t)pos;
-		if(i0 >= frames - 1)
-			i0 = frames - 2;
-		const double f = pos - (double)i0;
-		for(int c = 0; c < channels; c++)
-		{
-			const double a = in[i0 * channels + c];
-			const double b = in[(i0 + 1) * channels + c];
-			const long v = lround(a + (b - a) * f);
-			out[i * channels + c] = (int16_t)qBound(-32768L, v, 32767L);
-		}
-	}
-	return out_frames;
-}
-
 void StreamSession::GetPacketTotals(quint64 *rx, quint64 *lost)
 {
 	uint64_t r = 0, l = 0;
@@ -474,7 +443,8 @@ static void FfmpegFrameCb(ChiakiFfmpegDecoder *decoder, void *user);
 
 StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObject *parent)
 	: QObject(parent),
-		log(this, connect_info.log_level_mask, connect_info.log_file),
+		log_owner(std::make_shared<SessionLog>(this, connect_info.log_level_mask, connect_info.log_file)),
+		log(*log_owner),
 	ffmpeg_decoder(nullptr),
 #if CHIAKI_LIB_ENABLE_PI_DECODER
 	pi_decoder(nullptr),
@@ -898,8 +868,13 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 		}
 		UpdateSecondsWithoutData();
 	});
+}
 
-	StartAudioOutDrainThread();
+static std::atomic<int> psn_cleanups { 0 };
+
+bool StreamSession::PsnCleanupRunning()
+{
+	return psn_cleanups > 0;
 }
 
 StreamSession::~StreamSession()
@@ -913,18 +888,9 @@ StreamSession::~StreamSession()
 		// The audio receive thread runs until chiaki_session_join below
 		audio_out_ready.store(false);
 		QMutexLocker audio_out_locker(&audio_out_mutex);
-		StopAudioOutDrainThread();
 		if(audio_out)
 			SDL_CloseAudioDevice(audio_out);
 		audio_out = 0;
-	}
-	{
-		QMutexLocker locker(&audio_out_ring_mutex);
-		audio_out_ring_buf.clear();
-		audio_out_ring_read_pos = 0;
-		audio_out_ring_write_pos = 0;
-		audio_out_ring_fill = 0;
-		audio_out_overflow_logged = false;
 	}
 	if(audio_in)
 		SDL_CloseAudioDevice(audio_in);
@@ -947,7 +913,17 @@ StreamSession::~StreamSession()
 		chiaki_session_stop(&session);
 		chiaki_session_join(&session);
 	}
+	const ChiakiHolepunchSession holepunch = std::exchange(session.holepunch_session, nullptr);
 	chiaki_session_fini(&session);
+	if(holepunch)
+	{
+		// Talks to PSN and the router, which takes up to 20 s when the internet is gone, and this is the GUI thread
+		psn_cleanups++;
+		QThreadPool::globalInstance()->start([holepunch, log = log_owner]() {
+			chiaki_holepunch_session_fini(holepunch);
+			psn_cleanups--;
+		});
+	}
 	delete bt_haptics.exchange(nullptr);
 	chiaki_opus_decoder_fini(&opus_decoder);
 	chiaki_opus_encoder_fini(&opus_encoder);
@@ -1077,7 +1053,7 @@ void StreamSession::HandleQuit(ChiakiQuitReason reason, const QString &reason_st
 	const uint64_t elapsed_ms = phase == CHIAKI_CONNECT_PHASE_FIRST ? (uint64_t)connect_timer.elapsed()
 		: chiaki_reconnect_window_used_ms(&reconnect_window, now_ms);
 	const bool retry = chiaki_session_should_retry(phase, reason, !holepunch_session, elapsed_ms);
-	if(stop_requested && (retry || reconnecting))
+	if(stop_requested && (retry || reconnecting || reason == CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST))
 	{
 		FinishQuit(CHIAKI_QUIT_REASON_STOPPED, QString());
 		return;
@@ -1904,19 +1880,10 @@ void StreamSession::OpenAudioOut()
 	audio_out_ready.store(false);
 	audio_out_on_fallback = false;
 	QMutexLocker audio_out_locker(&audio_out_mutex);
-	StopAudioOutDrainThread();
 	if(audio_out)
 	{
 		SDL_CloseAudioDevice(audio_out);
 		audio_out = 0;
-	}
-	{
-		QMutexLocker locker(&audio_out_ring_mutex);
-		audio_out_ring_buf.clear();
-		audio_out_ring_read_pos = 0;
-		audio_out_ring_write_pos = 0;
-		audio_out_ring_fill = 0;
-		audio_out_overflow_logged = false;
 	}
 
 	SDL_AudioSpec spec = {0};
@@ -1929,7 +1896,7 @@ void StreamSession::OpenAudioOut()
 	if(audio_lowlat)
 	{
 #ifdef Q_OS_WIN
-		// 10 ms device period; the jitter cushion lives in the queue (see AudioOutTargetBytes).
+		// 10 ms device period; the jitter cushion lives in audio_queue.
 		spec.samples = (Uint16)qMax(128u, rate / 100);
 #else
 		// Only tuned on WASAPI. Elsewhere ask for a power-of-two period (512 frames, about 10.7 ms at 48 kHz)
@@ -1938,23 +1905,21 @@ void StreamSession::OpenAudioOut()
 		spec.samples = 512;
 		allowed_changes = SDL_AUDIO_ALLOW_SAMPLES_CHANGE;
 #endif
-		audio_target_ms = 24.0;
-		audio_frames_total = 0;
-		audio_safety_ms = 10.0;
-		audio_window_min_ms = audio_prev_min_ms = 1e9;
-		audio_last_bump_us = audio_last_trim_us = 0;
-		audio_big_gaps.clear();
-		audio_gap_floor_ms = 0.0;
-		audio_last_big_gap_us = 0;
-		audio_splice_pending = false;
-		audio_gap_hist_us.clear();
-		audio_gap_hist_pos = 0;
 	}
 	else
 		spec.samples = audio_buffer_size / audio_out_sample_size;
 	audio_stat_last_push_us = 0; // the time this takes is not a network gap
-	audio_out_device_bytes = (size_t)spec.samples * audio_out_sample_size;
-	audio_out_target_bytes = (size_t)(audio_target_ms * rate / 1000.0) * audio_out_sample_size;
+	audio_out_device_ms = spec.samples * 1000.0 / rate;
+	const char *const rules = chiaki_exp_get("CHIAKI_EXP_AUDIO_QUEUE");
+	audio_queue.Open(!audio_lowlat ? AudioQueue::Mode::Fixed : rules && !strcmp(rules, "legacy") ? AudioQueue::Mode::Legacy
+		: AudioQueue::Mode::Adaptive, channels, rate);
+	audio_stat_queue = {};
+	// On SDL's audio thread, which SDL_CloseAudioDevice waits for
+	spec.callback = [](void *user, Uint8 *stream, int len) {
+		StreamSession *const session = static_cast<StreamSession *>(user);
+		session->audio_queue.Pull(reinterpret_cast<int16_t *>(stream), (size_t)len / session->audio_out_sample_size);
+	};
+	spec.userdata = this;
 
 	SDL_AudioSpec obtained;
 	audio_out = SDL_OpenAudioDevice(audio_out_device_name.isEmpty() ? nullptr : qUtf8Printable(audio_out_device_name), false, &spec, &obtained, allowed_changes);
@@ -1975,7 +1940,7 @@ void StreamSession::OpenAudioOut()
 	if(allowed_changes & SDL_AUDIO_ALLOW_SAMPLES_CHANGE)
 	{
 		if(obtained.samples)
-			audio_out_device_bytes = (size_t)obtained.samples * audio_out_sample_size;
+			audio_out_device_ms = obtained.samples * 1000.0 / rate;
 		CHIAKI_LOGI(log.GetChiakiLog(), "[audio] device period %u frames (requested %u)", (unsigned)obtained.samples, (unsigned)spec.samples);
 	}
 
@@ -1984,17 +1949,7 @@ void StreamSession::OpenAudioOut()
 			"Audio output (%s) opened with converted format %#x, %u channels @ %u Hz (requested %#x, %u channels @ %u Hz)",
 			opened_device, obtained.format, obtained.channels, obtained.freq, spec.format, spec.channels, spec.freq);
 
-	{
-		QMutexLocker locker(&audio_out_ring_mutex);
-		audio_out_ring_buf.resize((int)(audio_buffer_size * 8));
-		audio_out_ring_read_pos = 0;
-		audio_out_ring_write_pos = 0;
-		audio_out_ring_fill = 0;
-		audio_out_overflow_logged = false;
-	}
-
 	SDL_PauseAudioDevice(audio_out, 0);
-	StartAudioOutDrainThread();
 	audio_out_ready.store(true);
 
 	CHIAKI_LOGI(log.GetChiakiLog(), "Audio output (%s) opened with %u channels @ %d Hz, buffer size %u (%s)",
@@ -2553,196 +2508,16 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 	std::unique_lock<QMutex> audio_out_lock(audio_out_mutex, std::try_to_lock);
 	if(!audio_out_lock.owns_lock() || !audio_out_ready.load())
 		return;
+	const int64_t now = (int64_t)chiaki_time_now_monotonic_us();
 	if(!audio_volume)
 	{
-		// Muted: the first frame after unmuting must not count the mute as a network gap (it would set
-		// the gap floor to 45 ms and pause catch-up), so restart the gap measurement like a new session.
+		// Muted: the time until the first frame after unmuting is not a network gap
+		audio_queue.Pause();
 		audio_stat_last_push_us = 0;
 		return;
 	}
+	UpdateAudioQueueStats(now, samples_count);
 
-	bool drop_frame = false;
-	bool pad_frame = false;
-	size_t compress_frames = 0; // backlog: play this frame slightly faster (see below)
-	Uint32 sdl_queued = 0;
-
-	{
-		// [audio] stats: how much audio waits before it is heard, how evenly packets arrive, gaps.
-		const int64_t now = (int64_t)chiaki_time_now_monotonic_us();
-		const double rate = audio_out_rate ? (double)audio_out_rate : 48000.0;
-		const double bytes_per_ms = audio_out_sample_size * rate / 1000.0;
-		size_t ring_fill;
-		{
-			QMutexLocker locker(&audio_out_ring_mutex);
-			ring_fill = audio_out_ring_fill;
-		}
-		sdl_queued = SDL_GetQueuedAudioSize(audio_out);
-		const double queued_ms = (sdl_queued + ring_fill) / bytes_per_ms;
-		if(audio_stat_last_push_us && sdl_queued == 0 && ring_fill == 0)
-		{
-			audio_stat_starved++;
-			audio_pub_starves.fetch_add(1, std::memory_order_relaxed);
-		}
-		audio_stat_frame_ms = samples_count * 1000.0 / rate;
-		if(audio_stat_last_push_us)
-		{
-			const int64_t gap = now - audio_stat_last_push_us;
-			audio_stat_gaps_us.push_back(gap);
-			audio_stat_gap_max_ms = qMax(audio_stat_gap_max_ms, gap / 1000.0);
-			if(audio_lowlat)
-			{
-				// Queue target = p95 packet gap (last ~2 s) + one frame, 20..80 ms. Grows at once,
-				// shrinks by 2 ms per second; a starved device adds 10 ms right away.
-				if(audio_gap_hist_us.size() < 200)
-					audio_gap_hist_us.push_back(gap);
-				else
-					audio_gap_hist_us[audio_gap_hist_pos] = gap;
-				audio_gap_hist_pos = (audio_gap_hist_pos + 1) % 200;
-				audio_frames_total++;
-				const bool starved_now = audio_frames_total > 100 && sdl_queued == 0 && ring_fill == 0;
-				double target = audio_target_ms;
-				// Gap-aware floor. The PSN stream stalls for 50-95 ms every ~20 s in bursts; the starvation
-				// bump below reacted only after each dropout and then decayed back before the next stall
-				// (2026-12-06 logs: ~3.5 dropouts/min). Remember the large gaps of the last 45 s and keep
-				// the queue minimum at min(45, 1.2 * largest gap - 10) ms. Simulated against those logs
-				// (scratchpad audiotest/sim7_final): -60..-70 % silence, -50..-67 % dropouts, +15..17 ms
-				// average audio delay (together with the catch-up pause below).
-				const double gap_ms = gap / 1000.0;
-				if(gap_ms >= 25.0)
-					audio_big_gaps.emplace_back(now, gap_ms);
-				if(gap_ms >= 40.0)
-					audio_last_big_gap_us = now;
-				while(!audio_big_gaps.empty() && audio_big_gaps.front().first < now - 45000000)
-					audio_big_gaps.pop_front();
-				double gap_peak_ms = 0.0;
-				for(const auto &g : audio_big_gaps)
-					gap_peak_ms = qMax(gap_peak_ms, g.second);
-				audio_gap_floor_ms = gap_peak_ms > 0.0 ? qMin(45.0, 1.2 * gap_peak_ms - 10.0) : 0.0;
-				// Backlog control. A network gap makes the device play silence, and the late packets
-				// then sit in the queue for good (input and output run at the same rate), so latency
-				// only ever grows. Track the lowest queue level per second: whatever stays above the
-				// safety margin is pure delay, and a 10 ms frame is dropped (preferably a quiet one).
-				// The margin grows by 10 ms when the device ran dry (at most every 500 ms, max 40 ms)
-				// and shrinks by 0.5 ms per second (min 5 ms).
-				if(starved_now && now - audio_last_bump_us > 500000)
-				{
-					audio_safety_ms = qMin(40.0, audio_safety_ms + 10.0);
-					audio_last_bump_us = now;
-					// The device just played silence anyway: 10 ms more of it right here is not heard,
-					// and gives the queue the cushion the new margin asks for.
-					if(audio_safety_ms < 40.0 || audio_prev_min_ms < qMax(audio_safety_ms, audio_gap_floor_ms))
-						pad_frame = true;
-				}
-				if(queued_ms < audio_window_min_ms - audio_removed_since_min_ms)
-				{
-					audio_window_min_ms = queued_ms;
-					audio_removed_since_min_ms = 0.0; // removals before this reading are already in it
-				}
-				if(audio_frames_total % 100 == 0)
-				{
-					// removals made after the window's low point are not in it yet: do not count them twice
-					audio_prev_min_ms = qMax(0.0, audio_window_min_ms - audio_removed_since_min_ms);
-					audio_window_min_ms = 1e9;
-					audio_removed_since_min_ms = 0.0;
-					audio_safety_ms = qMax(5.0, audio_safety_ms - 0.5);
-				}
-				const double frame_ms = samples_count * 1000.0 / rate;
-				// Lowest queue level known: last second's minimum, or a lower reading in this second
-				// (e.g. right after an underrun), minus what was removed since.
-				const double eff_min = qMin(audio_prev_min_ms, audio_window_min_ms - audio_removed_since_min_ms);
-				const double slack = eff_min - qMax(audio_safety_ms, audio_gap_floor_ms);
-				if(eff_min < 1e8 && !pad_frame && slack >= frame_ms && now - audio_last_trim_us > 100000)
-				{
-					int peak = 0;
-					for(size_t i = 0; i < samples_count * (audio_out_sample_size / sizeof(int16_t)); i++)
-						peak = qMax(peak, qAbs((int)og_buf[i]));
-					if(peak < 800 || slack >= 3 * frame_ms)
-					{
-						audio_prev_min_ms -= frame_ms;
-						audio_removed_since_min_ms += frame_ms;
-						audio_last_trim_us = now;
-						audio_stat_trimmed++;
-						drop_frame = true;
-					}
-				}
-				// Smaller backlogs, and loud frames, are worked off by playing slightly faster: 1 % below
-				// 5 ms of slack, 2 % above (pitch +17/+34 cents for a fraction of a second). The 10 ms frame
-				// drop above could never remove the last 0..10 ms. Only on a calm network (no underrun for
-				// 10 s): with frequent stalls it only traded latency for more dropouts (simulated).
-				// Also paused for 30 s after any arrival gap >= 40 ms: it drained the queue to the margin
-				// right before the next stall (seen in the 2026-12-06 logs).
-				// Accounting is done at queue_audio.
-				if(!drop_frame && !pad_frame && eff_min < 1e8 && slack >= 1.0 && now - audio_last_bump_us > 10000000
-				   && (!audio_last_big_gap_us || now - audio_last_big_gap_us >= 30000000))
-				{
-					const double rm_ms = qMin(slack, frame_ms * (slack >= 5.0 ? 0.02 : 0.01));
-					compress_frames = (size_t)(rm_ms * rate / 1000.0);
-				}
-				if(audio_frames_total % 100 == 0 && audio_gap_hist_us.size() >= 100)
-				{
-					std::vector<int64_t> g = audio_gap_hist_us;
-					std::sort(g.begin(), g.end());
-					const double want = qBound(12.0, g[g.size() * 95 / 100] / 1000.0 + samples_count * 1000.0 / rate, 80.0);
-					target = want > target ? want : qMax(want, target - 2.0);
-				}
-				if(target != audio_target_ms)
-				{
-					audio_target_ms = target;
-					audio_out_target_bytes = (size_t)(target * rate / 1000.0) * audio_out_sample_size;
-				}
-			}
-		}
-		audio_stat_last_push_us = now;
-		// audioStats (QML stats overlay), read once a second on the GUI thread
-		audio_pub_queue_x10.store(static_cast<int>(queued_ms * 10.0), std::memory_order_relaxed);
-		audio_pub_target_x10.store(static_cast<int>(AudioOutTargetBytes() / bytes_per_ms * 10.0), std::memory_order_relaxed);
-		audio_pub_safety_x10.store(static_cast<int>(audio_safety_ms * 10.0), std::memory_order_relaxed);
-		audio_stat_frames++;
-		audio_stat_queued_sum_ms += queued_ms;
-		audio_stat_queued_max_ms = qMax(audio_stat_queued_max_ms, queued_ms);
-		audio_stat_queued_min_ms = qMin(audio_stat_queued_min_ms, queued_ms);
-		if(!audio_stat_window_us)
-			audio_stat_window_us = now;
-		if(now - audio_stat_window_us >= 5000000)
-		{
-			std::vector<int64_t> g = audio_stat_gaps_us;
-			std::sort(g.begin(), g.end());
-			const double p50 = g.empty() ? 0 : g[g.size() / 2] / 1000.0;
-			const double p95 = g.empty() ? 0 : g[g.size() * 95 / 100] / 1000.0;
-			CHIAKI_LOGI(log.GetChiakiLog(),
-				"[audio] frames=%d frame_ms=%.1f queued_ms avg=%.1f min=%.1f max=%.1f arrival_gap_ms p50=%.1f p95=%.1f max=%.1f starved=%d cleared=%d trimmed=%d caught_up_ms=%.1f safety_ms=%.1f device_buffer_ms=%.1f queue_target_ms=%.1f gap_floor_ms=%.1f",
-				audio_stat_frames, audio_stat_frame_ms, audio_stat_queued_sum_ms / audio_stat_frames,
-				audio_stat_queued_min_ms, audio_stat_queued_max_ms, p50, p95, audio_stat_gap_max_ms,
-				audio_stat_starved, audio_stat_clears, audio_stat_trimmed, audio_stat_caughtup_ms, audio_safety_ms,
-				audio_out_device_bytes / bytes_per_ms, AudioOutTargetBytes() / bytes_per_ms, audio_gap_floor_ms);
-			audio_stat_window_us = now;
-			audio_stat_frames = audio_stat_starved = audio_stat_clears = audio_stat_trimmed = 0;
-			audio_stat_queued_sum_ms = audio_stat_queued_max_ms = audio_stat_gap_max_ms = 0;
-			audio_stat_caughtup_ms = 0;
-			audio_stat_queued_min_ms = 1e9;
-			audio_stat_gaps_us.clear();
-		}
-	}
-	if(drop_frame)
-	{
-		// backlog trim (see above). Cutting 10 ms out joins two unrelated waveform points, a click on loud
-		// audio: the next queued frame is ramped onto the last queued sample (see below).
-		audio_splice_pending = true;
-		return;
-	}
-
-	// If the SDL queue runs away, drop the stale backlog and resume from the latest frame.
-	if(sdl_queued > AudioOutClearBytes())
-	{
-		CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
-		SDL_ClearQueuedAudio(audio_out);
-		audio_stat_clears++;
-		QMutexLocker locker(&audio_out_ring_mutex);
-		audio_out_ring_read_pos = 0;
-		audio_out_ring_write_pos = 0;
-		audio_out_ring_fill = 0;
-		audio_out_overflow_logged = false;
-	}
 	const int buf_bytes = (int)(samples_count * audio_out_sample_size);
 	QByteArray buf;
 	if(audio_volume < SDL_MIX_MAXVOLUME)
@@ -2755,30 +2530,8 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 		buf.resize(buf_bytes);
 		memcpy(buf.data(), og_buf, (size_t)buf_bytes);
 	}
-	if(audio_splice_pending)
-	{
-		// After a dropped frame: add the step between the last queued sample and this frame's first sample,
-		// fading it out over 2 ms, so the join is continuous instead of a hard splice. Same length, so the
-		// backlog accounting (audio_removed_since_min_ms etc.) is unchanged. With pad_frame a silent frame is
-		// queued in front of this one, so the queued audio then ends at 0, not at audio_last_sample.
-		audio_splice_pending = false;
-		const int channels = (int)(audio_out_sample_size / sizeof(int16_t));
-		const size_t frames = (size_t)buf.size() / audio_out_sample_size;
-		const size_t ramp = qMin(frames, (size_t)((audio_out_rate ? audio_out_rate : 48000) / 500)); // 2 ms
-		int16_t *s = reinterpret_cast<int16_t *>(buf.data());
-		if(channels > 0 && channels <= 8 && frames > 0)
-		{
-			for(int c = 0; c < channels; c++)
-			{
-				const double step = (pad_frame ? 0.0 : (double)audio_last_sample[c]) - (double)s[c];
-				for(size_t i = 0; i < ramp; i++)
-				{
-					const double v = s[i * channels + c] + step * (1.0 - (double)i / (double)ramp);
-					s[i * channels + c] = (int16_t)qBound(-32768.0, v, 32767.0);
-				}
-			}
-		}
-	}
+	if(!audio_queue.Push(now, reinterpret_cast<const int16_t *>(buf.constData()), samples_count))
+		return;
 #if CHIAKI_GUI_ENABLE_SPEEX
 	// change samples to mono for processing with SPEEX
 	if(echo_resampler_buf && speech_processing_enabled && !mic.muted)
@@ -2788,7 +2541,7 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 			CHIAKI_LOGW(log.GetChiakiLog(),
 				"Skipping echo reference frame with unexpected size %d, expected %u",
 				buf.size(), mic_buf.size_bytes * 2);
-			goto queue_audio;
+			return;
 		}
 		SDL_AudioCVT cvt = echo_speex_cvt;
 		cvt.len = mic_buf.size_bytes * 2;
@@ -2806,223 +2559,44 @@ void StreamSession::PushAudioFrame(int16_t *og_buf, size_t samples_count)
 		echo_to_cancel.enqueue(echo_frame);
 	}
 #endif
-queue_audio:
-	if(pad_frame)
-		QueueAudioOutData(QByteArray(buf.size(), 0)); // cushion after an underrun (see PushAudioFrame stats)
-	if(compress_frames)
-	{
-		const int channels = (int)(audio_out_sample_size / sizeof(int16_t));
-		const size_t frames = (size_t)buf.size() / audio_out_sample_size;
-		QByteArray shorter(buf.size(), 0);
-		const size_t n = ChiakiAudioCompressFrame(reinterpret_cast<const int16_t *>(buf.constData()), frames, channels,
-		                                          compress_frames, reinterpret_cast<int16_t *>(shorter.data()));
-		shorter.resize((int)(n * audio_out_sample_size));
-		buf = shorter;
-		if(n < frames)
-		{
-			const double done_ms = (frames - n) * 1000.0 / (audio_out_rate ? (double)audio_out_rate : 48000.0);
-			audio_prev_min_ms -= done_ms;
-			audio_removed_since_min_ms += done_ms;
-			audio_stat_caughtup_ms += done_ms;
-		}
-	}
-	{
-		// remember where the queued audio ends, for the splice ramp after a later frame drop
-		const int channels = (int)(audio_out_sample_size / sizeof(int16_t));
-		const size_t frames = (size_t)buf.size() / audio_out_sample_size;
-		if(channels > 0 && channels <= 8 && frames > 0)
-			memcpy(audio_last_sample, buf.constData() + (frames - 1) * audio_out_sample_size, audio_out_sample_size);
-	}
-	QueueAudioOutData(buf);
 }
 
-void StreamSession::QueueAudioOutData(const QByteArray &audio_data)
+// How much sound waits before it is heard and how evenly the packets arrive, before this frame is queued
+void StreamSession::UpdateAudioQueueStats(int64_t now, size_t samples_count)
 {
-	{
-		QMutexLocker locker(&audio_out_ring_mutex);
-		size_t capacity = (size_t)audio_out_ring_buf.size();
-		size_t data_size = (size_t)audio_data.size();
-		if(capacity == 0 || data_size == 0)
-			return;
-
-		const char *data = audio_data.constData();
-		if(data_size >= capacity)
-		{
-			data += data_size - capacity;
-			data_size = capacity;
-			audio_out_ring_read_pos = 0;
-			audio_out_ring_write_pos = 0;
-			audio_out_ring_fill = 0;
-		}
-		else if(data_size > capacity - audio_out_ring_fill)
-		{
-			size_t bytes_to_drop = data_size - (capacity - audio_out_ring_fill);
-			audio_out_ring_read_pos = (audio_out_ring_read_pos + bytes_to_drop) % capacity;
-			audio_out_ring_fill -= bytes_to_drop;
-			if(!audio_out_overflow_logged)
-			{
-				CHIAKI_LOGW(log.GetChiakiLog(), "Audio output ring overflow, dropping stale queued audio");
-				audio_out_overflow_logged = true;
-			}
-		}
-
-		size_t first_copy = qMin(data_size, capacity - audio_out_ring_write_pos);
-		memcpy(audio_out_ring_buf.data() + audio_out_ring_write_pos, data, first_copy);
-		if(data_size > first_copy)
-			memcpy(audio_out_ring_buf.data(), data + first_copy, data_size - first_copy);
-		audio_out_ring_write_pos = (audio_out_ring_write_pos + data_size) % capacity;
-		audio_out_ring_fill += data_size;
-	}
-
-	{
-		QMutexLocker lock(&audio_out_drain_mutex);
-		audio_out_drain_requested = true;
-	}
-	audio_out_drain_wait.wakeOne();
-}
-
-size_t StreamSession::AudioOutTargetBytes() const
-{
-	return audio_lowlat ? (size_t)audio_out_target_bytes : (size_t)audio_buffer_size * 2;
-}
-
-size_t StreamSession::AudioOutClearBytes() const
-{
-	// Low latency: drop the backlog once it is 60 ms above the target.
-	if(!audio_lowlat)
-		return (size_t)audio_buffer_size * 3;
-	const size_t bytes_60ms = (size_t)(audio_out_rate ? audio_out_rate : 48000) * 60 / 1000 * audio_out_sample_size;
-	return (size_t)audio_out_target_bytes + bytes_60ms;
-}
-
-void StreamSession::DrainAudioOutRingBuffer()
-{
-	const size_t target_queue_size = AudioOutTargetBytes();
-	uint8_t chunk_buf[8192];
-
-	while(audio_out)
-	{
-		Uint32 queued = SDL_GetQueuedAudioSize(audio_out);
-		if(queued > AudioOutClearBytes())
-		{
-			CHIAKI_LOGW(log.GetChiakiLog(), "Audio queue exceeded latency threshold, clearing queued audio");
-			SDL_ClearQueuedAudio(audio_out);
-			audio_stat_clears++;
-			queued = 0;
-			QMutexLocker locker(&audio_out_ring_mutex);
-			audio_out_ring_read_pos = 0;
-			audio_out_ring_write_pos = 0;
-			audio_out_ring_fill = 0;
-			audio_out_overflow_logged = false;
-		}
-
-		if(queued >= target_queue_size)
-			break;
-
-		const size_t remaining_target = target_queue_size - queued;
-		size_t chunk_size = 0;
-		{
-			QMutexLocker locker(&audio_out_ring_mutex);
-			if(audio_out_ring_fill == 0)
-			{
-				audio_out_overflow_logged = false;
-				return;
-			}
-
-			const size_t capacity = (size_t)audio_out_ring_buf.size();
-			chunk_size = qMin(audio_out_ring_fill, qMin(remaining_target, qMin(capacity - audio_out_ring_read_pos, sizeof(chunk_buf))));
-			if(chunk_size == 0)
-				return;
-			memcpy(chunk_buf, audio_out_ring_buf.constData() + audio_out_ring_read_pos, chunk_size);
-			audio_out_ring_read_pos = (audio_out_ring_read_pos + chunk_size) % capacity;
-			audio_out_ring_fill -= chunk_size;
-		}
-
-		if(SDL_QueueAudio(audio_out, chunk_buf, (Uint32)chunk_size) < 0)
-		{
-			CHIAKI_LOGE(log.GetChiakiLog(), "Failed to queue audio frame: %s", SDL_GetError());
-			SDL_ClearQueuedAudio(audio_out);
-			break;
-		}
-	}
-}
-
-void StreamSession::StartAudioOutDrainThread()
-{
-	QMutexLocker lock(&audio_out_drain_mutex);
-	if(audio_out_drain_thread_running)
+	const double queued_ms = audio_queue.QueuedMs(), target_ms = audio_queue.TargetMs();
+	const AudioQueue::Stats q = audio_queue.GetStats();
+	audio_pub_queue_x10.store(static_cast<int>(queued_ms * 10.0), std::memory_order_relaxed);
+	audio_pub_target_x10.store(static_cast<int>(target_ms * 10.0), std::memory_order_relaxed);
+	audio_pub_starves.store(q.starved, std::memory_order_relaxed);
+	if(audio_stat_last_push_us)
+		audio_stat_gaps_us.push_back(now - audio_stat_last_push_us);
+	audio_stat_last_push_us = now;
+	audio_stat_frames++;
+	audio_stat_queued_sum_ms += queued_ms;
+	audio_stat_queued_max_ms = qMax(audio_stat_queued_max_ms, queued_ms);
+	audio_stat_queued_min_ms = qMin(audio_stat_queued_min_ms, queued_ms);
+	if(!audio_stat_window_us)
+		audio_stat_window_us = now;
+	if(now - audio_stat_window_us < 5000000)
 		return;
-	audio_out_drain_thread_running = true;
-	audio_out_drain_requested = false;
-	audio_out_drain_thread = QThread::create([this]() { AudioOutDrainThreadMain(); });
-	// Above the GUI thread: a late drain is an audible gap, and the work per wake-up is tiny.
-	audio_out_drain_thread->start(QThread::HighPriority);
-}
-
-void StreamSession::StopAudioOutDrainThread()
-{
-	QThread *thread = nullptr;
-	{
-		QMutexLocker lock(&audio_out_drain_mutex);
-		if(!audio_out_drain_thread_running)
-			return;
-		audio_out_drain_thread_running = false;
-		audio_out_drain_requested = true;
-		thread = audio_out_drain_thread;
-		audio_out_drain_thread = nullptr;
-	}
-	audio_out_drain_wait.wakeOne();
-	if(thread)
-	{
-		thread->wait();
-		delete thread;
-	}
-}
-
-void StreamSession::AudioOutDrainThreadMain()
-{
-	audio_out_drain_mutex.lock();
-	while(audio_out_drain_thread_running)
-	{
-		while(audio_out_drain_thread_running && !audio_out_drain_requested)
-			audio_out_drain_wait.wait(&audio_out_drain_mutex);
-		if(!audio_out_drain_thread_running)
-			break;
-
-		audio_out_drain_requested = false;
-		audio_out_drain_mutex.unlock();
-
-		while(true)
-		{
-			DrainAudioOutRingBuffer();
-
-			bool has_pending_audio = false;
-			{
-				QMutexLocker locker(&audio_out_ring_mutex);
-				has_pending_audio = audio_out && audio_out_ring_fill > 0;
-			}
-			if(!has_pending_audio)
-				break;
-
-			audio_out_drain_mutex.lock();
-			if(!audio_out_drain_thread_running)
-			{
-				audio_out_drain_mutex.unlock();
-				return;
-			}
-			audio_out_drain_wait.wait(&audio_out_drain_mutex, 4);
-			if(!audio_out_drain_thread_running)
-			{
-				audio_out_drain_mutex.unlock();
-				return;
-			}
-			audio_out_drain_requested = false;
-			audio_out_drain_mutex.unlock();
-		}
-
-		audio_out_drain_mutex.lock();
-	}
-	audio_out_drain_mutex.unlock();
+	std::vector<int64_t> g = audio_stat_gaps_us;
+	std::sort(g.begin(), g.end());
+	const double p50 = g.empty() ? 0 : g[g.size() / 2] / 1000.0;
+	const double p95 = g.empty() ? 0 : g[g.size() * 95 / 100] / 1000.0;
+	const double gap_max = g.empty() ? 0 : g.back() / 1000.0;
+	CHIAKI_LOGI(log.GetChiakiLog(),
+		"[audio] frames=%d frame_ms=%.1f queued_ms avg=%.1f min=%.1f max=%.1f arrival_gap_ms p50=%.1f p95=%.1f max=%.1f starved=%d filled_ms=%.1f silent_ms=%.1f trimmed=%d caught_up_ms=%.1f device_buffer_ms=%.1f queue_target_ms=%.1f",
+		audio_stat_frames, samples_count * 1000.0 / audio_out_rate, audio_stat_queued_sum_ms / audio_stat_frames,
+		audio_stat_queued_min_ms, audio_stat_queued_max_ms, p50, p95, gap_max, q.starved - audio_stat_queue.starved,
+		q.filled_ms - audio_stat_queue.filled_ms, q.silent_ms - audio_stat_queue.silent_ms, q.skipped - audio_stat_queue.skipped,
+		q.sped_ms - audio_stat_queue.sped_ms, audio_out_device_ms, target_ms);
+	audio_stat_queue = q;
+	audio_stat_window_us = now;
+	audio_stat_frames = 0;
+	audio_stat_queued_sum_ms = audio_stat_queued_max_ms = 0;
+	audio_stat_queued_min_ms = 1e9;
+	audio_stat_gaps_us.clear();
 }
 
 #ifdef Q_OS_MACOS
@@ -4021,7 +3595,6 @@ void StreamSession::UpdateAudioStats()
 	QVariantMap m;
 	m.insert(QStringLiteral("queueMs"), audio_pub_queue_x10.load(std::memory_order_relaxed) / 10.0);
 	m.insert(QStringLiteral("targetMs"), audio_pub_target_x10.load(std::memory_order_relaxed) / 10.0);
-	m.insert(QStringLiteral("safetyMs"), audio_pub_safety_x10.load(std::memory_order_relaxed) / 10.0);
 	m.insert(QStringLiteral("starves"), audio_pub_starves.load(std::memory_order_relaxed));
 	m.insert(QStringLiteral("lowLatency"), audio_lowlat);
 	if(m == audio_stats)

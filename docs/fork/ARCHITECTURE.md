@@ -18,12 +18,14 @@ On other systems the upstream code path is used unless stated otherwise.
 | Display | `gui/src/displayrefresh.cpp`, `gui/include/displayrefresh.h` | `gui/src/systemdinhibit.cpp` (Windows sleep block) |
 | Intel extras (off by default) | `gui/src/intelvpp.cpp`, `gui/src/frameinterp.cpp` and headers | - |
 | Bitrate / Home-Away | `gui/src/adaptivebitrate.cpp`, `gui/src/qml/ui/StreamProfiles.js` | `gui/src/settings.cpp` |
-| Audio | `gui/src/deviceplan.cpp` | `gui/src/streamsession.cpp` (`PushAudioFrame`, `OpenAudioOut`) |
+| Audio | `gui/src/audioqueue.cpp`, `gui/src/audioqueuetest.cpp`, `gui/src/deviceplan.cpp` | `gui/src/streamsession.cpp` (`PushAudioFrame`, `OpenAudioOut`) |
 | Input | `gui/src/kbmbindings.cpp`, `gui/src/kbminput.cpp`, `gui/src/rawmouse_win.cpp`, `gui/src/dualsensebthaptics.cpp` | `gui/src/controllermanager.cpp`, `lib/src/feedback.c` |
+| Network around the stream | `gui/src/networkwatch.cpp`, `gui/include/networkwatch.h` (Wi-Fi mode, router ping) | - |
 | Network library | `lib/src/takionvideoqueue.c`, `lib/include/chiaki/takionvideoqueue.h`, `lib/src/qpdiag.c/.h`, `test/takionvideoqueue.c` | `lib/src/takion.c`, `lib/src/packetstats.c`, `lib/src/congestioncontrol.c`, `lib/src/videoreceiver.c`, `lib/src/frameprocessor.c`, `lib/src/session.c`, `lib/src/remote/holepunch.c`, `lib/src/ctrl.c`, `lib/src/launchspec.c` |
 | Experiments | - | `lib/src/launchspec.c`, `lib/include/chiaki/launchspec.h` (`chiaki_exp_*`) |
 | UI | `gui/src/qml/settings/*`, `gui/src/qml/stream/*`, `gui/src/qml/ui/*`, `OnboardingView.qml`, `AddConsoleWizard.qml`, `StreamOverlayHost.qml`, icons in `gui/res/` | `SettingsDialog.qml`, `StreamView.qml`, `Main.qml`. Deleted: `ManualHostDialog.qml`, `PSNLoginDialog.qml`, `RegistDialog.qml` |
 | Text for the player | `gui/src/playererror.cpp`, `gui/src/playertext.cpp`, `gui/src/qml/ui/Privacy.js` | `gui/src/qmlbackend.cpp` |
+| Reconnecting over PSN | `gui/src/psnreconnect.cpp`, `gui/include/psnreconnect.h` | `gui/src/qmlbackend.cpp`, `gui/src/streamsession.cpp` |
 | Process | - | `gui/src/main.cpp` (timer resolution, priorities), `gui/CMakeLists.txt` |
 | Stub | `gui/src/psnwebview2_win.cpp` (`PsnWebView2Available()` returns false; the WebView2 build option was removed) | - |
 
@@ -87,18 +89,29 @@ console --UDP/Takion--> lib/src/takion.c
   `TakeStats`, `Loop`.
 - **Order.** All frames of a session go through `Deliver`, also those decoded with a replaced reference after
   packet loss. A frame that skips the pacer would be shown before an older one that still waits in it.
-- **Behaviour.** Holds about one frame and releases on a 16667 us clock. The adaptive hold is the p95
-  minus the mean of the lateness, plus slack, clamped to 1.5..4 ms. Smooth 30->60 forces a hold of at
-  least 4 ms.
-- **Jitter grid.** `grid_interval_us = 1e6 / stream_fps` (33333 us at 30 fps). The release clock stays at
-  16667 us on purpose: a 33 ms clock added 2-8 ms in simulations of bursty network paths.
+- **Behaviour** (`FramePacerSchedule`, no thread or clock of its own). Frames are numbered, lost ones included. The
+  frame of the last 20 that came through the network fastest tells when each frame was sent. Every frame is shown
+  a fixed time (the hold) after that; one that comes later is shown at once.
+  - The hold covers 90 % of the lateness of the last 240 frames plus 0.6 ms. It is at most 16.7 ms (12 ms at 30 fps), and
+    never so long that frames wait more than 7 ms on average. It grows at once and shrinks by 0.25 ms per 30 frames.
+  - Of several frames that are due, only the newest is shown. When the next one is overdue as well, the pacer waits up
+    to 2 ms for it. At least 10 ms between two frames, at most two waiting.
+  - Smooth 30->60 forces a hold of at least 4 ms.
+- **Before 2026-12-23** the clock restarted at the first late frame, so frames were shown at the time that one came plus
+  the hold. `CHIAKI_EXP_PACER_LEGACY=1` brings that back. Simulated with arrivals like those in four session logs over
+  the internet (5 x 60 s each, old -> new): average wait 7.6..8.6 -> 7.6..8.6 ms, longest wait 27 -> 20 ms, spread of the
+  time between frames 9.6..14.9 -> 8.2..13.4 ms, gaps over 40 ms 12.7..27.0 -> 9.4..22.2 per 5 s. The cost: 4 to 5 more
+  frames of 300 are left out, because a newer one is due already. Where most frames are a few ms late but few come in
+  clumps, frames wait up to 2.5 ms longer, with Smooth 30->60 up to 2 ms, at 30 fps 0.5 ms; on a calm network they wait
+  0.5 ms shorter.
+- **Grid.** `grid_interval_us = 1e6 / stream_fps` (33333 us at 30 fps), the time between two frames of the console.
 - **Built in** `QmlBackend::createSession`; `chiaki_exp_reload()` is called just before.
 - **Logs:**
-  - `Frame pacing: jitter grid <N> us, clock 16667 us`. It is logged before the session log is
+  - `Frame pacing: jitter grid <N> us`. It is logged before the session log is
     attached, so it only appears on stderr (`QT_FORCE_STDERR_LOGGING=1`).
   - `[latency] ... pacer_hold_ms= pacer_target_ms= pacer_drops=`.
 - **No setting.** It is always on with the adaptive hold; `frame_pacing` and `pacer_hold_us` in an old store are
-  ignored. Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`.
+  ignored. Overrides: `CHIAKI_EXP_PACING`, `CHIAKI_EXP_PACER_HOLD_US`, `CHIAKI_EXP_PACER_LEGACY`.
 
 ### 1.3 Render chain (`QmlMainWindow::render()`)
 
@@ -161,6 +174,14 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
   streams.
 - **SDR passthrough:** for SDR on an sRGB swapchain the target transfer is set to BT.1886 (identity).
   Off by default; `CHIAKI_EXP_SDR_PASSTHROUGH=1` turns it on.
+- **One picture per video frame.** Every picture costs the whole filter chain (about 7.5 ms on an integrated GPU), and a
+  video frame that comes meanwhile waits for it. So while video runs, a change of the menu, a message or the statistics
+  is drawn with the next video frame (`OverlayWaitUs` in `picturelogic.cpp`). It gets a picture of its own when no
+  frame has come for 50 ms (20 ms while the menu or a dialog is open), and at once when the video has stood still for
+  250 ms. `CHIAKI_EXP_OVERLAY_NOW=1` draws every change at once, as before 2026-12-23.
+- **Waiting in `swap_call`** (p95 about 7 ms in logs) is libplacebo waiting while two pictures are unfinished on the GPU
+  (`swapchain_depth` 2), so for the picture before. It happens when two pictures follow each other closely. Nothing is
+  queued for the screen: `start_frame_block` stays at 0.01 ms.
 - **Present throttle:** off while the frame pacer runs a session (every OS); `CHIAKI_EXP_THROTTLE=1` keeps it on.
 - **HDR:** the target's primaries, transfer and contrast come from the screen. Only the peak can be chosen, as "HDR
   brightness" (`settings/display_target_peak`, 0 = Auto). A stored value that is not in the list is kept and shown.
@@ -196,6 +217,7 @@ On an RTX 3070 it adds about 1.5 ms at 1440p and 3.0 ms at 4K (RCAS 0.2 to 0.5 m
 - `[gpu_pass] stage=frame|blend ...`: only with `CHIAKI_EXP_GPU_PASSES=1`; dumps one frame's passes
   every 5 s.
 - `[pipeline]`: every 5 s from `gui/include/pipelinestats.h` (avg/p95/max per stage and `gpu_render`);
+  `frame_to_swap` is the time from a video frame leaving the pacer until its picture is handed to the screen;
   also feeds the F2 overlay.
 
 ### 1.7 Renderer start and recovery (`gui/src/qmlmainwindow.cpp`)
@@ -250,28 +272,49 @@ Both are off and only start with their override; what an old store says about th
 
 ---
 
-## 4. Audio (`gui/src/streamsession.cpp`)
-- **Entry point:** `StreamSession::PushAudioFrame`.
-- **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` reverts
-  to a fixed queue of twice the fixed buffer of 5760 bytes, 30 ms): 10 ms device buffer; queue target = p95 arrival gap +
-  one frame, clamped to 20..80 ms.
-- **Gap-aware floor:** gaps of 25 ms or more in the last 45 s set
-  `audio_gap_floor_ms = min(45, 1.2 * peak - 10)`. Re-opening the audio device resets it.
-- **Safety margin:** +10 ms when the device starves (at most every 500 ms, up to 40), then shrinks by
-  0.5 ms per second (minimum 5).
-- **Backlog trim:** drops one 10 ms frame at a time, preferring quiet frames.
-- **Catch-up:** plays 1-2 % faster; pauses for 10 s after an underrun and for 30 s after a gap of
-  40 ms or more.
-- **Log every 5 s:** `[audio] frames= frame_ms= queued_ms avg/min/max arrival_gap_ms p50/p95/max starved=
-  cleared= trimmed= caught_up_ms= safety_ms= device_buffer_ms= queue_target_ms= gap_floor_ms=`.
+## 4. Audio (`gui/src/audioqueue.cpp`, `gui/src/streamsession.cpp`)
+- **Entry point:** `StreamSession::PushAudioFrame` applies the volume and calls `AudioQueue::Push`; SDL's audio
+  callback calls `AudioQueue::Pull` with a 10 ms device buffer. `AudioQueue` knows neither SDL, Qt nor the clock.
+- **Low-latency mode** (`settings/audio_low_latency`, default true; `CHIAKI_EXP_AUDIO_LOWLAT=0` plays everything as it
+  comes, with a 30 ms device buffer):
+  - **What is measured:** how late each frame is compared with the fastest one of the last 3 s. The queue plus that
+    lateness is the delay the player hears. Unlike the queue alone it does not swing when packets come in clumps.
+  - **Target:** the larger of the 97 % lateness of the last 3 s and the worst of the last 45 s minus 25 ms, plus one
+    device period and 4 ms, at most 90 ms. A stall that did not come again counts for 10 s only: in the first session
+    on the home Wi-Fi (2026-12-23) one of 183 ms kept the queue at 69 ms for 45 s, and it was 25 ms after that. A device that runs dry although the frame was in time gets up to 40 ms more.
+  - **Device runs dry:** the last sound goes on, one period of its waveform repeated, and fades to silence within 50 ms.
+    The late frames that then come in a burst are skipped down to the target, so a stall leaves no delay behind.
+    Every join is a 2.5 ms crossfade.
+  - **The way gets longer** (the last 20 frames all 20 ms late or more, and the device ran dry): those 20 are the new
+    measure, so that the queue fills again at once and not when the old frames are 3 s old.
+  - **Any other excess** is played 1 % faster, 2 % from 5 ms on (17 and 34 cents higher).
+- **Why these numbers:** `AudioQueueSelfTest` runs both sets of rules through simulated networks that have the gap
+  percentiles of four logged sessions away from home, and through calm, drifting and rarely stalling ones. The old rules
+  give the same average queue there as the logs did. Per 5 s away from home:
+
+  | | queue avg / p95 | dropouts (silence) | silence | filled | skipped |
+  |---|---|---|---|---|---|
+  | `legacy` | 100 / 170 ms | 0.44 | 30 ms | - | 20 ms |
+  | now | 67 / 88 ms | 0.26 | 24 ms | 28 ms | 45 ms |
+
+  The cost: gaps in the real sound, filled or not, go from 0.44 to 1.0 per 5 s. The queue level alone gives no such gain:
+  without the filling, any rule that waits less has more dropouts. Removing whole waveform periods instead of playing
+  faster was tried and made no difference, because skipping after a gap already removes nearly everything.
+- **`CHIAKI_EXP_AUDIO_QUEUE=legacy`:** the rules before that. A minimum level of `min(45, 1.2 * peak gap - 10)` ms, a
+  margin that grows by 10 ms when the device runs dry, a 10 ms frame dropped at most every 100 ms, faster playing only
+  after 30 s without a gap of 40 ms, and silence in every gap.
+- **Log every 5 s:** `[audio] frames= frame_ms= queued_ms avg/min/max arrival_gap_ms p50/p95/max starved= filled_ms=
+  silent_ms= trimmed= caught_up_ms= device_buffer_ms= queue_target_ms=`. `starved` counts the times the device found too
+  little, `trimmed` the skipped frames. `queue_target_ms` is for the delay above, so on a bursty network `queued_ms avg`
+  is lower.
 - **Opening the device:** `InitAudio` runs for an audio header from the console; only the first one of a
   session applies "mic on at start". `OpenAudioOut` opens the device, also for a changed setting or a lost
   device, and never touches the microphone. `audio_out_device_name` stays the wanted device while the
   system default stands in for it. When to reopen is decided in `gui/src/deviceplan.cpp`. A device that
   comes back is tried for about 14 s, beside the default, which plays until it opens.
 - **Threads:** the GUI thread opens and closes the device under `audio_out_mutex`. `PushAudioFrame` runs on
-  the network thread, only tries that mutex and drops the frame if it is taken. The drain thread must never
-  take it, because the GUI thread waits for the drain thread while holding it.
+  the network thread, only tries that mutex and drops the frame if it is taken. SDL's audio callback must never
+  take it, because closing the device waits for the callback.
 - **Microphone:** `MicState` in `gui/src/deviceplan.cpp` holds what the player wants and decides what the console is
   told. While the connection is lost, mute only changes the player's choice: no device is opened and nothing is sent.
   Every connection starts muted, so the new one is told again when the microphone should be on.
@@ -364,14 +407,17 @@ Both are off and only start with their override; what an old store says about th
   a shorter outage may recover. It counts ticks, not time, so a PC that wakes from sleep gets the full limit.
   - `stream_connection->lost` is also set when Takion's socket fails while streaming. The session then ends
     with `CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST`; a console that says goodbye keeps `REMOTE_*`.
+  - Except when it says so within 5 s of an outage of half `lost_after_ms` or more, by the clock: then the console had
+    given up on us, and that is a loss too. Seen on a PS5 on 2026-12-23 (this app frozen for 25 s, the console says
+    "Server shutting down" one second after it runs again). Nobody pressed anything, so the app connects again.
   - `chiaki_stream_connection_get_silence_ms()` gives the length of the current outage. The player sees it as
     described under "No data" in section 9.
-  - On the home network the session then connects again, see "Reconnecting" below.
+  - The stream then connects again, see "Reconnecting" below.
   - Not measured on a real console: how long it may pause its acknowledgements, and whether picture and input
     really recover after 10 to 25 s.
-- **Reconnecting** (`StreamSession::HandleQuit`): after `STREAM_CONNECTION_LOST` the same session tries again every
+- **Reconnecting on the home network** (`StreamSession::HandleQuit`): after `STREAM_CONNECTION_LOST` the same session tries again every
   3 s for 45 s (`chiaki_session_should_retry` in `session.h` decides, also for the first connection, which gets 20 s).
-  Never after the console ended the stream itself, and never over PSN, where hole punching would have to start anew.
+  Never after the console ended the stream itself. Over PSN hole punching has to start anew, see below.
   - A connection that breaks again within 60 s shares the window of the loss before it, so a stream that comes and
     goes ends after a while. Only the time without a connection uses up the window (`ChiakiReconnectWindow`), not the
     30 s of silence before a loss is reported. When the window is over, the session quits with
@@ -386,6 +432,28 @@ Both are off and only start with their override; what an old store says about th
     If the console refuses it, the player is asked. Waiting for the player has no time limit.
   - Not measured on a real console: how long it reports "in use" after a loss, and whether games send their trigger
     effects again.
+- **Reconnecting over PSN** (`PsnReconnect` decides, `QmlBackend` does the work): the same causes as at home, and
+  "Reconnect to apply". Every attempt is a new `StreamSession` with a new hole punch, so the last picture is gone and
+  every attempt has its own session log.
+  - At most 5 attempts, after pauses of 3, 5, 10, 15 and 20 s, because the console may say for some seconds that
+    Remote Play is in use. A stream that is lost within 90 s of connecting shares the attempts with the loss before it.
+  - Each attempt first refreshes the PSN sign-in, which also shows whether the internet is there. Without it the app
+    asks again every 5 s for 2 minutes, and that uses up no attempt. An expired sign-in or a console that needs an
+    update ends it at once.
+  - `QmlBackend::reconnecting` stays true until a session is connected, so the stream view stays open and the overlay
+    keeps the input (`grab_input`) from one session to the next. `connectProgress` has `reconnect` ("lost" or
+    "apply"), `attempt`, `maxAttempts` and `offline` for it. Cancel, Back and closing the window all go through
+    `cancelConnect()`, and `connect_generation` stops what was still waiting. Discovery stays off meanwhile.
+  - The login PIN that let the player in goes along in memory only.
+  - Taking down the old hole punch talks to PSN and the router. That runs on a thread of its own, because without
+    internet it may take 20 s, and the next connect over PSN waits for it (`StreamSession::PsnCleanupRunning`), for at most 30 s.
+  - The library says CANCELED also when the console or PSN breaks the hole punch off. `PsnConnectResult` tells that from
+    a cancel by the player or sleep, so that it counts as a failed attempt.
+  - `session.c` gives back `state_mutex` while it makes the data offer and punches the data hole, and
+    `chiaki_session_stop()` cancels the punch, which looks for that every half second. Before, Cancel at that moment
+    froze the window until the punch was over.
+  - Tested on a PS5 on 2026-12-23: the first try after a pause of 3 s worked, and the picture was back about 25 s after
+    the loss was noticed. A connect over PSN took 18.4 to 21.4 s.
 - **Calls from outside the connection** (`lib/src/streamconnection.c`): microphone sound, IDR requests and the
   lost-frames counter come from threads of the app. They go through `chiaki_stream_connection_send_mic_packet`,
   `_request_idr` and `_get_frames_lost_total`, which hold `feedback_sender_mutex` and return
@@ -398,9 +466,24 @@ Both are off and only start with their override; what an old store says about th
 - **`lib/src/ctrl.c`:** logs the RP-Server-Type bytes at verbose level.
 - **`lib/src/takion.c`:** SO_RCVBUF is best effort (4 MB, halved on failure); logs
   `[netquality] socket rcvbuf requested=N effective=M`.
-- **Choosing the route:** Play uses the address when the console answers, else PSN. The card menu also offers both
-  (`ui/RouteText.js`, `QmlBackend::connectRoutes` / `connectToHostVia`), because a console that answers over Tailscale
-  hides its PSN card. Try again keeps the chosen route. Nothing is stored.
+- **Choosing the route:** `Settings::AutomaticRoute` decides, `QmlBackend::automaticServer` carries it out. Play uses the
+  address when the console answers, except over Tailscale: then it uses PSN, if the player is signed in and the account
+  has the console. A saved private address that does not answer 3 s into the search counts as away too. Why: on the one evening both were measured, the detour through a home PC on Wi-Fi gave 23 % late
+  frames, PSN 0.5 %. A forwarded port is used as before.
+  - **At home** means that the console answered a broadcast on this network (`DiscoveryManager::AnsweredBroadcast`), now
+    or within the last minute of searching. The address does not tell: on a PC with Tailscale, a `/32` route to the
+    console makes `RouteKind` say "tailscale" although the console is in the same room. Never PSN then, also not for
+    Try again right after a stream, before the search has found the console again. Windows still sends that stream
+    through Tailscale (the sockets are not bound to an adapter), so the stream panel says Away and the card menu "saved
+    address". A PC that wakes up forgets the minute, because it may be somewhere else.
+  - `settings/use_tailscale` (Settings > Advanced, off) brings back Tailscale as the first choice, and its rows in the
+    card menu. While it is off, no page mentions Tailscale; `routetext.test.mjs` checks that. Two exceptions: the stream
+    panel names the way a running stream takes, and after a failure over PSN the error screen offers Tailscale when the
+    console answers that way (`tailscaleHostId`).
+  - The card menu also offers the ways by name (`ui/RouteText.js`, `connectRoutes` / `connectToHostVia`). Try again keeps
+    a chosen way and decides anew otherwise.
+  - Play waits up to 10 s for the console list from PSN when it is still loading, and auto-connect gives the home network
+    and PSN 5 s before it uses a Tailscale address.
 - **PSN connect** (ported from other forks):
   - `lib/src/session.c`: over PSN, waits for the control Login success instead of a 10 s Session-ID
     timeout. If the RUDP connection or the registration cannot be started, the session quits at once with
@@ -408,11 +491,52 @@ Both are off and only start with their override; what an old store says about th
   - `lib/src/remote/holepunch.c`: asynchronous UPnP (`upnp_wait_discovery` /
     `chiaki_holepunch_upnp_finish`); `state_cond` uses broadcast. It `#define`s `CURLSSLOPT_SCHANNEL_AIA`
     if the curl headers lack it.
+  - Asks only for routers, 1 s for each of two types. `upnpDiscover()` waits 2 s for each of four types: without a
+    router that answers, the offer took 5.7 s of a connect of 21.4 s (PS5, 2026-12-23), now 1.9 s of 18.4 s. Cancel
+    ends the wait.
+- **PSN connect, waits** (`lib/src/remote/holepunch.c`, checked against a fake console in `test/holepunch.c`):
+  - After the console answered, a hole waits for 1 s without a request from it, before we send ACCEPT. Upstream waits
+    that second again after ACCEPT. Here the second wait only answers what came meanwhile, and lasts 1 s only if
+    something did. Tries (20, 0.5 s apart) and time limits are upstream's: a slow network loses nothing.
+    What follows starts a second earlier, so it waits a second longer: registration sends RUDP INIT 4 times, not 3, and
+    the Session Id has 6 s after the data hole, not 5.
+  - `chiaki_rudp_select_recv` skips a hole punching packet that comes after that, else it would cost a try.
+    `chiaki_rudp_recv_only` (ctrl thread) gives an empty message for it, else its bytes could end the session.
+  - The connect no longer fetches the session state from PSN after each step; the answer was only logged.
+  - `http_begin` / `http_end`: requests to web.np.playstation.com share one curl handle and so one connection. A second
+    thread that sends at the same time gets a handle of its own.
+  - `[psn] connect timing (ms)`: one line per connect with the time of each step since the step before it, `-` when it
+    was not reached. Written when the data connection is there, or when a failed connect is cleaned up. `first_packet=0`
+    means the console was already asking before we listened. `connections` above 1 means that the server did not keep
+    the connection open or two threads sent at once. What follows (Session Id, Senkusha, stream) has lines of its own.
 - **`gui/src/main.cpp` (Windows):** `timeBeginPeriod(1)`, EcoQoS power throttling off, above-normal
   process priority; Takion and feedback threads HIGHEST, send, congestion, crypt and ctrl threads
   ABOVE_NORMAL. `quick_sem_value` is no longer reset on swapchain resize (`qmlmainwindow.cpp`).
 
 These library changes are also active in the Android and Switch front-ends, which were not tested.
+
+### 6.1 Network around the stream (`gui/src/networkwatch.cpp`, Windows)
+`NetworkWatch::start()` runs beside the sleep block when a session starts, `stop()` in `teardownSession()`. Everything
+happens on a low-priority thread of its own; neither call waits for it. At the end of the app it is waited for, about
+as long as one ping, at most 1 s.
+- **Wi-Fi mode:** asks every connected Wi-Fi adapter for media streaming mode (`WlanSetInterface`), as Moonlight does.
+  **Not a proven fix here**: on the PC it was tried on, the round trip to the router was the same with and without it.
+  - Windows documents the mode as on while at least one client asks for it, and off again when the adapter disconnects.
+    So closing the handle ends it (checked with a second client: back within 0.3 s), also after a crash, and the
+    request is repeated every 30 s.
+  - Background scans stay on: turning them off gave nothing measurable, and a laptop that is carried around would stay
+    on a far access point for longer.
+  - `wlanapi.dll` is loaded at run time, because some editions of Windows lack it. Never query the current connection,
+    networks or a scan: Windows 11 asks the player for the location permission then.
+  - Log, when it changes: `[wifi] streaming mode on`, or why not.
+- **Router ping:** five times a second to the router the stream meets first, every 5 s
+  `[wifi] router_rtt_ms p50= p95= max= lost= n= link=wifi|cable|mobile`. With Tailscale or another tunnel that is the
+  router of the network under it, never the tunnel (`OuterAdapter`).
+  - Reading it: high p95 and max together with late frames (`[netframe] gap_ms`) means the Wi-Fi here holds packets
+    back. Low while the frames come in bursts means the cause is further away: the internet line, Tailscale, or the
+    console's side.
+  - `lost` is no answer within 0.3 to 0.5 s, because Windows rounds the time limit. `lost` equal to `n` all the time is a
+    router that does not answer pings. Whole milliseconds, measured by Windows and not by the thread.
 
 ---
 
@@ -489,8 +613,12 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_EXP_CC_MS` | congestion report interval, 10..1000 ms | 200 | `lib/src/congestioncontrol.c` |
 | `CHIAKI_EXP_REORDER_LEGACY` | `1` = old in-order queue with a 16 ms hold | off | `lib/src/takion.c` |
 | `CHIAKI_EXP_DUMP_ES` | `1` = dump the elementary stream to the temp directory | off | `lib/src/videoreceiver.c` |
+| `CHIAKI_EXP_WIFI_MODE` | `0` = do not ask Windows for the Wi-Fi streaming mode (section 6.1) | on | `gui/src/networkwatch.cpp` |
+| `CHIAKI_EXP_NET_WATCH` | `0` = no router ping (section 6.1) | on | `gui/src/networkwatch.cpp` |
 | `CHIAKI_EXP_PACING` | frame pacer on (non-zero) or off | on | `Settings::GetEffectiveFramePacing` |
 | `CHIAKI_EXP_PACER_HOLD_US` | fixed jitter hold, 0..20000 us | 0 (adaptive) | `GetEffectivePacerHoldUs`, `framepacer.cpp` |
+| `CHIAKI_EXP_PACER_LEGACY` | `1` = the pacer's rules before 2026-12-23 (section 1.2) | off | `framepacer.cpp` |
+| `CHIAKI_EXP_OVERLAY_NOW` | `1` = menu and statistics changes get a picture of their own while video runs (section 1.3); read when the window opens | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_UPSCALER` | libplacebo filter name while Picture filters is on; antiring is then 0.35 for spline16 and 0.6 for others | lanczos | `GetEffectiveUpscaler` |
 | `CHIAKI_EXP_CHROMA_LANCZOS` | `1` = the luma scaler also for chroma; disables CfL | off | `GetEffectiveChromaLanczos` |
 | `CHIAKI_EXP_DEBAND` | `1` on, other values off | on | `GetEffectiveDeband` |
@@ -504,7 +632,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 | `CHIAKI_EXP_THROTTLE` | `1` = keep the present throttle without a frame mixer | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_GPU_PASSES` | `1` = `[gpu_pass]` lines every 5 s | off | `qmlmainwindow.cpp` |
 | `CHIAKI_EXP_STATS_WIDGET` | `1` = old stats widget as a fallback | off | `gui/src/qml/StreamView.qml` |
-| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = fixed queue of twice the 5760 byte buffer | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
+| `CHIAKI_EXP_AUDIO_LOWLAT` | `0` = no queue rules, everything plays as it comes, 30 ms device buffer | `settings/audio_low_latency` = true | `GetEffectiveAudioLowLatency` |
+| `CHIAKI_EXP_AUDIO_QUEUE` | `legacy` = the queue rules up to 2.2 (section 4); read when the audio device opens | the new rules | `StreamSession::OpenAudioOut` |
 | `CHIAKI_EXP_BT_HAPTICS` | Bluetooth haptics on or off | `settings/bt_haptics` = true | `GetEffectiveBtHaptics` |
 | `CHIAKI_EXP_BT_HAPTICS_GAIN` | 0.1..4.0, on top of the vibration strength | 1.0 | `GetEffectiveBtHapticsGain` |
 | `CHIAKI_EXP_HAPTIC_GATE` | 0..60000 | 3000 | `GetEffectiveHapticGate` |
@@ -537,7 +666,7 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **Pages** (`gui/src/qml/settings/`): StreamPage (Home/Away profiles; advanced fold with frame rate, bitrate,
   adaptive bitrate, codec, resolution, the Wi-Fi warning, sleep, and PS4 resolution when a PS4 is linked), PicturePage (Picture filters,
   sharpness, window mode, HDR brightness when an HDR codec is chosen, statistics; advanced fold with refresh
-  matching and vsync), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (interface size, port
+  matching and vsync), SoundPage, ControllerPage, KeyboardMousePage, AdvancedPage (interface size, Tailscale, port
   guessing, renderer, decoder, zero copy), ConsolesPage, AccountPage, AboutPage.
 - **Shared components** (`gui/src/qml/ui/`): Theme, SettingRow (`overrideKey`), SettingCard,
   ExpertSection (extra settings are folded, not deleted; row ids stay stable), SegmentedControl,
@@ -551,7 +680,8 @@ These library changes are also active in the Android and Switch front-ends, whic
 - **PS4 streams** always ask for 60 fps and the bitrate of the resolution; only the resolution is a setting.
 - **Wi-Fi warning:** `settings/wifi_dropped_notif_percent` is 0 (off) or on; any other stored value counts as 3 %.
 - **Looking for consoles** is always on. `QmlBackend::applyDiscoveryState` pauses it while a stream is connected or
-  connecting through PSN, and in the test store.
+  connecting through PSN, and in the test store. The home screen only says so while its list is empty: with a console
+  in the list the same pings just keep Ready / Rest mode up to date.
 - **Tips** at the start of a stream (menu key, mouse) are shown for the first five streams (`Settings::TakeStreamHint`).
 - **Live vs reconnect:** picture, volume, output device and keyboard/mouse settings apply live. The other
   audio settings, codec, bitrate, resolution and fps need "Reconnect to apply". `QmlBackend::isLiveSetting`
@@ -562,8 +692,8 @@ These library changes are also active in the Android and Switch front-ends, whic
   stream view says "No data from the console" and keeps the top bar (Disconnect) down; the game keeps the input.
   From 8 s "Connection lost" covers the last picture and takes the input. Neither depends on the setting for the
   network warning, both go away when data comes again, and the connection stays up until the library gives up
-  after 30 s. While the session then connects again (section 6), the same overlay says "Reconnecting" and its button
-  "Cancel". A dialog for the login PIN takes its place. Over an open settings page it is only the notice, which then
+  after 30 s. While the stream then connects again (section 6), the same overlay says "Reconnecting" and its button
+  "Cancel". Over PSN it also says which attempt it is, or that it waits for the internet. A dialog for the login PIN takes its place. Over an open settings page it is only the notice, which then
   says the same. Leaving then does not ask about rest mode, because the console would not hear it. The limits are in
   `stream/ConnectionState.js`. OpenGL shows both as separate windows.
 - **Streamer mode:** hides the PSN name, addresses and account IDs. Show a PSN name in QML through
@@ -665,13 +795,16 @@ is starting. The app restarts without the `stream` command it may have been star
 |---|---|---|
 | `CHIAKI_TEST_STORE=1` | Starts the real app with a store of its own (organisation `ChiakiSelfTest`), so settings, logs and caches are never the player's. It is emptied at every start; `CHIAKI_TEST_SETTINGS=<file.ini>` fills it (`[settings]` and the key names of the real store). No console search and no update check. **Always set it when you start the app for a check** | `InTestStore`, `PrepareTestStore` in `settings.cpp`, `main.cpp` |
 | `CHIAKI_SETTINGS_SELFTEST=1` | Opens Settings, loads every page, unfolds the folds, finds every search-index row. Together with `CHIAKI_TEST_STORE=1` the app then ends by itself with exit code 0 or 1; `scripts/dev.ps1 test` runs that as `settings-pages`, which also fails on QML errors in the log. It opens a window for a few seconds and needs a GPU, so CI does not run it. With the variable set in the environment it also runs the RCAS self-test | `Main.qml`, `SettingsDialog.qml`, `qmlmainwindow.cpp` |
+| `CHIAKI_RENDER_SELFTEST=1` with `CHIAKI_TEST_STORE=1` | Shows grey video frames with uneven gaps for 11 s, changes the overlay meanwhile, and counts the pictures drawn: one per video frame, and the overlay must still be seen. Ends with exit code 0 or 1. `scripts/dev.ps1 test` runs it as `render-count`, last and alone; it opens a window and needs a GPU, so CI does not run it | `startRenderSelfTest` in `qmlmainwindow.cpp` |
+| `CHIAKI_SCREEN=2` | Opens the window on the second screen, for tests on a PC that is in use. The saved place of the window is not used. Goes with every test above that shows a window | `QmlMainWindow::show` in `qmlmainwindow.cpp` |
 | `CHIAKI_RCAS_SELFTEST=1` | Parses the detail filters at sharpness 0, 50 and 95 % | `qmlmainwindow.cpp` |
 | `CHIAKI_ABR_SELFTEST=1` | `AbrSelfTest()` plus `Settings::HomeAwaySelfTest` (settings migrations) on a temporary INI store | `qmlbackend.cpp`, `adaptivebitrate.cpp`, `settings.cpp` |
-| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, a console search that cannot start, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
+| `chiaki.exe --test-stream-profiles` | The app's own checks without a window. Settings migrations, export and import, adaptive bitrate, decoder choice, frame pacer order and evenness (simulated networks, with limits for the added delay), the audio queue on simulated networks, picture decisions, ZeroWave-43 parsed with libplacebo's dummy GPU, log sanitizer, player texts and errors, device choice, the notice about a new version, settings without a row that must have no effect, the way Play takes, a console search that cannot start, what counts as at home, when a stream over PSN connects again, the router ping numbers, and the updater's file swap (in temporary folders and a settings store of its own) | the list is in `main.cpp` |
 | `chiaki.exe --check-start` | Loads Qt and the QML modules, prints the version and exits; also used by the updater (section 9.2) | `main.cpp` |
 | `powershell -ExecutionPolicy Bypass -File scripts/test-installer.ps1` | Builds test versions of the installer with their own AppId and checks files, shortcuts, entry, over-install, installers that are stopped, uninstall, a running app and the update from 2.2.0. The real places of the settings are checked only on the CI runner. Needs Inno Setup and the package. Stays in `build/installer-test`; windows of the installer open and close meanwhile, so leave the mouse and keyboard alone | `scripts/` |
+| `node test/qml/routetext.test.mjs` | The rows for PSN and the address in the menu of a console, and that no page mentions Tailscale | `test/qml/` |
 | `node test/qml/privacy.test.mjs` | The QML files show PSN names and addresses only through the streamer mode helpers | `test/qml/` |
-| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops or the stream ends; and where the real `NotificationHost.qml` puts its cards. Missing icons and settings only give warnings | `test/qml/` |
+| `qmltestrunner -platform offscreen -import test/qml/mock -input test/qml` | Loads the real `StreamView.qml` with a stand-in for the C++ side and checks what it shows, and where the input goes, when the connection drops or the stream ends; what the real `ConnectOverlay.qml` offers after a failure; and where the real `NotificationHost.qml` puts its cards. Missing icons and settings only give warnings | `test/qml/` |
 | `chiaki-unit` (CTest `unit`) | Library unit tests, including the reorder queue with a fake clock, a receiver model and the real FrameProcessor. `/chiaki/stream_connection` runs the real stream connection against a small fake console on loopback, also on Windows; `CHIAKI_TEST_VERBOSE=1` prints the client's log | `test/` |
 | Dummy stream, with `CHIAKI_TEST_STORE=1`: `chiaki --registkey 00000000 --morning AAAAAAAAAAAAAAAAAAAAAA== stream x 127.0.0.1` | The renderer's warm-up frames produce `[render]` and `[upscale]` lines (`[gpu_pass]` only with `CHIAKI_EXP_GPU_PASSES=1`) without a console. The session then ends with "Session quit: Unknown Session Request Error", which is expected | - |
 
@@ -722,9 +855,11 @@ Players share their logs, so these rules hold at every level:
 | `[kbm]` | `kbminput.cpp`, `streamsession.cpp` |
 | `[bt-haptics]` | `dualsensebthaptics.cpp`, `streamsession.cpp` |
 | `[power]` | `systemdinhibit.cpp` |
+| `[wifi]` | `networkwatch.cpp` |
 | `[pipeline]` | `pipelinestats.h` |
 | `[netquality]` | `streamconnection.c`, `congestioncontrol.c`, `ctrl.c`, `videoreceiver.c` (SPS) |
 | `[netframe]` `[qp]` `[esdump]` | `lib/src/videoreceiver.c` |
+| `[psn]` | `lib/src/remote/holepunch.c` |
 | `[reorder]` | `lib/src/takion.c`, `lib/src/takionvideoqueue.c` |
 | `[content]` | `lib/src/ffmpegdecoder.c` |
 | `Clamping reported packet loss: measured=100.0% reported_max=...` | `lib/src/congestioncontrol.c`, debug level; should no longer appear periodically after the wrap fix |
@@ -755,5 +890,11 @@ Measured and rejected in this fork, so please discuss before re-proposing:
   small network, which sees nine measurements, does gain). A neural net of 2,564 weights was 0.4 dB better than a kernel
   with one table on five clips it had not seen. The present filter gains 0.3 dB on twelve such clips, and the net took
   17 to 24 % more GPU time than the 12 passes.
+- For the frame pacer (simulated 2026-12-23, section 1.2 has the network traces): a hold of up to 20 or 24 ms (24 ms: 57 to
+  76 % fewer gaps over 40 ms, but 4 to 5 ms more delay), three frames waiting (2 to 3 ms more delay, no fewer gaps), one
+  frame waiting (many more left out), and restarting the old clock at once after a gap (2 to 3 ms more delay, less even).
+- Limiting stick and motion packets to the console (sticks at most every 4 ms, motion every 8 ms; tried 2026-12-23): 40 %
+  fewer packets, but moving sticks waited 1.5 ms longer on average, and in four session logs the picture did not arrive
+  more evenly when less input was sent.
 - Requesting resolutions above 1080p from the console (refused in testing).
 - Requesting bitrates above 120 Mbit/s (the console's real output is variable and far below the target).

@@ -577,7 +577,7 @@ FocusScope {
                         text: {
                             if (!Chiaki.session)
                                 return Chiaki.reconnecting ? qsTr("Reconnecting…") : qsTr("Not connected");
-                            const name = Chiaki.settings.streamerMode ? qsTr("PlayStation") : Chiaki.session.host;
+                            const name = Chiaki.settings.streamerMode ? qsTr("PlayStation") : Chiaki.sessionName;
                             return Chiaki.session.connected ? name : qsTr("Connecting to %1…").arg(name);
                         }
                         font.pixelSize: Theme.fontTitle

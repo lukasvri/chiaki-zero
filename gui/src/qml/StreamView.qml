@@ -34,7 +34,10 @@ Item {
     readonly property bool streaming: Chiaki.session !== null && !sessionLoading && !sessionError
     // reconnectSession(): the stream view stays while the old session ends and the new one starts
     readonly property bool reconnecting: Chiaki.reconnecting
-    readonly property string connectionStage: Chiaki.session && !sessionError
+    // Over PSN a new session takes the place of the lost one, or of the one with the old settings, and there is
+    // none in between: "lost" or "apply" until the stream is back
+    readonly property string psnReconnect: reconnecting && Chiaki.connectProgress.reconnect || ""
+    readonly property string connectionStage: psnReconnect ? "reconnecting" : Chiaki.session && !sessionError
                                               ? ConnectionState.stage(Chiaki.session.secondsWithoutData,
                                                                       Chiaki.session.reconnecting) : ""
     // The dialogs and the settings pages over the stream need the input more than the overlay does
@@ -184,6 +187,7 @@ Item {
                     (useSeparateMenuWindow ? connectionContentWindow : connectionContentOverlay).show();
             });
         } else {
+            (useSeparateMenuWindow ? connectionContentWindow : connectionContentOverlay).hide();
             releaseInput();
         }
         updateOverlayInteractionActive();
@@ -209,6 +213,11 @@ Item {
     function tryAgain() {
         root.showMainView();
         Chiaki.retryLastConnect();
+    }
+    function playOverTailscale() {
+        const id = Chiaki.tailscaleHostId;
+        root.showMainView();
+        Chiaki.connectToHostVia(id, "tailscale");
     }
     function menuKeys() {
         const keys = ["F1", view.mod + "+O"];
@@ -329,21 +338,21 @@ Item {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredWidth: 56 * Theme.s
                 Layout.preferredHeight: 56 * Theme.s
-                visible: sessionLoading && !sessionError
+                visible: sessionLoading && !sessionError && !view.psnReconnect
                 running: visible
             }
 
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                visible: sessionLoading && !sessionError
+                visible: sessionLoading && !sessionError && !view.psnReconnect
                 font.pixelSize: Theme.fontTitle
                 color: Theme.textSubtle
                 text: {
                     if (view.reconnecting)
                         return qsTr("Reconnecting to apply your changes…");
                     if (Chiaki.session && !Chiaki.session.connected)
-                        return qsTr("Connecting to %1…").arg(Chiaki.settings.streamerMode ? qsTr("your PlayStation") : Chiaki.session.host);
+                        return qsTr("Connecting to %1…").arg(Chiaki.settings.streamerMode ? qsTr("your PlayStation") : Chiaki.sessionName);
                     return qsTr("Starting the stream…");
                 }
             }
@@ -391,8 +400,21 @@ Item {
                     glyph: Chiaki.controllers.length ? "confirm" : ""
                     text: qsTr("Try again")
                     Layout.preferredWidth: 200 * Theme.s
-                    KeyNavigation.right: errorBackButton
+                    KeyNavigation.right: errorTailscaleButton.visible ? errorTailscaleButton : errorBackButton
                     onClicked: view.tryAgain()
+                }
+                // PSN did not work, and the console answers this way right now
+                AppButton {
+                    id: errorTailscaleButton
+                    kind: "secondary"
+                    visible: Chiaki.tailscaleHostId !== ""
+                    glyph: Chiaki.controllers.length && activeFocus ? "confirm" : ""
+                    text: qsTr("Play over Tailscale")
+                    Layout.preferredWidth: 240 * Theme.s
+                    KeyNavigation.left: tryAgainButton
+                    KeyNavigation.right: errorBackButton
+                    onVisibleChanged: if (!visible && activeFocus) tryAgainButton.forceActiveFocus(Qt.TabFocusReason)
+                    onClicked: view.playOverTailscale()
                 }
                 AppButton {
                     id: errorBackButton
@@ -400,7 +422,7 @@ Item {
                     glyph: Chiaki.controllers.length ? "back" : ""
                     text: qsTr("Back")
                     Layout.preferredWidth: 200 * Theme.s
-                    KeyNavigation.left: tryAgainButton
+                    KeyNavigation.left: errorTailscaleButton.visible ? errorTailscaleButton : tryAgainButton
                     onClicked: view.backToHome()
                 }
             }
@@ -811,10 +833,15 @@ Item {
             shownAt = Date.now();
             leaveButton.forceActiveFocus(Qt.TabFocusReason);
         }
+        // Without this the button gets the focus back by itself at the next loss, for no reason that counts as keyboard
+        // or controller: then it has no ring, and Enter does nothing
+        function hide() {
+            leaveButton.focus = false;
+        }
 
         Label {
             Layout.alignment: Qt.AlignHCenter
-            text: qsTr("Connection lost")
+            text: view.psnReconnect === "apply" ? qsTr("Applying your changes") : qsTr("Connection lost")
             font.bold: true
             font.pixelSize: Theme.fontHeadline
             color: Theme.text
@@ -824,9 +851,20 @@ Item {
             Layout.maximumWidth: 460 * Theme.s
             wrapMode: Text.WordWrap
             horizontalAlignment: Text.AlignHCenter
-            text: connectionContent.reconnecting
+            text: view.psnReconnect
+                  ? (Chiaki.connectProgress.offline
+                     ? qsTr("Waiting for the internet. The stream goes on by itself when it is back.")
+                     : qsTr("Reconnecting over PlayStation Network. This can take half a minute."))
+                  : connectionContent.reconnecting
                   ? qsTr("Reconnecting… The stream goes on by itself when the console answers.")
                   : qsTr("Nothing is coming from the console. The stream goes on by itself if the connection comes back.")
+            font.pixelSize: Theme.fontLabel
+            color: Theme.textSubtle
+        }
+        Label {
+            Layout.alignment: Qt.AlignHCenter
+            visible: view.psnReconnect !== "" && !Chiaki.connectProgress.offline
+            text: qsTr("Attempt %1 of %2").arg(Chiaki.connectProgress.attempt).arg(Chiaki.connectProgress.maxAttempts)
             font.pixelSize: Theme.fontLabel
             color: Theme.textSubtle
         }

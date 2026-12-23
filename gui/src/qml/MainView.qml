@@ -65,14 +65,14 @@ Pane {
         return {
             hostId: h.id || "",
             name: h.name || "",
-            address: h.address || "",
+            address: h.viaPsn ? "" : h.address || "", // the card shows the way Play takes
             ps5: !!h.ps5,
             hostState: h.state || "unknown",
             app: h.app || "",
             discovered: !!h.discovered,
             manual: !!h.manual,
             registered: !!h.registered,
-            psnOnly: !!h.psnOnly,
+            psnOnly: !!h.psnOnly || !!h.viaPsn,
             duid: h.duid || "",
             mac: h.mac || "",
             canWake: !!h.canWake,
@@ -317,7 +317,7 @@ Pane {
             left: parent.left
             right: parent.right
             topMargin: Theme.space6
-            leftMargin: Theme.space8 + Theme.space2
+            leftMargin: Theme.space8
             rightMargin: Theme.space8
         }
         spacing: Theme.space3
@@ -412,7 +412,7 @@ Pane {
             kind: "tertiary"
             icon.source: "qrc:/icons/settings-20px.svg"
             text: Theme.tv ? qsTr("Settings") : ""
-            Layout.preferredWidth: Theme.tv ? implicitWidth : Theme.controlHeight + Theme.space2
+            Layout.preferredWidth: Theme.tv ? -1 : Theme.controlHeight + Theme.space2
             Accessible.name: qsTr("Settings")
             onClicked: root.showSettings("stream")
             Keys.onLeftPressed: home.stepInRow(home.headerItems, settingsButton, -1)
@@ -445,7 +445,7 @@ Pane {
         }
     }
 
-    // ---------------- quality + discovery row (compact chips) ----------------
+    // ---------------- quality row ----------------
     RowLayout {
         id: toolbar
         anchors {
@@ -506,25 +506,6 @@ Pane {
                           + qsTr("Away: %1").arg(StreamProfiles.explain(Chiaki.settings, "away"))
         }
 
-        Item { Layout.preferredWidth: Theme.space2 }
-
-        // network search status: a chip with a live spinner while searching
-        Chip {
-            id: discoveryChip
-            Layout.alignment: Qt.AlignVCenter
-            tone: Chiaki.discoveryActive ? Theme.accent : Theme.textMuted
-            dot: !Chiaki.discoveryActive
-            strong: false
-            pixelSize: Theme.fontSmall
-            text: Chiaki.discoveryActive ? qsTr("Searching the local network…") : qsTr("Search paused")
-        }
-        Spinner {
-            Layout.alignment: Qt.AlignVCenter
-            size: Math.round(20 * Theme.s)
-            running: Chiaki.discoveryActive
-            visible: running
-        }
-
         Item { Layout.fillWidth: true }
 
         AppButton {
@@ -548,7 +529,7 @@ Pane {
             top: toolbar.bottom
             left: parent.left
             topMargin: Theme.space6
-            leftMargin: Theme.space8 + Theme.space1
+            leftMargin: Theme.space8
         }
         visible: hostModel.count > 0
         text: hostModel.count === 1 ? qsTr("CONSOLE") : qsTr("CONSOLES · %1").arg(hostModel.count)
@@ -561,7 +542,10 @@ Pane {
     // ---------------- console grid (responsive: columns from the width, cards stretch) ----------------
     GridView {
         id: grid
-        readonly property real gap: Math.round(20 * Theme.s)
+        // Each cell has half the gap on every side of its card, so that the grid, which clips, never cuts the focus
+        // ring or the shadow. The margins below take it back: the cards line up with the rows above.
+        readonly property real gap: 2 * inset
+        readonly property real inset: Math.round(10 * Theme.s)
         readonly property real minCell: Math.round(360 * Theme.s)
         readonly property int columns: Math.max(1, Math.floor(width / minCell))
         // a lone card on a wide window does not grow without limit
@@ -573,9 +557,9 @@ Pane {
             left: parent.left
             right: parent.right
             bottom: hintBar.top
-            topMargin: Theme.space3
-            leftMargin: Theme.space8 - 4
-            rightMargin: Theme.space8 - 4
+            topMargin: Theme.space3 - inset
+            leftMargin: Theme.space8 - inset
+            rightMargin: Theme.space8 - inset
             bottomMargin: Theme.space3
         }
         visible: hostModel.count > 0
@@ -659,8 +643,8 @@ Pane {
             height: grid.cellHeight
 
             ConsoleCard {
-                x: Math.max(4, Math.round((grid.cellWidth - grid.cardWidth) / 2))
-                y: 4
+                x: grid.inset
+                y: grid.inset
                 width: grid.cardWidth
                 height: grid.cardHeight
                 hostId: cell.hostId

@@ -3242,6 +3242,8 @@ void QmlMainWindow::show()
                                   Q_ARG(QVariant, QVariant::fromValue(tr("Trying Vulkan again"))),
                                   Q_ARG(QVariant, QVariant::fromValue(startup_notice)));
     }
+    if (InTestStore() && qEnvironmentVariableIntValue("CHIAKI_RENDER_SELFTEST") == 1)
+        QTimer::singleShot(3000, this, &QmlMainWindow::startRenderSelfTest);
     auto screen_size = QGuiApplication::primaryScreen()->availableSize();
     resize(screen_size);
 
@@ -3249,7 +3251,16 @@ void QmlMainWindow::show()
         fullscreenTime();
     else
     {
-        if(!settings->GetGeometry().isEmpty())
+        // For tests on a PC that is in use: CHIAKI_SCREEN=2 opens the window on the second screen. The saved place is
+        // neither used nor changed by that.
+        const auto screens = QGuiApplication::screens();
+        const int test_screen = qEnvironmentVariableIntValue("CHIAKI_SCREEN") - 1;
+        if(test_screen >= 0 && test_screen < screens.size())
+        {
+            setGeometry(screens[test_screen]->availableGeometry().adjusted(50, 50, -50, -50));
+            showMaximized();
+        }
+        else if(!settings->GetGeometry().isEmpty())
         {
             setGeometry(FitToScreens(settings->GetGeometry()));
             showNormal();
@@ -3258,6 +3269,106 @@ void QmlMainWindow::show()
             showMaximized();
         setWindowAdjustable(true);
     }
+}
+
+// CHIAKI_RENDER_SELFTEST=1 (with CHIAKI_TEST_STORE=1): shows grey video frames with uneven gaps like those the frame
+// pacer lets through, changes the overlay meanwhile, and counts what is drawn. Every picture costs the GPU the whole
+// filter chain, so the overlay must not cost pictures of its own while video runs, and still has to be shown.
+void QmlMainWindow::startRenderSelfTest()
+{
+    struct Phase
+    {
+        const char *name;
+        int ms;
+        bool video;
+        int overlay_every_ms; // 0: nothing changes
+    };
+    static constexpr Phase phases[] = {
+        {"video alone", 3000, true, 0},
+        {"video, overlay changing all the time", 3000, true, 7},
+        {"video, overlay changing six times a second", 3000, true, 167},
+        {"overlay without video", 2000, false, 16},
+        {"one change right after a video frame", 120, false, 0},
+    };
+    struct State
+    {
+        AVFrame *frame = nullptr;
+        size_t phase = 0;
+        qint64 phase_from_us = 0, next_frame_us = 0, next_overlay_us = 0;
+        int frames = 0, changes = 0;
+        quint64 presents_before = 0;
+        int overlay_before = 0;
+        bool ok = true;
+        std::atomic<int> overlay_drawn{0};
+    };
+    auto state = std::make_shared<State>();
+    state->frame = make_startup_warmup_frame(1920, 1080, false, render_backend == RenderBackend::OpenGL);
+    connect(quick_window, &QQuickWindow::afterRendering, this, [state]() { state->overlay_drawn++; }, Qt::DirectConnection);
+    const auto send_frame = [this, state]() {
+        ChiakiFfmpegFrame frame = {};
+        frame.frame = av_frame_clone(state->frame);
+        frame.pts = state->frames / 60.0;
+        frame.duration = 1.0 / 60.0;
+        presentFrame(frame, 0);
+        state->frames++;
+    };
+    const auto change_overlay = [this, state]() {
+        quick_item->setOpacity(quick_item->opacity() < 1.0 ? 1.0 : 0.99);
+        state->changes++;
+    };
+    const auto begin = [state, send_frame, change_overlay]() {
+        const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        state->phase_from_us = state->next_frame_us = state->next_overlay_us = now_us;
+        state->frames = state->changes = 0;
+        state->presents_before = g_present_count.load();
+        state->overlay_before = state->overlay_drawn.load();
+        if (state->phase == std::size(phases) - 1) {
+            send_frame();
+            QTimer::singleShot(5, change_overlay);
+        }
+    };
+    QTimer *timer = new QTimer(this);
+    timer->setTimerType(Qt::PreciseTimer);
+    timer->setInterval(1);
+    connect(timer, &QTimer::timeout, this, [this, state, timer, send_frame, change_overlay, begin]() {
+        const Phase &phase = phases[state->phase];
+        const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        if (now_us - state->phase_from_us < phase.ms * 1000) {
+            if (phase.video && now_us >= state->next_frame_us) {
+                static constexpr int gaps_us[] = {16700, 16700, 40000, 10000, 10000, 10000, 16700, 16700};
+                state->next_frame_us += gaps_us[state->frames % std::size(gaps_us)];
+                send_frame();
+            }
+            if (phase.overlay_every_ms && now_us >= state->next_overlay_us) {
+                state->next_overlay_us = now_us + phase.overlay_every_ms * 1000;
+                change_overlay();
+            }
+            return;
+        }
+        const int pictures = static_cast<int>(g_present_count.load() - state->presents_before);
+        const int overlay = state->overlay_drawn.load() - state->overlay_before;
+        bool ok = phase.video ? pictures <= state->frames * 1.05 + 2 : overlay >= 1;
+        if (phase.video && state->frames < 100)
+            ok = false; // nothing was measured
+        if (phase.overlay_every_ms) // seen again and again, not only at the end
+            ok &= overlay >= qMin(state->changes, phase.ms / 1000 * 30) * 0.8;
+        qCInfo(chiakiGui).nospace() << "[render] selftest " << phase.name << ": " << (ok ? "PASS" : "FAIL") << " (" << state->frames
+            << " video frames, " << state->changes << " overlay changes -> " << pictures << " pictures, overlay drawn " << overlay << " times)";
+        state->ok &= ok;
+        if (++state->phase < std::size(phases)) {
+            begin();
+            return;
+        }
+        timer->stop();
+        av_frame_free(&state->frame);
+        backend->finishSelfTest(state->ok);
+    });
+    if (!state->frame) {
+        backend->finishSelfTest(false);
+        return;
+    }
+    begin();
+    timer->start();
 }
 
 namespace {
@@ -3270,6 +3381,15 @@ constexpr double kPtsStaleMarginS = 0.0005; // 500 µs
 bool QmlMainWindow::configuredFrameMixerEnabledForScheduling() const
 {
     return effectiveFrameMixerConfig() != nullptr;
+}
+
+void QmlMainWindow::presentStreamFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us)
+{
+    if (stream_session_active.loadAcquire() == 0) {
+        av_frame_free(&frame.frame);
+        return;
+    }
+    presentFrame(frame, frames_lost, decoder_delivery_us);
 }
 
 void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, qint64 decoder_delivery_us)
@@ -3306,10 +3426,12 @@ void QmlMainWindow::presentFrame(ChiakiFfmpegFrame frame, int32_t frames_lost, q
                 PipelineStats::Record("drop_overwrite", present_entry_us - last_direct_frame_us);
             }
             direct_pending_frame = frame.frame;
-            last_direct_frame_us = present_entry_us;
+            direct_pending_frame_us = last_direct_frame_us = present_entry_us;
         }
-        if (!startup_warmup_frame_active)
+        if (!startup_warmup_frame_active) {
             startup_first_real_frame_queued_pending_visibility.storeRelease(1);
+            last_video_frame_us = present_entry_us;
+        }
         scheduleUpdate(true, UpdateRequestReason::PendingFrame);
         return;
     }
@@ -5577,6 +5699,14 @@ renderer_backend_ready:
     present_stats_timer = new QTimer(this);
     present_stats_timer->setInterval(1000);
     connect(present_stats_timer, &QTimer::timeout, this, &QmlMainWindow::updatePresentStats);
+    if(exit_app_on_stream_exit)
+    {
+        // Gave up connecting again, or was cancelled meanwhile
+        connect(backend, &QmlBackend::reconnectingChanged, this, [this]() {
+            if(!backend->reconnecting() && !backend->qmlSession())
+                qGuiApp->quit();
+        }, Qt::QueuedConnection);
+    }
     connect(backend, &QmlBackend::sessionChanged, this, [this, exit_app_on_stream_exit](StreamSession *s) {
         const bool preserve_startup_warmup = s && startup_warmup_preserve_next_session_change;
         startup_warmup_preserve_next_session_change = false;
@@ -5606,9 +5736,11 @@ renderer_backend_ready:
             present_stats_timer->stop();
         }
         startup_video_visible_generation.fetchAndAddRelaxed(1);
-        grab_input = 0;
+        // While PSN connects again the overlay keeps the input from one session to the next
+        if (!backend || !backend->psnReconnecting())
+            grab_input = 0;
         if (session)
-            session->BlockInput(0);
+            session->BlockInput(grab_input);
         // Only drain at session end (teardown): prevents frame_mix use-after-free.
         // At session start draining would visibly freeze the connecting UI, so the
         // queue reset below waits only for a render that is drawing queued frames.
@@ -5680,6 +5812,7 @@ renderer_backend_ready:
             if (present_pace_thread)
                 present_pace_thread->disarm();
             last_swap_return_us.storeRelease(0);
+            last_video_frame_us = 0;
             deferred_present_in_flight.storeRelease(0);
             schedule_frame_mixer_active.storeRelaxed(configuredFrameMixerEnabledForScheduling() ? 1 : 0);
             if (has_video) {
@@ -5691,7 +5824,12 @@ renderer_backend_ready:
         }
         if(session && exit_app_on_stream_exit)
         {
-            connect(session, &StreamSession::SessionQuit, qGuiApp, &QGuiApplication::quit, Qt::QueuedConnection);
+            // Not while the backend connects again: over PSN, and to apply settings, that ends the session and makes a
+            // new one. Its own handler is connected before this one, so it has decided by now.
+            connect(session, &StreamSession::SessionQuit, this, [this]() {
+                if(!backend->reconnecting())
+                    qGuiApp->quit();
+            }, Qt::QueuedConnection);
         }
         if(!session)
         {
@@ -5758,6 +5896,14 @@ renderer_backend_ready:
         quick_render->moveToThread(render_thread);
     }
 
+    if (const char *exp_overlay_now = chiaki_exp_get("CHIAKI_EXP_OVERLAY_NOW"))
+        overlay_update_now = *exp_overlay_now == '1';
+    overlay_update_timer = new QTimer(this);
+    overlay_update_timer->setSingleShot(true);
+    overlay_update_timer->setTimerType(Qt::PreciseTimer);
+    connect(overlay_update_timer, &QTimer::timeout, this, [this]() {
+        scheduleUpdate(true, UpdateRequestReason::SceneChanged);
+    });
     connect(quick_render, &QQuickRenderControl::sceneChanged, this, [this]() {
         armQuickNeedSync("sceneChanged");
         scheduleUpdate(render_backend != RenderBackend::OpenGL, UpdateRequestReason::SceneChanged);
@@ -5891,19 +6037,21 @@ void QmlMainWindow::fullscreenTime()
         was_maximized = false;
     showFullScreen();
 }
-void QmlMainWindow::update()
+void QmlMainWindow::update(bool for_frame)
 {
     Q_ASSERT(QThread::currentThread() == QGuiApplication::instance()->thread());
 
     {
         QMutexLocker locker(&render_schedule_mutex);
         if (render_scheduled) {
+            render_pending_for_frame = for_frame && (!render_pending || render_pending_for_frame);
             render_pending = true;
             render_pending_during_cycle.fetchAndAddRelaxed(1);
             return;
         }
         render_scheduled = true;
     }
+    overlay_update_timer->stop(); // drawn with this picture
 
     if (quick_need_sync.fetchAndStoreRelaxed(0) != 0) {
         quick_render->polishItems();
@@ -5931,9 +6079,17 @@ void QmlMainWindow::scheduleUpdate(bool force, UpdateRequestReason reason)
         return;
     }
 
-    const bool ui_priority = render_backend != RenderBackend::OpenGL &&
-        (reason == UpdateRequestReason::SceneChanged ||
-         reason == UpdateRequestReason::RenderRequested);
+    const bool overlay_change = reason == UpdateRequestReason::SceneChanged || reason == UpdateRequestReason::RenderRequested;
+    if (overlay_change && bypass_frame_queue && !overlay_update_now) {
+        const qint64 now_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
+        const qint64 wait_us = OverlayWaitUs(now_us, last_video_frame_us, last_update_us, overlay_interaction_active.loadRelaxed() != 0);
+        if (wait_us > 0) {
+            if (!overlay_update_timer->isActive())
+                overlay_update_timer->start(static_cast<int>((wait_us + 999) / 1000));
+            return;
+        }
+    }
+    const bool ui_priority = render_backend != RenderBackend::OpenGL && overlay_change;
     if (ui_priority) {
         if (render_active.loadAcquire() != 0 || deferred_present_in_flight.loadAcquire() != 0)
             ui_priority_update_pending.storeRelease(1);
@@ -5945,7 +6101,10 @@ void QmlMainWindow::scheduleUpdate(bool force, UpdateRequestReason reason)
         const qint64 schedule_us = static_cast<qint64>(chiaki_time_now_monotonic_us());
         last_schedule_update_us.storeRelease(schedule_us);
         last_update_us = schedule_us;
-        update();
+        // Something else than the frame may need this picture too: then it must not be left out (finalize_render)
+        const bool only_for_frame = overlay_update_timer->isActive()
+            || (quick_need_sync.loadRelaxed() == 0 && quick_need_render.loadRelaxed() == 0);
+        update(only_for_frame);
         return;
     }
 
@@ -7272,7 +7431,12 @@ void QmlMainWindow::render()
             QMutexLocker locker(&render_schedule_mutex);
             render_scheduled = false;
             pending = render_pending;
-            render_pending = false;
+            // The frame that asked for another picture may have come in time for this one
+            if (pending && render_pending_for_frame && bypass_frame_queue) {
+                QMutexLocker frame_locker(&direct_frame_mutex);
+                pending = direct_pending_frame != nullptr;
+            }
+            render_pending = render_pending_for_frame = false;
         }
         if (pending) {
             const int pending_during_cycle = render_pending_during_cycle.loadAcquire();
@@ -7430,12 +7594,15 @@ void QmlMainWindow::render()
     const struct pl_frame *direct_frames[] = { &direct_render_frame };
     // pl_frame_mix timestamps are float before libplacebo API 387 and double from it
     const std::remove_cv_t<std::remove_pointer_t<decltype(pl_frame_mix::timestamps)>> direct_timestamps[] = { 0 };
+    qint64 incoming_us = 0; // when the new video frame of this picture came, 0 = none
     if (bypass_frame_queue) {
         AVFrame *incoming = nullptr;
         bool reset_direct_frame = false;
         {
             QMutexLocker locker(&direct_frame_mutex);
             std::swap(incoming, direct_pending_frame);
+            if (incoming)
+                incoming_us = direct_pending_frame_us;
             reset_direct_frame = direct_frame_reset.fetchAndStoreRelaxed(0) != 0;
         }
         if (reset_direct_frame) {
@@ -8432,6 +8599,8 @@ void QmlMainWindow::render()
         }
     }
     close_started_frame(true);
+    if (incoming_us > 0)
+        PipelineStats::Record("frame_to_swap", static_cast<qint64>(chiaki_time_now_monotonic_us()) - incoming_us);
 
     if (startup_video_visible_refresh_pending.loadAcquire() != 0) {
         loading_transition_complete.storeRelease(1);

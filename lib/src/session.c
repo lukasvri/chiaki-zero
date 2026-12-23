@@ -181,6 +181,8 @@ CHIAKI_EXPORT ChiakiQuitReason chiaki_quit_reason_from_stream_connection(ChiakiE
 		case CHIAKI_ERR_CANCELED:
 			return CHIAKI_QUIT_REASON_STOPPED;
 		case CHIAKI_ERR_DISCONNECTED:
+			if(stream_connection->lost)
+				return CHIAKI_QUIT_REASON_STREAM_CONNECTION_LOST;
 			return strcmp(stream_connection->remote_disconnect_reason, "Server shutting down") == 0
 				? CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_SHUTDOWN
 				: CHIAKI_QUIT_REASON_STREAM_CONNECTION_REMOTE_DISCONNECTED;
@@ -377,6 +379,8 @@ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_stop(ChiakiSession *session)
 
 	if(session->senkusha)
 		chiaki_senkusha_stop(session->senkusha);
+	if(session->punching_data_hole)
+		chiaki_holepunch_main_thread_cancel(session->holepunch_session, false);
 	chiaki_stream_connection_stop(&session->stream_connection);
 
 	chiaki_mutex_unlock(&session->state_mutex);
@@ -492,6 +496,18 @@ static bool session_check_state_pred_regist(void *user)
 		|| session->ctrl_failed
 		|| session->psn_regist_succeeded
 		|| session->quit_reason == CHIAKI_QUIT_REASON_PSN_REGIST_FAILED;
+}
+
+// Called with the lock held, and returns with it. Not held meanwhile: this takes seconds, up to a minute or more when
+// the console does not answer, and chiaki_session_stop() (GUI thread) needs it.
+static ChiakiErrorCode session_punch_data_hole(ChiakiSession *session)
+{
+	session->punching_data_hole = true;
+	chiaki_mutex_unlock(&session->state_mutex);
+	ChiakiErrorCode err = chiaki_holepunch_session_punch_hole(session->holepunch_session, CHIAKI_HOLEPUNCH_PORT_TYPE_DATA);
+	chiaki_mutex_lock(&session->state_mutex);
+	session->punching_data_hole = false;
+	return err;
 }
 
 #define ENABLE_SENKUSHA
@@ -656,18 +672,23 @@ static void *session_thread_func(void *arg)
 	chiaki_socket_t *data_sock = NULL;
 	if(session->rudp)
 	{
+		// Asks the router and other servers, so not with the lock: chiaki_session_stop() would wait for them too
+		chiaki_mutex_unlock(&session->state_mutex);
 		ChiakiErrorCode err = holepunch_session_create_offer(session->holepunch_session);
+		chiaki_mutex_lock(&session->state_mutex);
+		CHECK_STOP(quit_ctrl);
 		if (err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(session->log, "!! Failed to create offer msg for data connection");
-			CHECK_STOP(quit_ctrl);
+			QUIT(quit_ctrl);
 		}
 		CHIAKI_LOGI(session->log, "Punching hole for data connection");
 		ChiakiEvent event_start = { 0 };
 		event_start.type = CHIAKI_EVENT_HOLEPUNCH;
 		event_start.data_holepunch.finished = false;
 		chiaki_session_send_event(session, &event_start);
-		err = chiaki_holepunch_session_punch_hole(session->holepunch_session, CHIAKI_HOLEPUNCH_PORT_TYPE_DATA);
+		err = session_punch_data_hole(session);
+		CHECK_STOP(quit_ctrl);
 		if (err != CHIAKI_ERR_SUCCESS)
 		{
 			CHIAKI_LOGE(session->log, "!! Failed to punch hole for data connection.");
@@ -679,7 +700,8 @@ static void *session_thread_func(void *arg)
 		event_finish.type = CHIAKI_EVENT_HOLEPUNCH;
 		event_finish.data_holepunch.finished = true;
 		chiaki_session_send_event(session, &event_finish);
-		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_TIMEOUT_MS, session_check_state_pred_ctrl_start, session);
+		// The second more is the one that punching the hole used to wait at its end
+		err = chiaki_cond_timedwait_pred(&session->state_cond, &session->state_mutex, SESSION_EXPECT_TIMEOUT_MS + 1000, session_check_state_pred_ctrl_start, session);
 		CHECK_STOP(quit_ctrl);
 	}
 

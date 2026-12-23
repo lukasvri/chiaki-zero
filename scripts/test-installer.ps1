@@ -32,7 +32,6 @@ $onRunner = $env:GITHUB_ACTIONS -eq 'true'
 $settingsKey = if($onRunner) { 'HKCU:\Software\Chiaki\Chiaki' } else { "HKCU:\Software\ChiakiInstallerTest$PID" }
 $settingsFile = if($onRunner) { "$env:APPDATA\Chiaki\Chiaki\installer-test.ini" } else { "$work\Chiaki\installer-test.ini" }
 $settingsValue = 'installer-test'
-$started = New-Object Collections.ArrayList # processes to end if the test stops halfway
 $failed = New-Object Collections.ArrayList
 
 function Check([string]$Name, [bool]$Ok, $Details) {
@@ -203,7 +202,6 @@ function Get-Wizard { Get-Wizards | Select-Object -First 1 }
 function Wait-Wizard {
 	[void](Wait-For { Get-Wizard })
 	$w = Get-Wizard
-	if($w) { [void]$started.Add([int][Win]::Pid($w)) }
 	$w
 }
 
@@ -328,10 +326,10 @@ function Invoke-OldUpdater([string]$Setup, [string]$Dir) {
 # --- The parts, as numbered in the definition of done ---------------------------------------------------------------------
 
 function Remove-Test {
-	# Only this run starts programs with this folder in the command line
+	# Only this run starts programs with this folder in the command line. Never by an id kept from before: when that
+	# program has ended, Windows gives its id to another one.
 	$ours = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "$($_.CommandLine)".Contains($work) }
-	foreach($id in @($started) + @($ours | ForEach-Object { $_.ProcessId })) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-	$started.Clear()
+	foreach($id in @($ours | ForEach-Object { $_.ProcessId })) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
 	$entry = Get-Entry
 	if($entry) {
 		if($entry.InstallLocation) { [void](Invoke-Uninstall $entry.InstallLocation.TrimEnd('\')) }
@@ -587,13 +585,16 @@ function Invoke-StuckSetup([string]$Setup, [string]$At, [switch]$Kill) {
 	if(-not $Kill) { Invoke-Setup $Setup }
 	else {
 		$p = Start-Process $Setup '/SILENT', '/NORESTART' -PassThru
-		[void]$started.Add($p.Id)
 		$ours = { @(Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $p.Id -and "$($_.CommandLine)".Contains($Setup) } | ForEach-Object { [int]$_.ProcessId }) }
-		$asks = Wait-For { $ids = & $ours; [Win]::Top() | Where-Object { [int][Win]::Pid($_) -in $ids -and (Get-Buttons $_).Count } }
+		# Its question, not the installer's own window: that one has a Cancel button for a moment, before the first file
+		$asks = Wait-For { $ids = & $ours; [Win]::Top() | Where-Object { [int][Win]::Pid($_) -in $ids -and [Win]::Class($_) -ne 'TWizardForm' -and (Get-Buttons $_).Count } }
 		$script:canCancel = @(Get-Wizards | Where-Object { [int][Win]::Pid($_) -in (& $ours) } | ForEach-Object { [Win]::Children($_) } | Where-Object { [Win]::Class($_) -eq 'TNewButton' }).Count -ne 0
-		foreach($id in (& $ours) + $p.Id) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
-		[void](Wait-For { -not (Get-Process -Id ((& $ours) + $p.Id) -ErrorAction SilentlyContinue) } 10)
+		# @() around the call: a single id comes back as a number, and number + number is the id of some other program
+		$ids = @(& $ours) + $p.Id
+		foreach($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+		$ended = Wait-For { -not (Get-Process -Id $ids -ErrorAction SilentlyContinue) } 10
 		if(-not $asks) { throw "$Setup did not stop at $At" }
+		if($ids.Count -lt 2 -or -not $ended) { throw "$Setup was not killed: $($ids.Count) processes, ended: $ended" }
 	}
 	[IO.Directory]::Delete("$app\$At")
 }
@@ -666,7 +667,7 @@ function Test-OldWayIn {
 	[void](Wait-For { @(Get-Wizards).Count -eq 2 })
 	Check '6 a second installer opens beside the first' (@(Get-Wizards).Count -eq 2) ''
 	Test-OldVersion 'while two installers are open'
-	foreach($w in @(Get-Wizards)) { [void]$started.Add([int][Win]::Pid($w)); if($w -ne $wizard) { Stop-Wizard $w } }
+	foreach($w in @(Get-Wizards)) { if($w -ne $wizard) { Stop-Wizard $w } }
 	Stop-Wizard $wizard
 	Check '6 the installer can be cancelled' (-not (Get-Wizard) -and -not (Test-Path $app) -and -not (Get-Entry)) ''
 	Test-OldVersion 'after cancelling'
@@ -727,7 +728,6 @@ function Test-Shortcuts {
 function Test-RunningApp {
 	[void](Invoke-Setup $setup1)
 	$p = Start-Process "$app\chiaki.exe" --hold -PassThru
-	[void]$started.Add($p.Id)
 	[void](Wait-For { Test-Path "$app\started.txt" } 10)
 	$before = Get-Tree $app
 	$code = Invoke-Setup $setup2
@@ -761,7 +761,6 @@ function Test-RunningApp {
 	[void](Invoke-Setup $setup1)
 	Remove-Item "$app\started.txt" -ErrorAction SilentlyContinue
 	$p = Start-Process "$app\chiaki.exe" --stay -PassThru
-	[void]$started.Add($p.Id)
 	[void](Wait-For { Test-Path "$app\started.txt" } 10)
 	$before = Get-Tree $app
 	$wizard = Start-Wizard
@@ -788,7 +787,6 @@ function Test-RunningApp {
 	$question = & $find
 	$owner = [Win]::Pid($question)
 	$p = Start-Process "$app\chiaki.exe" --stay -PassThru
-	[void]$started.Add($p.Id)
 	[void](Wait-For { Test-Path "$app\started.txt" } 10)
 	$before = Get-Tree $app
 	Send-Answer $question Yes

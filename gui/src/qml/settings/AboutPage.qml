@@ -42,6 +42,7 @@ SettingsPage {
         mouseInvertY: false, mouseAntiDeadzone: 0.15, mouseBoost: 0.0, ps5KeyboardTyping: false,
         // Network
         wifiDroppedNotif: 3, portGuessingEnabled: false, streamerMode: false,
+        useTailscale: false,
         // Advanced
         rendererBackend: 0, decoder: "auto", useZeroCopy: true, uiMode: 0,
         // About

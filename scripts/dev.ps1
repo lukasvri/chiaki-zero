@@ -42,12 +42,13 @@ function Complete-Logged($Run) {
 	$Run.Process.ExitCode -eq 0
 }
 
-# Starts the real app with a store of its own (InTestStore in gui/src/settings.cpp), never with your settings
-function Invoke-SettingsPages {
+# Starts the real app with a store of its own (InTestStore in gui/src/settings.cpp), never with your settings.
+# One at a time: they share that store.
+function Invoke-WindowTest([string]$Name, [string]$Variable) {
 	$env:CHIAKI_TEST_STORE = '1'
-	$env:CHIAKI_SETTINGS_SELFTEST = '1'
-	try { Invoke-Logged 'settings-pages' "$build\gui\chiaki.exe" @() }
-	finally { Remove-Item Env:CHIAKI_TEST_STORE, Env:CHIAKI_SETTINGS_SELFTEST }
+	Set-Item "Env:$Variable" '1'
+	try { Invoke-Logged $Name "$build\gui\chiaki.exe" @() }
+	finally { Remove-Item Env:CHIAKI_TEST_STORE, "Env:$Variable" }
 }
 
 function Invoke-Build {
@@ -97,7 +98,7 @@ function Invoke-Tests {
 		(Invoke-Logged 'unit' "$build\test\chiaki-unit.exe" @('--log-visible', 'error')),
 		(Invoke-Logged 'app-selftest' "$build\gui\chiaki.exe" @('--test-stream-profiles')),
 		(Invoke-Logged 'app-start' "$build\gui\chiaki.exe" @('--check-start')),
-		(Invoke-SettingsPages), # opens a window for a few seconds, so it needs a GPU (not on CI)
+		(Invoke-WindowTest 'settings-pages' 'CHIAKI_SETTINGS_SELFTEST'), # opens a window for a few seconds, so it needs a GPU (not on CI)
 		(Invoke-Logged 'system-advice' 'node' @('test/qml/systemadvice.test.mjs')),
 		(Invoke-Logged 'abr-text' 'node' @('test/qml/abrtext.test.mjs')),
 		(Invoke-Logged 'route-text' 'node' @('test/qml/routetext.test.mjs')),
@@ -107,7 +108,9 @@ function Invoke-Tests {
 	)
 	$failed = @()
 	if(Test-Qrc) { Write-Host 'PASS  qrc' } else { $failed += 'qrc' }
-	foreach($run in $runs) {
+	foreach($run in $runs + 'render-count') {
+		# Counts pictures, so it waits until the others leave the processor and the store alone
+		if($run -eq 'render-count') { $run = Invoke-WindowTest 'render-count' 'CHIAKI_RENDER_SELFTEST' }
 		$ok = Complete-Logged $run
 		# A page still using something that is gone loads anyway and only warns
 		if($run.Name -eq 'settings-pages' -and (Select-String $run.Log -Pattern 'qrc:.*(TypeError|ReferenceError|Unable to assign|non-existent)|selftest.*FAIL' -Quiet)) { $ok = $false }

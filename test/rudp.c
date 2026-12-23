@@ -185,7 +185,60 @@ static MunitResult test_send_failed(const MunitParameter params[], void *data)
 	return MUNIT_OK;
 }
 
+// The console can ask once more for the hole it already has. That is no answer to the first RUDP message, and it
+// must not cost one of the tries.
+static MunitResult test_late_hole_punch_packet(const MunitParameter params[], void *data)
+{
+	(void)params;
+	RudpFixture *f = data;
+	struct sockaddr_in client;
+	socklen_t client_size = sizeof(client);
+	munit_assert_int(getsockname(((RudpInstance *)f->rudp)->sock, (struct sockaddr *)&client, &client_size), ==, 0);
+	for(uint8_t type = 0x06; type <= 0x07; type++)
+	{
+		const uint8_t late[88] = { type };
+		const uint8_t init_response[] = { 0xC0, 24, 0x24, 0x4F, 0x24, 0x4F, 0xD0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+		munit_assert_int(sendto(f->console, (CHIAKI_SOCKET_BUF_TYPE)late, sizeof(late), 0, (struct sockaddr *)&client, client_size), >, 0);
+		munit_assert_int(sendto(f->console, (CHIAKI_SOCKET_BUF_TYPE)init_response, sizeof(init_response), 0, (struct sockaddr *)&client, client_size), >, 0);
+		RudpMessage message;
+		munit_assert_int(chiaki_rudp_send_recv(f->rudp, &message, NULL, 0, 0, INIT_REQUEST, INIT_RESPONSE, 8, 1), ==, CHIAKI_ERR_SUCCESS);
+		munit_assert_size(message.data_size, ==, sizeof(init_response) - 8);
+		chiaki_rudp_message_pointers_free(&message);
+	}
+
+	// Only such packets: the wait still ends
+	const uint8_t late[88] = { 0x06 };
+	munit_assert_int(sendto(f->console, (CHIAKI_SOCKET_BUF_TYPE)late, sizeof(late), 0, (struct sockaddr *)&client, client_size), >, 0);
+	RudpMessage message;
+	const uint64_t start = chiaki_time_now_monotonic_ms();
+	munit_assert_int(chiaki_rudp_select_recv(f->rudp, 1500, &message), ==, CHIAKI_ERR_TIMEOUT);
+	munit_assert_uint64(chiaki_time_now_monotonic_ms() - start, <, 1500);
+	return MUNIT_OK;
+}
+
+// The ctrl thread can meet such a packet too. Read as a RUDP message, its bytes could acknowledge or even end something.
+static MunitResult test_late_hole_punch_packet_ctrl(const MunitParameter params[], void *data)
+{
+	(void)params;
+	RudpFixture *f = data;
+	struct sockaddr_in client;
+	socklen_t client_size = sizeof(client);
+	munit_assert_int(getsockname(((RudpInstance *)f->rudp)->sock, (struct sockaddr *)&client, &client_size), ==, 0);
+	const uint8_t late[88] = { 0x06, 0, 0, 0, 1, 2, 0xC0 }; // 0xC0 is where RUDP has the type of a finish message
+	munit_assert_int(sendto(f->console, (CHIAKI_SOCKET_BUF_TYPE)late, sizeof(late), 0, (struct sockaddr *)&client, client_size), >, 0);
+	RudpMessage message;
+	memset(&message, 0xff, sizeof(message));
+	munit_assert_int(chiaki_rudp_recv_only(f->rudp, 1500, &message), ==, CHIAKI_ERR_SUCCESS);
+	munit_assert_uint8(message.subtype, ==, 0);
+	munit_assert_size(message.data_size, ==, 0);
+	munit_assert_null(message.data);
+	munit_assert_null(message.subMessage);
+	return MUNIT_OK;
+}
+
 MunitTest tests_rudp[] = {
+	{ "/late_hole_punch_packet_ctrl", test_late_hole_punch_packet_ctrl, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/late_hole_punch_packet", test_late_hole_punch_packet, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_queue_full", test_send_queue_full, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/send_failed", test_send_failed, setup, tear_down, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/log_has_no_payload", test_log_has_no_payload, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

@@ -73,6 +73,7 @@ var entries = [
     { page: "account", rowId: "streamerMode", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Streamer mode"), keywords: "streamer privacy hide ip personvern" },
 
     // ---- Advanced ----
+    { page: "advanced", rowId: "useTailscale", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Use Tailscale when away"), keywords: "tailscale vpn away internet psn remote route borte" },
     { page: "advanced", rowId: "portGuessingEnabled", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Force STUN port guessing"), keywords: "stun nat hole punching port guessing psn internet" },
     { page: "advanced", rowId: "rendererBackend", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Renderer"), keywords: "vulkan opengl renderer backend" },
     { page: "advanced", rowId: "decoder", title: QT_TRANSLATE_NOOP("SettingsSearchIndex", "Video decoder"), keywords: "decoder hardware d3d11va vulkan cuda software dekoder" },

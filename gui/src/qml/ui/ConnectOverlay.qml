@@ -125,6 +125,11 @@ Rectangle {
         sessionErrorText = "";
         Chiaki.retryLastConnect();
     }
+    function playOverTailscale() {
+        sessionErrorTitle = "";
+        sessionErrorText = "";
+        Chiaki.connectToHostVia(Chiaki.tailscaleHostId, "tailscale");
+    }
     function playNow() {
         const id = progress.hostId;
         if (id)
@@ -133,9 +138,12 @@ Rectangle {
             leave();
     }
 
+    function firstButton() {
+        return [retryButton, playButton, tailscaleButton].find((b) => b.visible) || backButton;
+    }
     function focusPrimary() {
         if (failed)
-            (retryButton.visible ? retryButton : backButton).forceActiveFocus(Qt.TabFocusReason);
+            firstButton().forceActiveFocus(Qt.TabFocusReason);
         else if (linkedDone)
             playButton.forceActiveFocus(Qt.TabFocusReason);
         else if (cancelButton.visible)
@@ -444,7 +452,22 @@ Rectangle {
                 onClicked: overlay.retry()
                 Keys.onUpPressed: {}
                 Keys.onDownPressed: {}
+                Keys.onRightPressed: (tailscaleButton.visible ? tailscaleButton : backButton).forceActiveFocus(Qt.TabFocusReason)
+            }
+            // PSN did not work, and the console answers this way right now
+            AppButton {
+                id: tailscaleButton
+                visible: overlay.failed && Chiaki.tailscaleHostId !== ""
+                kind: "secondary"
+                large: true
+                glyph: activeFocus ? "confirm" : ""
+                text: qsTr("Play over Tailscale")
+                onClicked: overlay.playOverTailscale()
+                Keys.onUpPressed: {}
+                Keys.onDownPressed: {}
+                Keys.onLeftPressed: if (retryButton.visible) retryButton.forceActiveFocus(Qt.TabFocusReason)
                 Keys.onRightPressed: backButton.forceActiveFocus(Qt.TabFocusReason)
+                onVisibleChanged: if (!visible && activeFocus) overlay.focusPrimary()
             }
             AppButton {
                 id: playButton
@@ -468,7 +491,7 @@ Rectangle {
                 onClicked: overlay.back()
                 Keys.onUpPressed: {}
                 Keys.onDownPressed: {}
-                Keys.onLeftPressed: (retryButton.visible ? retryButton : playButton).forceActiveFocus(Qt.TabFocusReason)
+                Keys.onLeftPressed: (tailscaleButton.visible ? tailscaleButton : overlay.firstButton()).forceActiveFocus(Qt.TabFocusReason)
             }
         }
     }

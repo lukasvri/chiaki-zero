@@ -66,6 +66,7 @@ class QmlSettings : public QObject
     Q_PROPERTY(QString currentProfile READ currentProfile WRITE setCurrentProfile NOTIFY currentProfileChanged)
     Q_PROPERTY(QVariantList controllerMapping READ controllerMapping NOTIFY controllerMappingChanged)
     Q_PROPERTY(uint wifiDroppedNotif READ wifiDroppedNotif WRITE setWifiDroppedNotif NOTIFY wifiDroppedNotifChanged)
+    Q_PROPERTY(bool useTailscale READ useTailscale WRITE setUseTailscale NOTIFY useTailscaleChanged)
     Q_PROPERTY(bool portGuessingEnabled READ portGuessingEnabled WRITE setPortGuessingEnabled NOTIFY portGuessingEnabledChanged)
     Q_PROPERTY(QString psnRefreshToken READ psnRefreshToken WRITE setPsnRefreshToken NOTIFY psnRefreshTokenChanged)
     Q_PROPERTY(QString psnAuthToken READ psnAuthToken WRITE setPsnAuthToken NOTIFY psnAuthTokenChanged)
@@ -236,6 +237,9 @@ public:
 
     uint wifiDroppedNotif() const;
     void setWifiDroppedNotif(uint percent);
+    bool useTailscale() const;
+    void setUseTailscale(bool use);
+
     bool portGuessingEnabled() const;
     void setPortGuessingEnabled(bool enabled);
 
@@ -405,6 +409,7 @@ signals:
     void audioOutDeviceChanged();
     void audioInDeviceChanged();
     void wifiDroppedNotifChanged();
+    void useTailscaleChanged();
     void portGuessingEnabledChanged();
     void decoderChanged();
     void useZeroCopyChanged();

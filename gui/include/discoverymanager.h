@@ -50,6 +50,36 @@ struct ProbeService
 	bool service_active = false; // only a service that started may be cleaned up
 };
 
+/**
+ * Which consoles answered a broadcast on this network a moment ago, so they are in the same house, however their address
+ * is routed. The search is off while a stream runs; that time does not count.
+ */
+class BroadcastAnswers
+{
+	public:
+		static constexpr uint64_t KEEP_MS = 60 * 1000;
+
+		void Heard(const HostMAC &mac, uint64_t now_ms) { heard[mac.GetValue()] = SearchedMs(now_ms); }
+		void SearchOff(uint64_t now_ms) { off_since_ms = now_ms; }
+		void SearchOn(uint64_t now_ms)
+		{
+			if(off_since_ms)
+				off_ms += now_ms - off_since_ms;
+			off_since_ms = 0;
+		}
+		void Forget() { heard.clear(); }
+		bool Recent(const HostMAC &mac, uint64_t now_ms) const
+		{
+			const auto it = heard.constFind(mac.GetValue());
+			return it != heard.constEnd() && SearchedMs(now_ms) - it.value() < KEEP_MS;
+		}
+
+	private:
+		QHash<uint64_t, uint64_t> heard; // MAC -> SearchedMs()
+		uint64_t off_since_ms = 0, off_ms = 0;
+		uint64_t SearchedMs(uint64_t now_ms) const { return (off_since_ms ? off_since_ms : now_ms) - off_ms; }
+};
+
 class Settings;
 
 class DiscoveryManager : public QObject
@@ -66,6 +96,9 @@ class DiscoveryManager : public QObject
 		bool service_active;
 		bool service_active_ipv6;
 		QList<DiscoveryHost> hosts;
+		BroadcastAnswers broadcast_answers;
+		uint64_t search_since_ms = 0; // 0 while the search is off
+		uint64_t woke_ms = 0;
 		Settings *settings = {};
 		QHash<QString, ManualService*> manual_services;
 		QHash<int, ProbeService*> probes;
@@ -89,6 +122,12 @@ class DiscoveryManager : public QObject
 
 		bool GetActive() const { return service_active; }
 		const QList<DiscoveryHost> GetHosts() const;
+		/// The console is on this network: it answers a broadcast now or did within the last minute of searching
+		bool AnsweredBroadcast(const HostMAC &mac) const;
+		/// The search is on for so long that a console that is there has answered
+		bool SearchSettled() const;
+		/// The PC slept, and may be somewhere else now
+		void WokeUp();
 
 		// Sends discovery requests (PS4 port 987 and PS5 port 9302) to one address (IPv4/IPv6 literal or a
 		// hostname) for up to timeout_ms. Emits ProbeFinished exactly once. Works with discovery off.

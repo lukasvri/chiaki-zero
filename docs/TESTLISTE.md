@@ -14,6 +14,15 @@ Spel minst **20-30 minutt**, gjerne GTA eller eit anna 30 fps-spel. Lukk appen e
 - [ ] Sjekk i sesjonsloggen: `[netquality] launch ... mtu=` (venta ~1280 utan fragmentering) og om 1-minutt-hoppa i RTT og 20 s-lydpausane forsvinn samanlikna med PSN.
 - [ ] Viss du bruker automatisk Heime/Borte over Tailscale `/32`: kjem varsel/hint om Borte-profil etter ~35 s når RTT er >= 10 ms?
 
+## 1a2. PSN først (ny)
+- [ ] Heime, med Tailscale på: går Play framleis rett over heimenettet (F1 viser ikkje PSN)?
+- [ ] Borte, med Tailscale på: går Play over PSN, og viser kortet «Over internet»?
+- [ ] Borte: Settings → Advanced → «Use Tailscale when away» på. Går Play over Tailscale då?
+- [ ] Når PSN feilar og Tailscale er på: kjem knappen «Play over Tailscale» på feilskjermen?
+- [ ] Under spel over PSN: slå av nettet på PC-en i eit minutt og på att. Kjem straumen tilbake av seg sjølv, og kor mange forsøk tok det?
+- [ ] Gjer det same, men trykk «Cancel». Kjem du rett heim, og kan du trykke Play att?
+- [ ] Over PSN: byt bitrate i F1 og trykk «Reconnect to apply». Kjem straumen tilbake?
+
 ## 1b. Tilkopling (ny i dag, frå andre forkar)
 - [ ] Går fjerntilkoplinga merkbart raskare? (ca. 10–12 s kortare: ingen 10 s venting, UPnP parallelt)
 - [ ] Hender det at tilkoplinga feilar oftare enn før?

@@ -369,6 +369,13 @@ class Settings : public QObject
 		static QString RouteSource(const QString &host);
 		/// How host is reached, whatever the Home/Away choice is: "tailscale", "lan" or "internet"
 		static QString RouteKind(const QString &host, const QString &source);
+		/**
+		 * The way Play takes to a console that can be reached at an address: "address" or "psn".
+		 * @param at_home the console answered a broadcast on this network
+		 * @param kind of the address, see RouteKind()
+		 * @param psn "ready", or anything else when the console cannot be played over PSN now
+		 */
+		static QString AutomaticRoute(bool at_home, const QString &kind, bool answers, const QString &psn, bool use_tailscale);
 		// CHIAKI_ABR_SELFTEST=1: Home/Away migration on a temporary INI store plus ResolveLocation cases,
 		// logs "Settings migration selftest ...: PASS/FAIL". Never touches the real settings.
 		static bool HomeAwaySelfTest();
@@ -455,6 +462,10 @@ class Settings : public QObject
 		// Lost part of the stream in percent at which the weak Wi-Fi warning comes: 3, or 0 = no warning
 		uint GetWifiDroppedNotif() const;
 		void SetWifiDroppedNotif(uint percent);
+
+		/// Play over Tailscale when it leads to the console, instead of PSN
+		bool GetUseTailscale() const;
+		void SetUseTailscale(bool use);
 
 		bool GetPortGuessingEnabled() const;
 		void SetPortGuessingEnabled(bool enabled);

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 
-// Even frame pacing for Smooth 30 -> 60.
+// Even frame pacing.
 //
 // Network jitter makes stream frames arrive in clumps. The window only shows the newest frame, so a
 // frame that arrives right behind another one is thrown away, and with interpolation that is often
-// the in-between picture: motion looks like 30 fps again. The pacer keeps about one frame in hand
-// and releases frames on an even clock at the stream rate. When frames pile up it runs slightly
-// faster, when it runs dry it restarts the clock on the next arrival, so the added delay stays at
-// roughly one frame.
+// the in-between picture: motion looks like 30 fps again. The pacer works out when the console sent each
+// frame and shows it a fixed time later (at most one frame), so motion runs as evenly as it was made. A
+// frame that comes too late for that is shown at once, or not at all when a newer one is due as well.
 #pragma once
 
 #include <chiaki/ffmpegdecoder.h>
@@ -20,19 +19,69 @@
 #include <thread>
 #include <vector>
 
-class FramePacer
+// Which frame is shown when. No thread, lock or clock of its own, so that the self-test can run minutes of
+// uneven arrivals through it in no time. FramePacer below runs it live.
+class FramePacerSchedule
 {
 public:
 	struct Item {
 		ChiakiFfmpegFrame frame;
 		int32_t frames_lost;
 	};
+
+	// legacy: the rules before 2026-12-23 (CHIAKI_EXP_PACER_LEGACY=1), to compare on a real network
+	FramePacerSchedule(int64_t interval_us, int64_t grid_interval_us, bool legacy);
+
+	void Push(const Item &item, int64_t now_us, std::vector<Item> &dropped);
+	void Clear(std::vector<Item> &dropped) { while (!queue.empty()) DropFront(dropped); }
+	bool Empty() const { return queue.empty(); }
+	int64_t NextUs(int64_t now_us); // when Pop has something to do; only while a frame waits
+	// Takes the frame to show now. false: not yet, a later arrival moved the time.
+	bool Pop(int64_t now_us, Item &item, int64_t &hold_us, std::vector<Item> &dropped);
+
+	void SetFixedHoldUs(int64_t us);
+	void SetMinHoldUs(int64_t us) { min_hold_us = us; if (target_hold_us < us) target_hold_us = us; }
+	int64_t TargetHoldUs() const { return target_hold_us; }
+
+private:
+	struct Entry { Item item; int64_t arrival_us; int64_t number; };
+
+	int64_t DueUs(int64_t number) const { return base_us + number * grid_interval_us + target_hold_us; }
+	void DropFront(std::vector<Item> &dropped);
+	void UpdateTargetHold();
+	void PushLegacy(int64_t now_us);
+
+	const int64_t interval_us;
+	const int64_t grid_interval_us;
+	const bool legacy;
+	std::deque<Entry> queue;
+	// Adaptive hold, see UpdateTargetHold. A fixed one takes its place.
+	int64_t fixed_hold_us = 0;
+	int64_t min_hold_us = 600;
+	int64_t target_hold_us = 1800;
+	int frames_since_update = 0;
+	// Frame n was sent at base_us + n * grid_interval_us, seen from here: the shortest way through the network
+	// that one of the latest frames had.
+	int64_t number = 0;
+	int64_t base_us = 0;
+	std::deque<int64_t> offsets; // arrival minus n * grid_interval_us
+	int64_t last_release_us = INT64_MIN / 2;
+	// legacy only
+	int64_t next_us = 0;
+	int64_t grid_us = 0;
+	std::vector<int64_t> lateness;
+	size_t lateness_pos = 0;
+};
+
+class FramePacer
+{
+public:
+	using Item = FramePacerSchedule::Item;
 	using Release = std::function<void(Item &)>;
 	using Discard = std::function<void(Item &)>;
 
-	// interval_us: the release clock (unchanged 60 Hz default; at 30 fps it acts as a fixed hold of target_hold
-	// plus 10 ms burst spreading). grid_interval_us: the arrival rate the jitter measurement expects (the
-	// stream rate; 0 = interval_us). Only the measurement uses it, so the clock and its latency stay as before.
+	// interval_us: 60 Hz, also at 30 fps. It bounds the hold and how fast frames follow each other in a burst.
+	// grid_interval_us: the time between the frames the console sends (0 = interval_us).
 	FramePacer(Release release, Discard discard, int64_t interval_us = 16667, int64_t grid_interval_us = 0);
 	~FramePacer();
 
@@ -40,10 +89,10 @@ public:
 	// Hands a frame on through the pacer, or straight to `direct` when there is none. Every frame of a session
 	// must take the same way: one that skips the pacer is shown before older frames still waiting in it.
 	static void Deliver(FramePacer *pacer, const Item &item, const Release &direct);
-	// Released frames per second that were not held back, and frames dropped because the queue overflowed.
-	// target_ms: the jitter buffer depth in use (adaptive, see Push).
+	// Frames shown and dropped (too late: a newer one was due as well, or more than two waiting) since the last call.
+	// target_ms: the jitter buffer depth in use (adaptive, see FramePacerSchedule::UpdateTargetHold).
 	// Lower bound for the adaptive hold (Smooth 30 -> 60 needs 4 ms: interpolated frames take longer).
-	void SetMinHoldUs(int64_t us) { std::lock_guard<std::mutex> l(mutex); min_hold_us = us; if (target_hold_us < us) target_hold_us = us; }
+	void SetMinHoldUs(int64_t us) { std::lock_guard<std::mutex> l(mutex); schedule.SetMinHoldUs(us); }
 	// Fixed jitter-buffer hold in us (settings/pacer_hold_us); 0 = adaptive. CHIAKI_EXP_PACER_HOLD_US read in the
 	// constructor stays as an override, so pass the effective value (Settings::GetEffectivePacerHoldUs).
 	void SetFixedHoldUs(int64_t us);
@@ -54,24 +103,12 @@ private:
 
 	Release release;
 	Discard discard;
-	const int64_t interval_us;
-	const int64_t grid_interval_us;
 	std::mutex mutex;
 	std::condition_variable cv;
-	struct Entry { Item item; int64_t arrival_us; };
-	std::deque<Entry> queue;
+	FramePacerSchedule schedule;
 	bool stop = false;
 	int stat_released = 0, stat_drops = 0;
 	int64_t stat_hold_us = 0;
-	// Adaptive hold: arrival lateness against a grid anchored on the earliest arrivals. The hold must
-	// cover the spread of lateness (p95 - mean) plus wake-up slack, between 0.6 and 4 ms. CHIAKI_EXP_PACER_HOLD_US fixes it instead.
-	int64_t fixed_hold_us = 0;
-	int64_t min_hold_us = 600;
-	int64_t target_hold_us = 1800;
-	int64_t grid_us = 0;
-	std::vector<int64_t> lateness;
-	size_t lateness_pos = 0;
-	int frames_since_update = 0;
 	std::thread thread;
 };
 

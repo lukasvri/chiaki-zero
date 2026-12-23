@@ -79,7 +79,7 @@ SettingsPage {
         const t = new Date(Chiaki.settings.lastLocationTime);
         const when = isNaN(t.getTime()) ? "" : " " + qsTr("on %1").arg(Qt.formatDateTime(t, "d MMM HH:mm"));
         return last === "home" ? qsTr("Your last stream used Home%1.").arg(when)
-                               : qsTr("Your last stream used Away (internet / Tailscale / PSN)%1.").arg(when);
+                               : qsTr("Your last stream used Away (over the internet)%1.").arg(when);
     }
     // Bitrate the PS5 uses when the stored bitrate is 0 ("automatic"), per resolution preset.
     function autoMbps(resolution) {
@@ -146,7 +146,7 @@ SettingsPage {
         SettingRow {
             rowId: "locationMode"
             title: qsTr("Choose Home or Away")
-            help: qsTr("Automatic uses Home for local play and Away for internet or Tailscale. Choose Always Away if your VPN is detected as Home.")
+            help: qsTr("Automatic uses Home on your own network and Away over the internet. Choose Always Away if you play through a VPN that is taken for Home.")
             applies: "next"
             value: Chiaki.settings.locationMode
             defaultValue: 0

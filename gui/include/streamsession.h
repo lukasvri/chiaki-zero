@@ -5,8 +5,6 @@
 
 #include <chiaki/session.h>
 #include <atomic>
-#include <deque>
-#include <utility>
 #include <vector>
 #include <chiaki/opusdecoder.h>
 #include <chiaki/opusencoder.h>
@@ -35,6 +33,7 @@
 #include "sessionlog.h"
 #include "controllermanager.h"
 #include "deviceplan.h"
+#include "audioqueue.h"
 #include "settings.h"
 #include "vibration.h"
 #include "dualsensebthaptics.h"
@@ -48,7 +47,6 @@
 #include <QQueue>
 #include <QElapsedTimer>
 #include <QThread>
-#include <QWaitCondition>
 #include <QAtomicInteger>
 #include <QVariantMap>
 #if CHIAKI_GUI_ENABLE_SPEEX
@@ -209,13 +207,15 @@ class StreamSession : public QObject
 	// A left click in the picture captures the mouse now (mouse aim available, "capture on click" on,
 	// and a game key was used in this session or no game controller is connected; decision D2)
 	Q_PROPERTY(bool clickToCapture READ ClickToCapture NOTIFY ClickToCaptureChanged)
-	// {queueMs, targetMs, safetyMs, starves, lowLatency}, updated every second
+	// {queueMs, targetMs, starves, lowLatency}, updated every second
 	Q_PROPERTY(QVariantMap audioStats READ GetAudioStats NOTIFY AudioStatsChanged)
 	// The PS5 asked for text input (needs the setting ps5KeyboardTyping at session start)
 	Q_PROPERTY(bool ps5KeyboardOpen READ Ps5KeyboardOpen NOTIFY ps5KeyboardOpenChanged)
 
 	private:
-		SessionLog log;
+		// Outlives the session while the hole punching of a PSN connection is being taken down
+		std::shared_ptr<SessionLog> log_owner;
+		SessionLog &log;
 		ChiakiSession session;
 		ChiakiOpusDecoder opus_decoder;
 		ChiakiOpusEncoder opus_encoder;
@@ -326,66 +326,29 @@ class StreamSession : public QObject
 		// Set last by OpenAudioOut (GUI thread); until then PushAudioFrame (audio receive thread) drops the frames
 		std::atomic<bool> audio_out_ready{false};
 		// Held by the GUI thread while it opens or closes audio_out and by PushAudioFrame while it uses it.
-		// PushAudioFrame only tries it, so the network thread never waits; the drain thread must not take it,
-		// because it is joined while the GUI thread holds it.
+		// PushAudioFrame only tries it, so the network thread never waits; SDL's audio thread must not take it,
+		// because closing the device waits for that thread.
 		QMutex audio_out_mutex;
 		SDL_AudioDeviceID audio_in;
 		size_t audio_out_sample_size;
-		QMutex audio_out_ring_mutex;
-		QByteArray audio_out_ring_buf;
-		size_t audio_out_ring_read_pos = 0;
-		size_t audio_out_ring_write_pos = 0;
-		size_t audio_out_ring_fill = 0;
-		bool audio_out_overflow_logged = false;
+		AudioQueue audio_queue; // locks itself: filled by PushAudioFrame, emptied by SDL's audio thread
 		// [audio] stats, logged every 5 s from PushAudioFrame (audio receive thread only)
 		unsigned int audio_out_rate = 48000;
-		// Low-latency audio (default; CHIAKI_EXP_AUDIO_LOWLAT=0 restores the fixed 2x audio_buffer_size queue):
-		// 10 ms device buffer and a queue target that follows the measured packet arrival jitter.
+		// Low-latency audio (default; CHIAKI_EXP_AUDIO_LOWLAT=0 plays everything as it comes): 10 ms device
+		// buffer, and audio_queue decides how long the sound waits.
 		bool audio_lowlat = true;
-		size_t audio_out_device_bytes = 0;
-		std::atomic<size_t> audio_out_target_bytes{0};
-		double audio_target_ms = 24.0;
-		std::vector<int64_t> audio_gap_hist_us;
-		size_t audio_gap_hist_pos = 0;
-		int audio_frames_total = 0;
-		double audio_safety_ms = 10.0;
-		double audio_window_min_ms = 1e9;
-		double audio_prev_min_ms = 1e9;
-		int64_t audio_last_bump_us = 0;
-		int64_t audio_last_trim_us = 0;
-		// Gap-aware floor (2026-12-06): arrival gaps >= 25 ms of the last 45 s as (time us, gap ms). The queue
-		// keeps at least min(45, 1.2 * largest - 10) ms, so the recurring 50-95 ms PSN stalls stop draining it.
-		std::deque<std::pair<int64_t, double>> audio_big_gaps;
-		double audio_gap_floor_ms = 0.0;
-		int64_t audio_last_big_gap_us = 0; // last arrival gap >= 40 ms: no catch-up for 30 s after it
-		int audio_stat_trimmed = 0;
-		double audio_stat_caughtup_ms = 0; // backlog removed by playing slightly faster (PushAudioFrame)
-		double audio_removed_since_min_ms = 0; // backlog removed since audio_window_min_ms was taken
-		// Splice smoothing after a backlog frame drop (PushAudioFrame): last sample per channel of the frame
-		// queued last, and whether the next frame must be ramped onto it.
-		int16_t audio_last_sample[8] = {};
-		bool audio_splice_pending = false;
-		size_t AudioOutTargetBytes() const;
+		double audio_out_device_ms = 0;
 		// audioStats for QML, published by PushAudioFrame (audio thread), read by a 1 s GUI timer
-		std::atomic<int> audio_pub_queue_x10{0}, audio_pub_target_x10{0}, audio_pub_safety_x10{0}, audio_pub_starves{0};
+		std::atomic<int> audio_pub_queue_x10{0}, audio_pub_target_x10{0}, audio_pub_starves{0};
 		QVariantMap audio_stats;
-		size_t AudioOutClearBytes() const;
+		AudioQueue::Stats audio_stat_queue; // at the last log line
 		int64_t audio_stat_window_us = 0;
 		int64_t audio_stat_last_push_us = 0;
 		int audio_stat_frames = 0;
-		int audio_stat_starved = 0;      // SDL queue was empty when a frame arrived (audible gap)
-		int audio_stat_clears = 0;       // backlog thrown away
 		double audio_stat_queued_sum_ms = 0;
 		double audio_stat_queued_max_ms = 0;
 		double audio_stat_queued_min_ms = 1e9;
-		double audio_stat_gap_max_ms = 0;
-		double audio_stat_frame_ms = 0;
 		std::vector<int64_t> audio_stat_gaps_us;
-		QMutex audio_out_drain_mutex;
-		QWaitCondition audio_out_drain_wait;
-		QThread *audio_out_drain_thread = nullptr;
-		bool audio_out_drain_thread_running = false;
-		bool audio_out_drain_requested = false;
 		size_t haptics_buffer_size;
 		unsigned int audio_buffer_size;
 		ChiakiHolepunchSession holepunch_session;
@@ -472,12 +435,8 @@ class StreamSession : public QObject
 		void WaitAudioOut();
 		void RetryAudioOut();
 		AudioOutState GetAudioOutState() const { return { audio_out_device_name, audio_out, audio_out_on_fallback }; }
-		void StartAudioOutDrainThread();
-		void StopAudioOutDrainThread();
-		void AudioOutDrainThreadMain();
-		void QueueAudioOutData(const QByteArray &audio_data);
-		void DrainAudioOutRingBuffer();
 		void PushAudioFrame(int16_t *buf, size_t samples_count);
+		void UpdateAudioQueueStats(int64_t now, size_t samples_count);
 		void PushHapticsFrame(uint8_t *buf, size_t buf_size);
 		void CantDisplayMessage(bool cant_display);
 		ChiakiErrorCode InitiatePsnConnection(QString psn_token);
@@ -542,6 +501,10 @@ class StreamSession : public QObject
 		bool GetCantDisplay()	{ return cant_display; }
 		ChiakiErrorCode ConnectPsnConnection(QString duid, bool ps5);
 		void CancelPsnConnection(bool stop_thread);
+		/// The end of an earlier PSN connection is still being told to PSN and the router. Wait before a new one.
+		static bool PsnCleanupRunning();
+		/// The PIN that let the player in, empty if the console did not ask
+		const QString &GetLoginPIN() const { return login_pin; }
 
 		ChiakiLog *GetChiakiLog()				{ return log.GetChiakiLog(); }
 		QList<Controller *> GetControllers()	{ return controllers.values(); }

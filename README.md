@@ -26,7 +26,7 @@
 | **Sound sync** | **Tightly synced** with video, no sudden cutouts | Can lag slightly behind video | Good |
 | **Intel laptops & GPUs** | **Works smoothly out of the box** (no driver crashes) | Can crash with Intel Vulkan decode | Works well |
 | **Wireless DualSense haptics** | **Full Bluetooth haptics** + clean touchpad clicks | Basic rumble over Bluetooth (USB for full) | Basic rumble over Bluetooth (USB for full) |
-| **Playing away from home** | **Connects in 1-3 sec** with Tailscale, up to **50 Mbps**, learns a bitrate that fits your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
+| **Playing away from home** | Over **PlayStation Network**, you only sign in. Up to **50 Mbps**, learns a bitrate that fits your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
 | **Updates** | **1-click update** inside the app | Manual download each time | Built-in updater |
 
 ---
@@ -74,15 +74,23 @@ Chiaki-Zero also looks for a new version when you start it, at most once a day, 
 
 ---
 
-## Fast Remote Play Away From Home (Optional)
+## Play Away From Home
 
-Want to play your PS5 from another house or on the road without waiting ~30 seconds for PlayStation Network? Use **Tailscale** for a direct 1-3 second connection at up to **50 Mbps**:
+Sign in to **PlayStation Network** in Chiaki-Zero and press **Play**. There is nothing else to set up: at home the stream goes straight over your own network, and away from home it goes over PlayStation Network, up to **50 Mbps**. Connecting that way takes about half a minute. If a stream lost packets, the next one starts at a lower bitrate.
 
-1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on a PC at home on the same network as your PS5.
+<details>
+<summary><b>Advanced: use Tailscale instead</b></summary>
+
+[Tailscale](https://tailscale.com) is a VPN of your own. It connects in a few seconds, but the whole stream takes a detour through a PC at home. If that PC is on Wi-Fi, the picture may stutter. On the one evening we compared the two, with the home PC on Wi-Fi, 23 % of the frames came late over Tailscale and 0.5 % over PlayStation Network. With a cable to that PC it may look different; we have not measured that. So Chiaki-Zero uses it only if you ask for it:
+
+1. Run [`del-ps5-via-tailscale.ps1`](del-ps5-via-tailscale.ps1) on a PC at home on the same network as your PS5, best with a cable.
 2. Approve the route in your Tailscale dashboard.
 3. Add your PS5's home IP in **Chiaki-Zero** once.
-4. To pick the way yourself, open the menu of your PS5 on the home screen: **Play over PSN** or **Play over Tailscale**.
-5. Chiaki-Zero automatically recognizes your Tailscale connection, optimizes packet sizes for VPNs, and starts the next stream at a lower bitrate if the last one lost packets.
+4. Turn on **Settings -> Advanced -> Use Tailscale when away**. Play then uses Tailscale, and the menu of your PS5 on the home screen lets you pick the way yourself.
+
+With the switch off, Tailscale only shows up if PlayStation Network fails and your PS5 answers over Tailscale: then you can play that way instead. Without a PlayStation sign-in, Play still uses it when it leads to your PS5.
+
+</details>
 
 ---
 

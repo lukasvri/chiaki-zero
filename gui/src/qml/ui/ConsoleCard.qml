@@ -89,16 +89,11 @@ Item {
         anchors.fill: parent
         radius: Theme.radiusM
         color: card.focused ? Theme.surface2 : Theme.surface1
-        border.width: 1
-        border.color: card.focused ? Theme.accentStroke : (cardHover.hovered ? Theme.strokeStrong : Theme.stroke)
-        scale: card.focused ? 1.015 : 1.0
+        border.width: card.focused ? 0 : 1 // the focus ring is the outline then: one line, not two
+        border.color: cardHover.hovered ? Theme.strokeStrong : Theme.stroke
         Behavior on color {
             enabled: card.visible
             ColorAnimation { duration: Theme.animFast }
-        }
-        Behavior on scale {
-            enabled: card.visible
-            NumberAnimation { duration: Theme.animMed; easing.type: Theme.easeOut }
         }
 
         Elevation {
@@ -117,6 +112,7 @@ Item {
         // keyboard / controller focus
         FocusRing {
             shown: card.focused
+            gap: 0
         }
 
         HoverHandler {
