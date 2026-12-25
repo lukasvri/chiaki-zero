@@ -4,6 +4,7 @@
 #define CHIAKI_CONTROLLERMANAGER_H
 
 #include <chiaki/controller.h>
+#include "dualsenseedge.h"
 
 #include <QObject>
 #include <QSet>
@@ -35,6 +36,7 @@ class ControllerManager : public QObject
 		bool creating_controller_mapping;
 		bool moved;
 		uint8_t dualsense_intensity;
+		DualSenseEdgeConfig edge_config;
 		QTimer *poll_timer = nullptr;
 		bool stream_active = false;
 		bool batching_events = false;
@@ -60,6 +62,8 @@ class ControllerManager : public QObject
 		void SetStreamActive(bool active);
 		void SetDualSenseIntensity(uint8_t intensity) { dualsense_intensity = intensity; };
 		uint8_t GetDualSenseIntensity() { return dualsense_intensity; };
+		void SetDualSenseEdgeConfig(const DualSenseEdgeConfig &cfg);
+		const DualSenseEdgeConfig &GetDualSenseEdgeConfig() const { return edge_config; }
 		void creatingControllerMapping(bool creating_controller_mapping);
 		QSet<int> GetAvailableControllers();
 		Controller *OpenController(int device_id);
@@ -97,6 +101,7 @@ class Controller : public QObject
 		int id;
 		ChiakiOrientationTracker orientation_tracker;
 		ChiakiControllerState state;
+		DualSenseEdgeInputState edge_input;
 		bool updating_mapping_button;
 		bool enable_analog_stick_mapping;
 		bool is_dualsense;
@@ -149,6 +154,8 @@ class Controller : public QObject
 		bool IsSteamVirtualUnmasked();
 		bool IsDualSenseEdge();
 		bool IsWireless();
+		QString GetBatteryStatus();
+		void ApplyEdgeConfig();
 		// HID path of the controller (empty if SDL does not drive it through HIDAPI)
 		QString GetHidPath();
 		// True for a DualSense connected over Bluetooth (HID path on the BT HID service)
@@ -161,6 +168,7 @@ class Controller : public QObject
 	signals:
 		void StateChanged();
 		void MicButtonPush();
+		void EdgeAppAction(int action);
 		void NewButtonMapping(QString button);
 		void UpdatingControllerMapping(Controller* controller);
 };

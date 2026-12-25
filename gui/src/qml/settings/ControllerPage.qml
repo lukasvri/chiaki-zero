@@ -22,6 +22,26 @@ SettingsPage {
     readonly property var buttonNames: [qsTr("Not used"), qsTr("Cross"), qsTr("Circle"), qsTr("Square"), qsTr("Triangle"),
         qsTr("D-pad left"), qsTr("D-pad right"), qsTr("D-pad up"), qsTr("D-pad down"), "L1", "R1", "L3", "R3",
         qsTr("Options"), qsTr("Create"), qsTr("Touchpad"), qsTr("PS")]
+    readonly property var edgePaddleActions: [
+        qsTr("Controller profile (default)"),
+        qsTr("Cross"), qsTr("Circle"), qsTr("Square"), qsTr("Triangle"),
+        qsTr("D-pad left"), qsTr("D-pad right"), qsTr("D-pad up"), qsTr("D-pad down"),
+        "L1", "R1", "L3", "R3",
+        qsTr("Options"), qsTr("Create"), qsTr("Touchpad"), qsTr("PS"),
+        "L2", "R2",
+        qsTr("Toggle mic mute"), qsTr("Quick settings (F1)"),
+        qsTr("Toggle stats (F2)"), qsTr("Toggle picture filters")
+    ]
+    readonly property var edgeStickCurves: [
+        qsTr("Default"), qsTr("Quick"), qsTr("Precise"), qsTr("Steady"), qsTr("Digital"), qsTr("Dynamic")
+    ]
+    readonly property var edgeTriggerStopValues: [100, 55, 25]
+    readonly property var edgeTriggerStopLabels: [qsTr("Full"), qsTr("Medium"), qsTr("Short")]
+    function triggerStopIndex(pct) {
+        if (pct <= 35) return 2;
+        if (pct <= 75) return 1;
+        return 0;
+    }
     function comboText(values) {
         const parts = [];
         for (const v of values) {
@@ -126,6 +146,132 @@ SettingsPage {
         }
     }
 
+    // ---------------- DualSense Edge ----------------
+    SettingCard {
+        title: qsTr("DualSense Edge")
+
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space3
+            Layout.rightMargin: Theme.space3
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontCaption
+            color: Chiaki.dualSenseEdgeConnected ? Theme.accent : Theme.textSubtle
+            font.bold: Chiaki.dualSenseEdgeConnected
+            text: Chiaki.dualSenseEdgeConnected
+                ? qsTr("Connected: %1. Onboard Fn profiles (Fn + Triangle/Circle/Cross/Square) work automatically; settings below apply live.").arg(Chiaki.dualSenseEdgeStatus)
+                : qsTr("Connect a DualSense Edge over USB or Bluetooth. Back paddles, Fn buttons, physical trigger stops and stick curves apply live.")
+        }
+
+        SettingRow {
+            rowId: "edgePaddleLb"
+            title: qsTr("Left back paddle (LB)")
+            help: qsTr("Remap the left back paddle inside Chiaki-Zero, or leave on Controller profile to use your PS5 hardware profile.")
+            applies: "live"
+            controlWidth: 260 * Theme.s
+            value: Chiaki.settings.edgePaddleLb
+            defaultValue: 0
+            defaultText: qsTr("Controller profile (default)")
+            onResetRequested: Chiaki.settings.edgePaddleLb = 0
+            C.ComboBox {
+                width: parent.width
+                model: page.edgePaddleActions
+                currentIndex: Math.max(0, Math.min(page.edgePaddleActions.length - 1, Chiaki.settings.edgePaddleLb))
+                onActivated: (i) => Chiaki.settings.edgePaddleLb = i
+            }
+        }
+
+        SettingRow {
+            rowId: "edgePaddleRb"
+            title: qsTr("Right back paddle (RB)")
+            help: qsTr("Remap the right back paddle inside Chiaki-Zero, or leave on Controller profile to use your PS5 hardware profile.")
+            applies: "live"
+            controlWidth: 260 * Theme.s
+            value: Chiaki.settings.edgePaddleRb
+            defaultValue: 0
+            defaultText: qsTr("Controller profile (default)")
+            onResetRequested: Chiaki.settings.edgePaddleRb = 0
+            C.ComboBox {
+                width: parent.width
+                model: page.edgePaddleActions
+                currentIndex: Math.max(0, Math.min(page.edgePaddleActions.length - 1, Chiaki.settings.edgePaddleRb))
+                onActivated: (i) => Chiaki.settings.edgePaddleRb = i
+            }
+        }
+
+        SettingRow {
+            rowId: "edgePaddleFnL"
+            title: qsTr("Left Fn button (Fn-L)")
+            help: qsTr("Map the left function button to a PlayStation button or a quick action like F1 menu, F2 stats or mic mute.")
+            applies: "live"
+            controlWidth: 260 * Theme.s
+            value: Chiaki.settings.edgePaddleFnL
+            defaultValue: 0
+            defaultText: qsTr("Controller profile (default)")
+            onResetRequested: Chiaki.settings.edgePaddleFnL = 0
+            C.ComboBox {
+                width: parent.width
+                model: page.edgePaddleActions
+                currentIndex: Math.max(0, Math.min(page.edgePaddleActions.length - 1, Chiaki.settings.edgePaddleFnL))
+                onActivated: (i) => Chiaki.settings.edgePaddleFnL = i
+            }
+        }
+
+        SettingRow {
+            rowId: "edgePaddleFnR"
+            title: qsTr("Right Fn button (Fn-R)")
+            help: qsTr("Map the right function button to a PlayStation button or a quick action like F1 menu, F2 stats or mic mute.")
+            applies: "live"
+            controlWidth: 260 * Theme.s
+            value: Chiaki.settings.edgePaddleFnR
+            defaultValue: 0
+            defaultText: qsTr("Controller profile (default)")
+            onResetRequested: Chiaki.settings.edgePaddleFnR = 0
+            C.ComboBox {
+                width: parent.width
+                model: page.edgePaddleActions
+                currentIndex: Math.max(0, Math.min(page.edgePaddleActions.length - 1, Chiaki.settings.edgePaddleFnR))
+                onActivated: (i) => Chiaki.settings.edgePaddleFnR = i
+            }
+        }
+
+        SettingRow {
+            rowId: "edgeL2TriggerMax"
+            title: qsTr("L2 physical trigger stop")
+            help: qsTr("Match the L2 slider on the back of your DualSense Edge so Medium or Short stop still reaches 100 % in games.")
+            applies: "live"
+            controlWidth: 300 * Theme.s
+            value: Chiaki.settings.edgeL2TriggerMax
+            defaultValue: 100
+            defaultText: qsTr("Full")
+            onResetRequested: Chiaki.settings.edgeL2TriggerMax = 100
+            SegmentedControl {
+                width: parent.width
+                model: page.edgeTriggerStopLabels
+                currentIndex: page.triggerStopIndex(Chiaki.settings.edgeL2TriggerMax)
+                onActivated: (i) => Chiaki.settings.edgeL2TriggerMax = page.edgeTriggerStopValues[i]
+            }
+        }
+
+        SettingRow {
+            rowId: "edgeR2TriggerMax"
+            title: qsTr("R2 physical trigger stop")
+            help: qsTr("Match the R2 slider on the back of your DualSense Edge so Medium or Short stop still reaches 100 % in games.")
+            applies: "live"
+            controlWidth: 300 * Theme.s
+            value: Chiaki.settings.edgeR2TriggerMax
+            defaultValue: 100
+            defaultText: qsTr("Full")
+            onResetRequested: Chiaki.settings.edgeR2TriggerMax = 100
+            SegmentedControl {
+                width: parent.width
+                model: page.edgeTriggerStopLabels
+                currentIndex: page.triggerStopIndex(Chiaki.settings.edgeR2TriggerMax)
+                onActivated: (i) => Chiaki.settings.edgeR2TriggerMax = page.edgeTriggerStopValues[i]
+            }
+        }
+    }
+
     // ---------------- Buttons ----------------
     SettingCard {
         title: qsTr("Stream menu")
@@ -194,6 +340,103 @@ SettingsPage {
                 Toggle {
                     checked: Chiaki.settings.btHaptics
                     onToggled: Chiaki.settings.btHaptics = checked
+                }
+            }
+        }
+
+        SettingCard {
+            title: qsTr("DualSense Edge stick & trigger tuning")
+
+            SettingRow {
+                rowId: "edgeTriggerDeadzone"
+                title: qsTr("Trigger deadzone")
+                help: qsTr("Ignore light accidental pressure on L2 and R2 up to this threshold.")
+                applies: "live"
+                value: Chiaki.settings.edgeTriggerDeadzone
+                defaultValue: 0
+                defaultText: "0 %"
+                onResetRequested: Chiaki.settings.edgeTriggerDeadzone = 0
+                ValueSlider {
+                    from: 0
+                    to: 25
+                    stepSize: 1
+                    value: Chiaki.settings.edgeTriggerDeadzone
+                    valueText: qsTr("%1 %").arg(Math.round(value))
+                    onMoved: (v) => Chiaki.settings.edgeTriggerDeadzone = Math.round(v)
+                }
+            }
+
+            SettingRow {
+                rowId: "edgeLeftStickCurve"
+                title: qsTr("Left stick curve")
+                help: qsTr("Response curve for the left stick, matching PlayStation DualSense Edge profiles.")
+                applies: "live"
+                controlWidth: 220 * Theme.s
+                value: Chiaki.settings.edgeLeftStickCurve
+                defaultValue: 0
+                defaultText: qsTr("Default")
+                onResetRequested: Chiaki.settings.edgeLeftStickCurve = 0
+                C.ComboBox {
+                    width: parent.width
+                    model: page.edgeStickCurves
+                    currentIndex: Math.max(0, Math.min(page.edgeStickCurves.length - 1, Chiaki.settings.edgeLeftStickCurve))
+                    onActivated: (i) => Chiaki.settings.edgeLeftStickCurve = i
+                }
+            }
+
+            SettingRow {
+                rowId: "edgeLeftStickDeadzone"
+                title: qsTr("Left stick deadzone")
+                help: qsTr("Circular inner deadzone for the left stick (0 % = none).")
+                applies: "live"
+                value: Chiaki.settings.edgeLeftStickDeadzone
+                defaultValue: 0
+                defaultText: "0 %"
+                onResetRequested: Chiaki.settings.edgeLeftStickDeadzone = 0
+                ValueSlider {
+                    from: 0
+                    to: 30
+                    stepSize: 1
+                    value: Chiaki.settings.edgeLeftStickDeadzone
+                    valueText: qsTr("%1 %").arg(Math.round(value))
+                    onMoved: (v) => Chiaki.settings.edgeLeftStickDeadzone = Math.round(v)
+                }
+            }
+
+            SettingRow {
+                rowId: "edgeRightStickCurve"
+                title: qsTr("Right stick curve")
+                help: qsTr("Response curve for the right stick (aiming and camera).")
+                applies: "live"
+                controlWidth: 220 * Theme.s
+                value: Chiaki.settings.edgeRightStickCurve
+                defaultValue: 0
+                defaultText: qsTr("Default")
+                onResetRequested: Chiaki.settings.edgeRightStickCurve = 0
+                C.ComboBox {
+                    width: parent.width
+                    model: page.edgeStickCurves
+                    currentIndex: Math.max(0, Math.min(page.edgeStickCurves.length - 1, Chiaki.settings.edgeRightStickCurve))
+                    onActivated: (i) => Chiaki.settings.edgeRightStickCurve = i
+                }
+            }
+
+            SettingRow {
+                rowId: "edgeRightStickDeadzone"
+                title: qsTr("Right stick deadzone")
+                help: qsTr("Circular inner deadzone for the right stick (0 % = none).")
+                applies: "live"
+                value: Chiaki.settings.edgeRightStickDeadzone
+                defaultValue: 0
+                defaultText: "0 %"
+                onResetRequested: Chiaki.settings.edgeRightStickDeadzone = 0
+                ValueSlider {
+                    from: 0
+                    to: 30
+                    stepSize: 1
+                    value: Chiaki.settings.edgeRightStickDeadzone
+                    valueText: qsTr("%1 %").arg(Math.round(value))
+                    onMoved: (v) => Chiaki.settings.edgeRightStickDeadzone = Math.round(v)
                 }
             }
         }

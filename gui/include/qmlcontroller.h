@@ -22,6 +22,7 @@ public:
     bool isSteamVirtual() const;
     bool isDualSenseEdge() const;
     bool isPS() const;
+    Controller *rawController() const { return controller; }
     void setEscapeShortcut(uint32_t shortcut) { escape_shortcut = shortcut; };
     QString GetGUID() const;
     QString GetVIDPID() const;

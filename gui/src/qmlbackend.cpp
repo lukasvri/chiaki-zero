@@ -405,6 +405,18 @@ QmlBackend::QmlBackend(Settings *settings, QmlMainWindow *window)
     connect(settings_qml, &QmlSettings::streamMenuShortcut2Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut3Changed, this, &QmlBackend::updateStreamShortcut);
     connect(settings_qml, &QmlSettings::streamMenuShortcut4Changed, this, &QmlBackend::updateStreamShortcut);
+    connect(settings_qml, &QmlSettings::edgePaddleRbChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgePaddleLbChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgePaddleFnRChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgePaddleFnLChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeL2TriggerMaxChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeR2TriggerMaxChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeTriggerDeadzoneChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeLeftStickDeadzoneChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeLeftStickCurveChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeRightStickDeadzoneChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    connect(settings_qml, &QmlSettings::edgeRightStickCurveChanged, this, &QmlBackend::syncDualSenseEdgeConfig);
+    syncDualSenseEdgeConfig();
     connect(settings, &Settings::RegisteredHostsUpdated, this, &QmlBackend::hostsChanged);
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hiddenHostsChanged);
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hostsChanged);
@@ -910,6 +922,7 @@ void QmlBackend::profileChanged()
     settings = settings_copy;
     emit hostsChanged();
     updateControllerMappings();
+    syncDualSenseEdgeConfig();
     connect(settings, &Settings::RegisteredHostsUpdated, this, &QmlBackend::hostsChanged);
     connect(settings, &Settings::HiddenHostsUpdated, this, &QmlBackend::hiddenHostsChanged);
     connect(settings, &Settings::ManualHostsUpdated, this, &QmlBackend::hostsChanged);
@@ -3871,10 +3884,69 @@ void QmlBackend::updateControllers()
         controller_guids_to_update.insert(vidpid, existing_vidpid);
         connect(controller, &Controller::UpdatingControllerMapping, this, &QmlBackend::controllerMappingUpdate);
         connect(controller, &Controller::NewButtonMapping, this, &QmlBackend::controllerMappingChangeButton);
+        connect(controller, &Controller::EdgeAppAction, this, &QmlBackend::handleEdgeAppAction, Qt::UniqueConnection);
         changed = true;
     }
     if (changed)
         emit controllersChanged();
+}
+
+bool QmlBackend::dualSenseEdgeConnected() const
+{
+    for (const QmlController *qc : std::as_const(controllers)) {
+        if (qc && qc->isDualSenseEdge())
+            return true;
+    }
+    return false;
+}
+
+QString QmlBackend::dualSenseEdgeStatus() const
+{
+    for (const QmlController *qc : std::as_const(controllers)) {
+        if (!qc || !qc->isDualSenseEdge())
+            continue;
+        Controller *c = qc->rawController();
+        if (!c)
+            continue;
+        QStringList parts;
+        parts << QStringLiteral("DualSense Edge");
+        parts << ((c->IsBluetoothDualSense() || c->IsWireless()) ? QStringLiteral("Bluetooth") : QStringLiteral("USB"));
+        const QString battery = c->GetBatteryStatus();
+        if (!battery.isEmpty() && battery != QLatin1String("USB"))
+            parts << battery;
+        return parts.join(QStringLiteral(" · "));
+    }
+    return QString();
+}
+
+void QmlBackend::syncDualSenseEdgeConfig()
+{
+    if (!settings)
+        return;
+    ControllerManager::GetInstance()->SetDualSenseEdgeConfig(settings->GetDualSenseEdgeConfig());
+}
+
+void QmlBackend::handleEdgeAppAction(int action)
+{
+    if (!session)
+        return;
+    noteInputSource(true);
+    switch (static_cast<EdgePaddleAction>(action)) {
+    case EdgePaddleAction::ToggleStreamMenu:
+        if (window)
+            emit window->menuRequested();
+        break;
+    case EdgePaddleAction::ToggleStats:
+        if (window)
+            emit window->statsCycleRequested();
+        break;
+    case EdgePaddleAction::TogglePictureFilters:
+        if (settings_qml)
+            settings_qml->setPictureFilters(!settings_qml->pictureFilters());
+        break;
+    default:
+        break;
+    }
 }
 
 void QmlBackend::setControllerMappingDefaultMapping(bool is_default_mapping)
@@ -5413,7 +5485,7 @@ bool QmlBackend::isLiveSetting(const QString &name) const
     };
     if (live.contains(name))
         return true;
-    for (const char *prefix : {"kbm", "mouse", "streamMenu"})
+    for (const char *prefix : {"kbm", "mouse", "streamMenu", "edge"})
         if (name.startsWith(QLatin1String(prefix)))
             return true;
     // Other audio, resolution / fps / bitrate / codec, decoder: next session (A4)

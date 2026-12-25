@@ -6,6 +6,7 @@
 #include <chiaki/session.h>
 
 #include "host.h"
+#include "dualsenseedge.h"
 
 #include <QSettings>
 #include <QList>
@@ -223,6 +224,47 @@ class Settings : public QObject
 		// resting a thumb on the pad acted like a press in game). Off = touches are sent as before.
 		bool GetTouchpadClicksOnly() const		{ return settings.value("settings/touchpad_clicks_only", true).toBool(); }
 		void SetTouchpadClicksOnly(bool on)		{ settings.setValue("settings/touchpad_clicks_only", on); }
+
+		// DualSense Edge: back paddles (LB/RB), Fn buttons (Fn-L/Fn-R), physical trigger-stop range,
+		// and radial stick deadzones / response curves.
+		int GetEdgePaddleRb() const				{ return settings.value("settings/edge_paddle_rb", 0).toInt(); }
+		void SetEdgePaddleRb(int action)		{ settings.setValue("settings/edge_paddle_rb", action); }
+		int GetEdgePaddleLb() const				{ return settings.value("settings/edge_paddle_lb", 0).toInt(); }
+		void SetEdgePaddleLb(int action)		{ settings.setValue("settings/edge_paddle_lb", action); }
+		int GetEdgePaddleFnR() const			{ return settings.value("settings/edge_paddle_fn_r", 0).toInt(); }
+		void SetEdgePaddleFnR(int action)		{ settings.setValue("settings/edge_paddle_fn_r", action); }
+		int GetEdgePaddleFnL() const			{ return settings.value("settings/edge_paddle_fn_l", 0).toInt(); }
+		void SetEdgePaddleFnL(int action)		{ settings.setValue("settings/edge_paddle_fn_l", action); }
+		int GetEdgeL2TriggerMax() const			{ return settings.value("settings/edge_l2_trigger_max", 100).toInt(); }
+		void SetEdgeL2TriggerMax(int pct)		{ settings.setValue("settings/edge_l2_trigger_max", pct); }
+		int GetEdgeR2TriggerMax() const			{ return settings.value("settings/edge_r2_trigger_max", 100).toInt(); }
+		void SetEdgeR2TriggerMax(int pct)		{ settings.setValue("settings/edge_r2_trigger_max", pct); }
+		int GetEdgeTriggerDeadzone() const		{ return settings.value("settings/edge_trigger_deadzone", 0).toInt(); }
+		void SetEdgeTriggerDeadzone(int pct)	{ settings.setValue("settings/edge_trigger_deadzone", pct); }
+		int GetEdgeLeftStickDeadzone() const	{ return settings.value("settings/edge_left_stick_deadzone", 0).toInt(); }
+		void SetEdgeLeftStickDeadzone(int pct)	{ settings.setValue("settings/edge_left_stick_deadzone", pct); }
+		int GetEdgeLeftStickCurve() const		{ return settings.value("settings/edge_left_stick_curve", 0).toInt(); }
+		void SetEdgeLeftStickCurve(int curve)	{ settings.setValue("settings/edge_left_stick_curve", curve); }
+		int GetEdgeRightStickDeadzone() const	{ return settings.value("settings/edge_right_stick_deadzone", 0).toInt(); }
+		void SetEdgeRightStickDeadzone(int pct)	{ settings.setValue("settings/edge_right_stick_deadzone", pct); }
+		int GetEdgeRightStickCurve() const		{ return settings.value("settings/edge_right_stick_curve", 0).toInt(); }
+		void SetEdgeRightStickCurve(int curve)	{ settings.setValue("settings/edge_right_stick_curve", curve); }
+		DualSenseEdgeConfig GetDualSenseEdgeConfig() const
+		{
+			DualSenseEdgeConfig c;
+			c.paddle_rb = GetEdgePaddleRb();
+			c.paddle_lb = GetEdgePaddleLb();
+			c.paddle_fn_r = GetEdgePaddleFnR();
+			c.paddle_fn_l = GetEdgePaddleFnL();
+			c.l2_trigger_max = GetEdgeL2TriggerMax();
+			c.r2_trigger_max = GetEdgeR2TriggerMax();
+			c.trigger_deadzone = GetEdgeTriggerDeadzone();
+			c.left_stick_deadzone = GetEdgeLeftStickDeadzone();
+			c.left_stick_curve = GetEdgeLeftStickCurve();
+			c.right_stick_deadzone = GetEdgeRightStickDeadzone();
+			c.right_stick_curve = GetEdgeRightStickCurve();
+			return DualSenseEdgeConfig::Clamped(c);
+		}
 
 		// Picture filters. Off: plain spline16 scaling, colour and HDR handling as always. A store without this key follows
 		// the picture preset of older versions, where only "fast" meant fewer filters.

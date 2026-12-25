@@ -102,6 +102,8 @@ set(SOURCE_FILES
 	src/displayrefresh.cpp # Windows implementation; no-op stubs elsewhere
 	include/dualsensebthaptics.h
 	src/dualsensebthaptics.cpp # SDL_hidapi; stub on SDL < 2.0.18
+	include/dualsenseedge.h
+	src/dualsenseedge.cpp
 	)
 set(RESOURCE_FILES "")
 

@@ -21,6 +21,7 @@ int main(int argc, char *argv[]) { return real_main(argc, argv); }
 #include <picturelogic.h>
 #include <host.h>
 #include <deviceplan.h>
+#include <dualsenseedge.h>
 #include <playererror.h>
 #include <psnreconnect.h>
 #include <playertext.h>
@@ -180,6 +181,7 @@ int real_main(int argc, char *argv[])
 		ok &= PlayerTextSelfTest();
 		ok &= PlayerErrorSelfTest();
 		ok &= DevicePlanSelfTest();
+		ok &= DualSenseEdgeSelfTest();
 		ok &= DiscoverySelfTest();
 		ok &= NetworkWatchSelfTest();
 		ok &= PsnReconnectSelfTest();

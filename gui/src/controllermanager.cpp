@@ -165,6 +165,7 @@ ControllerManager::ControllerManager(QObject *parent)
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	SDL_SetMainReady();
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 #if SDL_VERSION_ATLEAST(2, 29, 1)
@@ -220,6 +221,19 @@ void ControllerManager::SetButtonsByPos()
 #ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
 	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 #endif
+}
+
+void ControllerManager::SetDualSenseEdgeConfig(const DualSenseEdgeConfig &cfg)
+{
+	const DualSenseEdgeConfig clamped = DualSenseEdgeConfig::Clamped(cfg);
+	if(clamped == edge_config)
+		return;
+	edge_config = clamped;
+	for(Controller *c : std::as_const(open_controllers))
+	{
+		if(c && c->IsDualSenseEdge())
+			c->ApplyEdgeConfig();
+	}
 }
 
 void ControllerManager::UpdateAvailableControllers()
@@ -685,13 +699,40 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 				emit MicButtonPush();
 			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE1:
-			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE2:
-			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE3:
-			return false;
 		case SDL_CONTROLLER_BUTTON_PADDLE4:
-			return false;
+		{
+			if(!is_dualsense_edge)
+				return false;
+			int paddle_idx = -1;
+			switch(event.button)
+			{
+				case SDL_CONTROLLER_BUTTON_PADDLE1: paddle_idx = 0; break; // Right Back Paddle (RB)
+				case SDL_CONTROLLER_BUTTON_PADDLE2: paddle_idx = 1; break; // Left Back Paddle (LB)
+				case SDL_CONTROLLER_BUTTON_PADDLE3: paddle_idx = 2; break; // Right Fn (Fn-R)
+				case SDL_CONTROLLER_BUTTON_PADDLE4: paddle_idx = 3; break; // Left Fn (Fn-L)
+				default: break;
+			}
+			const DualSenseEdgeConfig &cfg = manager->GetDualSenseEdgeConfig();
+			const int action = cfg.PaddleAction(paddle_idx);
+			if(action == static_cast<int>(EdgePaddleAction::ToggleMicMute))
+			{
+				if(event.type == SDL_CONTROLLERBUTTONUP)
+					emit MicButtonPush();
+				return false;
+			}
+			if(EdgeActionIsAppAction(action))
+			{
+				if(event.type == SDL_CONTROLLERBUTTONDOWN)
+					emit EdgeAppAction(action);
+				return false;
+			}
+			if(!edge_input.SetPaddle(paddle_idx, event.type == SDL_CONTROLLERBUTTONDOWN, cfg))
+				return false;
+			edge_input.ApplyToState(state, cfg, is_dualsense_edge);
+			return true;
+		}
 #if SDL_VERSION_ATLEAST(2, 0, 14)
 		case SDL_CONTROLLER_BUTTON_TOUCHPAD:
 			ps_btn = CHIAKI_CONTROLLER_BUTTON_TOUCHPAD;
@@ -700,10 +741,8 @@ inline bool Controller::HandleButtonEvent(SDL_ControllerButtonEvent event) {
 		default:
 			return false;
 		}
-	if(event.type == SDL_CONTROLLERBUTTONDOWN)
-		state.buttons |= ps_btn;
-	else
-		state.buttons &= ~ps_btn;
+	edge_input.SetBaseButton(ps_btn, event.type == SDL_CONTROLLERBUTTONDOWN);
+	edge_input.ApplyToState(state, manager->GetDualSenseEdgeConfig(), is_dualsense_edge);
 	return true;
 }
 
@@ -711,26 +750,27 @@ inline bool Controller::HandleAxisEvent(SDL_ControllerAxisEvent event) {
 	switch(event.axis)
 	{
 		case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
-			state.l2_state = (uint8_t)(event.value >> 7);
+			edge_input.SetRawTrigger(false, (uint8_t)(event.value >> 7));
 			break;
 		case SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
-			state.r2_state = (uint8_t)(event.value >> 7);
+			edge_input.SetRawTrigger(true, (uint8_t)(event.value >> 7));
 			break;
 		case SDL_CONTROLLER_AXIS_LEFTX:
-			state.left_x = event.value;
+			edge_input.SetRawStickAxis(false, false, event.value);
 			break;
 		case SDL_CONTROLLER_AXIS_LEFTY:
-			state.left_y = event.value;
+			edge_input.SetRawStickAxis(false, true, event.value);
 			break;
 		case SDL_CONTROLLER_AXIS_RIGHTX:
-			state.right_x = event.value;
+			edge_input.SetRawStickAxis(true, false, event.value);
 			break;
 		case SDL_CONTROLLER_AXIS_RIGHTY:
-			state.right_y = event.value;
+			edge_input.SetRawStickAxis(true, true, event.value);
 			break;
 		default:
 			return false;
 	}
+	edge_input.ApplyToState(state, manager->GetDualSenseEdgeConfig(), is_dualsense_edge);
 	return true;
 }
 
@@ -1100,6 +1140,36 @@ bool Controller::IsDualSenseEdge()
 	return is_dualsense_edge;
 #endif
 	return false;
+}
+
+QString Controller::GetBatteryStatus()
+{
+#ifdef CHIAKI_GUI_ENABLE_SDL_GAMECONTROLLER
+	if(!controller)
+		return QString();
+	SDL_Joystick *js = SDL_GameControllerGetJoystick(controller);
+	if(!js)
+		return QString();
+	switch(SDL_JoystickCurrentPowerLevel(js))
+	{
+		case SDL_JOYSTICK_POWER_WIRED: return QStringLiteral("USB");
+		case SDL_JOYSTICK_POWER_MAX:
+		case SDL_JOYSTICK_POWER_FULL: return QStringLiteral("Full battery");
+		case SDL_JOYSTICK_POWER_MEDIUM: return QStringLiteral("Medium battery");
+		case SDL_JOYSTICK_POWER_LOW: return QStringLiteral("Low battery");
+		case SDL_JOYSTICK_POWER_EMPTY: return QStringLiteral("Low battery");
+		default: return QString();
+	}
+#else
+	return QString();
+#endif
+}
+
+void Controller::ApplyEdgeConfig()
+{
+	edge_input.ClearPaddles();
+	edge_input.ApplyToState(state, manager->GetDualSenseEdgeConfig(), is_dualsense_edge);
+	emit StateChanged();
 }
 
 bool Controller::IsHandheld()

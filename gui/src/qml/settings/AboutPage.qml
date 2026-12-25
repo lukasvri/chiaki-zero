@@ -32,6 +32,10 @@ SettingsPage {
         startMicUnmuted: false, speechProcessing: false,
         // Controller
         vibrationStrength: 100, touchpadClicksOnly: true, btHaptics: true,
+        edgePaddleRb: 0, edgePaddleLb: 0, edgePaddleFnR: 0, edgePaddleFnL: 0,
+        edgeL2TriggerMax: 100, edgeR2TriggerMax: 100, edgeTriggerDeadzone: 0,
+        edgeLeftStickDeadzone: 0, edgeLeftStickCurve: 0,
+        edgeRightStickDeadzone: 0, edgeRightStickCurve: 0,
         streamMenuShortcut1: 9, streamMenuShortcut2: 10, streamMenuShortcut3: 11, streamMenuShortcut4: 12,
         dpadTouchShortcut1: 9, dpadTouchShortcut2: 10, dpadTouchShortcut3: 7, dpadTouchShortcut4: 0,
         buttonsByPosition: false, steamDeckHaptics: false, verticalDeck: false,

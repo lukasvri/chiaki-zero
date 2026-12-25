@@ -62,11 +62,6 @@
 #define BT_HAPTICS_START_DELAY_MS 1200
 
 #define MICROPHONE_SAMPLES 480
-#ifdef Q_OS_LINUX
-#define DUALSENSE_AUDIO_DEVICE_NEEDLE "DualSense"
-#else
-#define DUALSENSE_AUDIO_DEVICE_NEEDLE "Wireless Controller"
-#endif
 #if CHIAKI_GUI_ENABLE_SPEEX
 #define ECHO_QUEUE_MAX 40
 #endif
@@ -687,7 +682,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 			WaitAudioOut();
 		}
 		// haptics_resampler_buf is only allocated when DualSense features are on
-		if(haptics_output > 0 || !haptics_resampler_buf || !name.contains(DUALSENSE_AUDIO_DEVICE_NEEDLE))
+		if(haptics_output > 0 || !haptics_resampler_buf || !IsDualSenseAudioDeviceName(name))
 			return;
 		for(auto controller : controllers)
 		{
@@ -1684,7 +1679,9 @@ void StreamSession::StartBtHaptics(int controller_id)
 	if(bt->Start(path.toStdString()))
 	{
 		bt_haptics_controller = controller_id;
-		CHIAKI_LOGI(log.GetChiakiLog(), "[bt-haptics] controller %d, vibration strength %d %%, gain %.2f", controller_id, vibration_percent.load(), (double)bt_haptics_gain.load());
+		CHIAKI_LOGI(log.GetChiakiLog(), "[bt-haptics] %s controller %d, vibration strength %d %%, gain %.2f",
+			controller->IsDualSenseEdge() ? "DualSense Edge" : "DualSense",
+			controller_id, vibration_percent.load(), (double)bt_haptics_gain.load());
 	}
 }
 
@@ -2419,35 +2416,37 @@ void StreamSession::ConnectHaptics()
 	want.samples = haptics_buffer_size;
 	want.callback = NULL;
 
-	const char *device_name = nullptr;
-	for (int i=0; i < SDL_GetNumAudioDevices(0); i++)
+	// Prefer an explicit "DualSense" / "DualSense Edge" match (priority 2) before falling back to
+	// a generic "Wireless Controller" match (priority 1, non-Linux), so a DualShock 4 never steals haptics.
+	for (int want_priority = 2; want_priority >= 1; want_priority--)
 	{
-		device_name = SDL_GetAudioDeviceName(i, 0);
-		if (!device_name || !strstr(device_name, DUALSENSE_AUDIO_DEVICE_NEEDLE))
+		for (int i = 0; i < SDL_GetNumAudioDevices(0); i++)
 		{
-			continue;
-		}
-		const SDL_AudioDeviceID device = SDL_OpenAudioDevice(device_name, 0, &want, &have, 0);
-		if (device == 0)
-		{
-			CHIAKI_LOGE(log.GetChiakiLog(), "Could not open SDL Audio Device %s for haptics output: %s", device_name, SDL_GetError());
-			continue;
-		}
-		SDL_PauseAudioDevice(device, 0);
-		{
-			QMutexLocker locker(&haptics_output_mutex);
-			haptics_output = device;
-		}
-		CHIAKI_LOGI(log.GetChiakiLog(), "Haptics Audio Device '%s' opened with %d channels @ %d Hz, buffer size %u (driver=%s)", device_name, have.channels, have.freq, have.size, SDL_GetCurrentAudioDriver());
-		QMetaObject::invokeMethod(this, [this]() {
-			const uint8_t clear_effect[10] = { 0 };
-			for(auto controller : controllers)
+			const char *device_name = SDL_GetAudioDeviceName(i, 0);
+			if (!device_name || DualSenseAudioDevicePriority(QString::fromUtf8(device_name)) != want_priority)
+				continue;
+			const SDL_AudioDeviceID device = SDL_OpenAudioDevice(device_name, 0, &want, &have, 0);
+			if (device == 0)
 			{
-				if(controller->IsDualSense() || controller->IsDualSenseEdge())
-					controller->SetTriggerEffects(0x05, clear_effect, 0x05, clear_effect);
+				CHIAKI_LOGE(log.GetChiakiLog(), "Could not open SDL Audio Device %s for haptics output: %s", device_name, SDL_GetError());
+				continue;
 			}
-		});
-		return;
+			SDL_PauseAudioDevice(device, 0);
+			{
+				QMutexLocker locker(&haptics_output_mutex);
+				haptics_output = device;
+			}
+			CHIAKI_LOGI(log.GetChiakiLog(), "Haptics Audio Device '%s' opened with %d channels @ %d Hz, buffer size %u (driver=%s)", device_name, have.channels, have.freq, have.size, SDL_GetCurrentAudioDriver());
+			QMetaObject::invokeMethod(this, [this]() {
+				const uint8_t clear_effect[10] = { 0 };
+				for(auto controller : controllers)
+				{
+					if(controller->IsDualSense() || controller->IsDualSenseEdge())
+						controller->SetTriggerEffects(0x05, clear_effect, 0x05, clear_effect);
+				}
+			});
+			return;
+		}
 	}
 	CHIAKI_LOGW(log.GetChiakiLog(), "DualSense features were enabled and a DualSense is connected, but could not find the DualSense audio device!");
 	return;

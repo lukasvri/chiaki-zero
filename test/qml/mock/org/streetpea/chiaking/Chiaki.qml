@@ -9,6 +9,8 @@ QtObject {
     property string sessionName: "PS5-123"
     property bool reconnecting: false
     property var controllers: []
+    property bool dualSenseEdgeConnected: false
+    property string dualSenseEdgeStatus: ""
     property bool lastInputFromController: false
     property var connectProgress: ({})
     property string tailscaleHostId: ""
@@ -60,6 +62,17 @@ QtObject {
         property bool streamerMode: false
         property int wifiDroppedNotif: 0
         property bool streamHint: false
+        property int edgePaddleRb: 0
+        property int edgePaddleLb: 0
+        property int edgePaddleFnR: 0
+        property int edgePaddleFnL: 0
+        property int edgeL2TriggerMax: 100
+        property int edgeR2TriggerMax: 100
+        property int edgeTriggerDeadzone: 0
+        property int edgeLeftStickDeadzone: 0
+        property int edgeLeftStickCurve: 0
+        property int edgeRightStickDeadzone: 0
+        property int edgeRightStickCurve: 0
         property string menuCombo: "L1+R1+L3+R3"
         property string dpadCombo: ""
         function takeStreamHint() { return streamHint; }

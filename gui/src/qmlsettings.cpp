@@ -1203,6 +1203,29 @@ void QmlSettings::setTouchpadClicksOnly(bool on)
     emit touchpadClicksOnlyChanged();
 }
 
+int QmlSettings::edgePaddleRb() const { return settings->GetEdgePaddleRb(); }
+void QmlSettings::setEdgePaddleRb(int action) { settings->SetEdgePaddleRb(action); emit edgePaddleRbChanged(); }
+int QmlSettings::edgePaddleLb() const { return settings->GetEdgePaddleLb(); }
+void QmlSettings::setEdgePaddleLb(int action) { settings->SetEdgePaddleLb(action); emit edgePaddleLbChanged(); }
+int QmlSettings::edgePaddleFnR() const { return settings->GetEdgePaddleFnR(); }
+void QmlSettings::setEdgePaddleFnR(int action) { settings->SetEdgePaddleFnR(action); emit edgePaddleFnRChanged(); }
+int QmlSettings::edgePaddleFnL() const { return settings->GetEdgePaddleFnL(); }
+void QmlSettings::setEdgePaddleFnL(int action) { settings->SetEdgePaddleFnL(action); emit edgePaddleFnLChanged(); }
+int QmlSettings::edgeL2TriggerMax() const { return settings->GetEdgeL2TriggerMax(); }
+void QmlSettings::setEdgeL2TriggerMax(int pct) { settings->SetEdgeL2TriggerMax(pct); emit edgeL2TriggerMaxChanged(); }
+int QmlSettings::edgeR2TriggerMax() const { return settings->GetEdgeR2TriggerMax(); }
+void QmlSettings::setEdgeR2TriggerMax(int pct) { settings->SetEdgeR2TriggerMax(pct); emit edgeR2TriggerMaxChanged(); }
+int QmlSettings::edgeTriggerDeadzone() const { return settings->GetEdgeTriggerDeadzone(); }
+void QmlSettings::setEdgeTriggerDeadzone(int pct) { settings->SetEdgeTriggerDeadzone(pct); emit edgeTriggerDeadzoneChanged(); }
+int QmlSettings::edgeLeftStickDeadzone() const { return settings->GetEdgeLeftStickDeadzone(); }
+void QmlSettings::setEdgeLeftStickDeadzone(int pct) { settings->SetEdgeLeftStickDeadzone(pct); emit edgeLeftStickDeadzoneChanged(); }
+int QmlSettings::edgeLeftStickCurve() const { return settings->GetEdgeLeftStickCurve(); }
+void QmlSettings::setEdgeLeftStickCurve(int curve) { settings->SetEdgeLeftStickCurve(curve); emit edgeLeftStickCurveChanged(); }
+int QmlSettings::edgeRightStickDeadzone() const { return settings->GetEdgeRightStickDeadzone(); }
+void QmlSettings::setEdgeRightStickDeadzone(int pct) { settings->SetEdgeRightStickDeadzone(pct); emit edgeRightStickDeadzoneChanged(); }
+int QmlSettings::edgeRightStickCurve() const { return settings->GetEdgeRightStickCurve(); }
+void QmlSettings::setEdgeRightStickCurve(int curve) { settings->SetEdgeRightStickCurve(curve); emit edgeRightStickCurveChanged(); }
+
 bool QmlSettings::pictureFilters() const
 {
     return settings->GetPictureFilters();
@@ -1363,6 +1386,17 @@ void QmlSettings::emitUiOverhaulKeys()
     emit audioLowLatencyChanged();
     emit btHapticsChanged();
     emit touchpadClicksOnlyChanged();
+    emit edgePaddleRbChanged();
+    emit edgePaddleLbChanged();
+    emit edgePaddleFnRChanged();
+    emit edgePaddleFnLChanged();
+    emit edgeL2TriggerMaxChanged();
+    emit edgeR2TriggerMaxChanged();
+    emit edgeTriggerDeadzoneChanged();
+    emit edgeLeftStickDeadzoneChanged();
+    emit edgeLeftStickCurveChanged();
+    emit edgeRightStickDeadzoneChanged();
+    emit edgeRightStickCurveChanged();
     emit pictureFiltersChanged();
     emit upscaleSharpnessChanged();
     emit kbmBindingsJsonChanged();
