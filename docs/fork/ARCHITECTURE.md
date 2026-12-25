@@ -546,9 +546,9 @@ as long as one ping, at most 1 s.
   bitrate, and steps back up x1.3 after clean sessions. It decides when a session ends; the running stream
   is never changed. Floor 30000 kbps (20000 after heavy loss), but 6000 (4000) when the maximum is 50000 or
   less, or when the session already ran at 30000 or less (then at most down to 40 % per session).
-- **Away starts low:** with nothing stored, Away asks for `AbrStartKbps` (20000, or the maximum if that is less) and
-  goes up x1.3 per clean session of 2 minutes. Once the maximum is reached it is stored as well, or the next
-  session would start low again. Home starts at the maximum.
+- **Away starts below the cap:** with nothing stored, Away asks for `AbrStartKbps` (35000, or the maximum if that is less) and
+  goes up x1.3 per clean session of 2 minutes (reaching 50 Mbps in 2 clean sessions). Once the maximum is reached it is stored as well, or the next
+  session would start below the cap again. Home starts at the maximum.
 - **Samples:** `AbrSampler`, one per second. The first 15 s and the last 5 s of a connection are not counted. Seconds
   4 to 15 are kept apart (`early`) and only used for heavy loss in a session of under 2 minutes: a player whose
   picture breaks up quits before the normal rules have enough to go by. When the
@@ -600,12 +600,12 @@ as long as one ping, at most 1 s.
 
 | Switch | Effect | Default when unset | Where |
 |---|---|---|---|
-| `CHIAKI_EXP_MIN_BW` | LaunchSpec minBandwidth | library: 0 (as upstream); the GUI sets the requested bitrate for PS5 | `lib/src/launchspec.c`, `gui/src/qmlbackend.cpp` |
+| `CHIAKI_EXP_MIN_BW` | LaunchSpec minBandwidth | library: 0 (as upstream); the GUI sets full bitrate for PS5 Home, or a 50 % floor (up to 25 Mbps) for PS5 Away | `lib/src/launchspec.c`, `gui/src/qmlbackend.cpp` |
 | `CHIAKI_EXP_RTT` | LaunchSpec rtt | `launch_spec->rtt` | `launchspec.c` |
 | `CHIAKI_EXP_BW_LOSS` | LaunchSpec loss string | `"0.001000"` | `launchspec.c` |
 | `CHIAKI_EXP_MIN_FPS` | appSpecification minFps | 30 | `launchspec.c` |
 | `CHIAKI_EXP_MAX_FPS` | maxFps override | from the profile | `launchspec.c` |
-| `CHIAKI_EXP_ENC_PROFILE` | encoder profile string | `"hw4.1"` | `launchspec.c` |
+| `CHIAKI_EXP_ENC_PROFILE` | encoder profile string | library: `"hw4.1"`; the GUI sets `"hw5.1"` for PS5 H.265/HEVC | `launchspec.c`, `qmlbackend.cpp` |
 | `CHIAKI_EXP_ADAPTIVE` | adaptiveStreamMode | `"resize"` | `launchspec.c` |
 | `CHIAKI_EXP_WIDTH` / `_HEIGHT` | custom resolution request | from the profile; the console refused 2560x1440 in testing | `launchspec.c` |
 | `CHIAKI_EXP_RES_LIST` | `1440` or `2160`: offer a high resolution plus a 1080p fallback | off (experimental) | `launchspec.c` |

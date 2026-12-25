@@ -1873,17 +1873,30 @@ void QmlBackend::createSession(const StreamSessionConnectInfo &connect_info)
     setupFramePacer(connect_info.video_profile.max_fps);
 #endif
     {
-        // Leave the minimum at zero on Away so a congested link can run below the cap.
-        // For a local PS5 this client asks for the
-        // requested rate (measured +35 % real bitrate on a PS5 Pro, 2026-12-05). An explicit min_bw (stream
-        // experiment setting, chiaki_exp.txt or the environment; re-read by setupFramePacer) wins. Not for
-        // PS4, where it is untested.
-        const bool explicit_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
-        const char *file_or_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
-        const bool explicit_min_bw = explicit_setting || (file_or_env && *file_or_env);
-        if (!explicit_min_bw && !session_info.location_remote && chiaki_target_is_ps5(session_info.target) && session_info.video_profile.bitrate > 0) {
-            chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(session_info.video_profile.bitrate).constData());
-            qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << session_info.video_profile.bitrate << "kbps (PS5 default)";
+        // PS5 LaunchSpec bitrate & encoder profile defaults (measured +35 % real bitrate on PS5 Pro with
+        // minBandwidth set, and Main Level 5.0/5.1 HEVC with hw5.1). createSession() already reset all
+        // experiment/ keys and setupFramePacer() reloaded chiaki_exp.txt, so explicit user overrides win.
+        const bool is_ps5 = chiaki_target_is_ps5(session_info.target);
+        const bool explicit_min_bw_setting = !settings->GetExperiment(QStringLiteral("min_bw")).trimmed().isEmpty();
+        const char *min_bw_env = chiaki_exp_get("CHIAKI_EXP_MIN_BW");
+        const bool explicit_min_bw = explicit_min_bw_setting || (min_bw_env && *min_bw_env);
+        if (!explicit_min_bw && is_ps5 && session_info.video_profile.bitrate > 0) {
+            const unsigned rate = session_info.video_profile.bitrate;
+            // Home uses full requested bitrate; Away uses a 50 % floor (capped at 25 Mbps, never above rate)
+            // so the PS5 encoder stays responsive in fast motion while still adapting on congested links.
+            const unsigned min_bw = session_info.location_remote
+                ? qMin(rate, qBound(4000u, rate / 2, 25000u))
+                : rate;
+            chiaki_exp_set("CHIAKI_EXP_MIN_BW", QByteArray::number(min_bw).constData());
+            qCInfo(chiakiGui) << "LaunchSpec minBandwidth" << min_bw << "kbps"
+                              << (session_info.location_remote ? "(PS5 Away floor)" : "(PS5 Home full bitrate)");
+        }
+        const bool explicit_enc_setting = !settings->GetExperiment(QStringLiteral("enc_profile")).trimmed().isEmpty();
+        const char *enc_env = chiaki_exp_get("CHIAKI_EXP_ENC_PROFILE");
+        const bool explicit_enc = explicit_enc_setting || (enc_env && *enc_env);
+        if (!explicit_enc && is_ps5 && chiaki_codec_is_h265(session_info.video_profile.codec)) {
+            chiaki_exp_set("CHIAKI_EXP_ENC_PROFILE", "hw5.1");
+            qCInfo(chiakiGui) << "LaunchSpec videoEncoderProfile hw5.1 (PS5 HEVC default)";
         }
     }
     if(session_info.hw_decoder == "auto")

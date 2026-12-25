@@ -8,6 +8,7 @@ import hashlib
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -15,7 +16,20 @@ import urllib.request
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SHADERS = REPO / 'gui/res/shaders'
 WORK = pathlib.Path(os.environ.get('ZEROWAVE_WORK', REPO / 'build/zerowave'))
-FFMPEG = os.environ.get('FFMPEG', 'ffmpeg')
+CUSTOM_CLIPS_DIR = WORK / 'custom_clips'
+
+
+def _find_ffmpeg():
+    if os.environ.get('FFMPEG'):
+        return os.environ['FFMPEG']
+    found = shutil.which('ffmpeg')
+    if found:
+        return found
+    msys = pathlib.Path(r'C:\msys64\ucrt64\bin\ffmpeg.exe')
+    return str(msys) if msys.exists() else 'ffmpeg'
+
+
+FFMPEG = _find_ffmpeg()
 
 URL = 'https://media.xiph.org/video/derf/'
 W, H = 1920, 1080
@@ -34,10 +48,25 @@ FRAMES, FRESH_FRAMES = 40, 32
 FINAL_FROM, FINAL_FILMS = 3360, {'BBB': 3000, 'ED': 10000}
 
 # How the full-size picture was made smaller. "softref": the original is soft too, so sharpening it is wrong.
+# "motion_taa": simulates 30 fps TAA / camera-pan softness in games like GTA and Ace Combat against a sharp target.
 SOURCES = ['bicubic', 'lanczos', 'area', 'bilinear', 'blur', 'softref']
+GAMEPLAY_SOURCES = [*SOURCES, 'motion_taa']
+CUSTOM_VIDEO_EXTS = {'.mp4', '.mkv', '.mov', '.y4m', '.ts', '.webm'}
 
 # Without the same tags on both sides, ffmpeg converts the colours of one of them
 TAGS = 'setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv'
+
+
+def custom_clips():
+    """Optional user-provided PS5 gameplay clips (e.g. GTA, Ace Combat) placed in build/zerowave/custom_clips/."""
+    if not CUSTOM_CLIPS_DIR.exists():
+        return {}
+    out = {}
+    for p in sorted(CUSTOM_CLIPS_DIR.iterdir()):
+        if p.is_file() and p.suffix.lower() in CUSTOM_VIDEO_EXTS:
+            stem = re.sub(r'[^A-Za-z0-9_-]+', '_', p.stem).strip('_') or 'clip'
+            out[f'custom_{stem}'] = str(p)
+    return out
 
 
 def clips(which):
@@ -111,18 +140,23 @@ def reference_filter(source):
     return 'format=yuv420p10le' + (',gblur=sigma=0.6' if source == 'softref' else '')
 
 
-def make_source(clip, source, mbps, height=810):
+def make_source(clip, source, mbps, height=810, stem=None):
     """The small picture as the console would send it. mbps is for 1080p and is lowered with the number of pixels, so the
     coding is as hard as in a real stream; 'raw' is not coded with loss. Needs an NVIDIA GPU for hevc_nvenc."""
     width = height * 16 // 9
-    path = f'sources/{pathlib.PurePath(clip).stem}_{source}_{mbps}_{height}.mkv'
+    key_stem = stem or pathlib.PurePath(clip).stem
+    path = f'sources/{key_stem}_{source}_{mbps}_{height}.mkv'
     if (WORK / path).exists():
         return path
     (WORK / 'sources').mkdir(parents=True, exist_ok=True)
+    # Normalise non-1080p custom captures to 1080p before blur so sigma is consistent across 1080p and 4K inputs
+    pre = f'scale={W}:{H}:flags=lanczos+accurate_rnd,' if stem and stem.startswith('custom_') else ''
     scale = f'scale={width}:{height}:flags='
-    down = {'bicubic': scale + 'bicubic+accurate_rnd', 'lanczos': scale + 'lanczos+accurate_rnd', 'area': scale + 'area',
-            'bilinear': scale + 'bilinear+accurate_rnd', 'blur': 'gblur=sigma=0.6,' + scale + 'bicubic+accurate_rnd',
-            'softref': scale + 'bicubic+accurate_rnd,gblur=sigma=0.6'}[source]
+    down = {'bicubic': pre + scale + 'bicubic+accurate_rnd', 'lanczos': pre + scale + 'lanczos+accurate_rnd',
+            'area': pre + scale + 'area', 'bilinear': pre + scale + 'bilinear+accurate_rnd',
+            'blur': pre + 'gblur=sigma=0.6,' + scale + 'bicubic+accurate_rnd',
+            'softref': pre + scale + 'bicubic+accurate_rnd,gblur=sigma=0.6',
+            'motion_taa': pre + 'gblur=sigma=0.45,' + scale + 'bilinear+accurate_rnd'}[source]
     if mbps == 'raw':
         codec = ['-c:v', 'ffv1', '-level', '3']
     else:
