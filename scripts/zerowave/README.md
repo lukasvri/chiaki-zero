@@ -24,6 +24,18 @@ python scripts/zerowave/compare.py gpu new=new.glsl --size 3840x2160
 python scripts/zerowave/compare.py crops new=new.glsl --sources area --at BBB,622,474 --at GTAV,900,500
 ```
 
+## PS5 gameplay profile & faster Intel Arc architectures
+
+For PS5 games in motion (GTA, Ace Combat, 30/60 fps TAA) running on Intel Arc laptops, `fit.py` supports:
+
+- **`--profile ps5_gameplay`**: lowers `softref` weight (so motion blur / TAA softness is still sharpened), boosts 3D action games and `motion_taa`, adds a 4x penalty for grey halos around bright HUD text on dark backgrounds, and fixes the dark-pixel anti-ringing gate (`lo` instead of `hi`).
+- **`--arch fast4x4` / `balanced4x4` / `full6x6`**: `fast4x4` uses 16 LUT fetches + 4 gathers instead of 52 + 9 (~2.5-3x lighter on Intel Arc 140T), while `balanced4x4` uses 32 + 4.
+- **Custom PS5 clips**: drop any 1080p or 4K gameplay captures (`.mp4`/`.mkv`/`.mov`/`.y4m`) into `build/zerowave/custom_clips/` and pass `--gameplay` to train directly on them with 2x weight.
+- **Windows readiness check (no download, no training):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts/zerowave/train.ps1
+  ```
+
 `samples`, `fit` and `quality` go on where they were stopped. `fit.py shader` writes the shader in the repository byte for byte,
 and the fit repeated on the same samples gave the same `solution.json`. `samples` was not repeated in full: 5 of the 474 sets
 were made again and were identical. The strength rule, the colours and the HDR10 part of the shader are written by hand.

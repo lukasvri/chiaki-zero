@@ -32,7 +32,7 @@ constexpr double kSevereShare = 0.20;     //     severe seconds > 20 % of the st
 constexpr int kShortSevereMinCount = 4;   // (d) n < 120, severe seconds including the startup >= 4 and ...
 constexpr double kShortSevereShare = 0.10;//     ... > 10 % of the stream: the player gave up on it
 // ---- Step sizes ----
-constexpr unsigned kAwayStartKbps = 20000;// first stream away from home
+constexpr unsigned kAwayStartKbps = 35000;// first stream away from home (reaches 50 Mbps in 2 clean sessions instead of 4)
 constexpr double kLowerFactor = 0.85;     // next = min(used x 0.85, p95 x 1.2), rounded down to 5000
 constexpr double kP95Headroom = 1.2;
 constexpr unsigned kFloorKbps = 30000;
@@ -709,7 +709,7 @@ bool AbrSelfTest()
 			QStringLiteral("%1, %2, %3").arg(AbrKindName(a.kind), AbrKindName(b.kind), AbrKindName(c.kind)));
 	}
 	{
-		// u: Away starts at 20 Mbps and reaches the maximum with clean streams; that is then kept, not started over
+		// u: Away starts at 35 Mbps and reaches the maximum with clean streams; that is then kept, not started over
 		const QDateTime now = QDateTime::currentDateTimeUtc();
 		QStringList steps;
 		unsigned used = AbrStartKbps(true, 50000);
@@ -723,7 +723,7 @@ bool AbrSelfTest()
 				break;
 		}
 		const QString path = steps.join(QStringLiteral(" "));
-		all &= Report("u", path == QLatin1String("20000 26000 33800 43940 50000")
+		all &= Report("u", path == QLatin1String("35000 45500 50000")
 			&& AbrStartKbps(true, 8000) == 8000 && AbrStartKbps(false, 120000) == 120000
 			&& AbrStoredRejectReason(50000, 50000, 1, 60, now, 50000, 1, 60, now).isEmpty()
 			&& !AbrStoredRejectReason(60000, 50000, 1, 60, now, 50000, 1, 60, now).isEmpty(), path);

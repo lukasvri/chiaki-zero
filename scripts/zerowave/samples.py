@@ -11,7 +11,9 @@ import zlib
 import numpy as np
 from scipy.ndimage import convolve1d, gaussian_filter
 
-from common import FRAME_BYTES, H, SOURCES, TRAINING, URL, W, WORK, Y4M_HEADER, _download, clips, fetch, make_source, reference_filter, run
+from common import (FRAME_BYTES, GAMEPLAY_EXTRA_SCENES, GAMEPLAY_MOTION_CLIPS, GAMEPLAY_SOURCES, H, SOURCES,
+                    TRAINING, URL, W, WORK, Y4M_HEADER, _download, clips, custom_clips, fetch,
+                    fetch_gameplay_extras, make_source, reference_filter, run)
 
 FILMS = ('pedestrian_area', 'tractor', 'rush_hour')  # grainy camera films, not the one accept.py uses
 # bit rate, height of the small picture -> weight. 810 is 1080p to 1440p, 540 is 1080p to 4K.
@@ -19,6 +21,7 @@ GAME_RATES = {('50', 810): 1.0, ('raw', 810): 0.5, ('20', 810): 1.0, ('10', 810)
               ('50', 540): 0.7, ('raw', 540): 0.35, ('20', 540): 0.5}
 FILM_RATES = {rate: 0.2 * GAME_RATES[rate] for rate in (('50', 810), ('20', 810), ('50', 540))}
 FRAMES = (6, 20, 34)
+CUSTOM_FRAMES = (15, 45, 75, 105, 135, 165)  # up to 6 frames across user PS5 gameplay clips (e.g. GTA, Ace Combat)
 PER_POSITION = 1024     # pixels for each frame and each of the 4x4 output positions; the error of a plain kernel comes from these
 KEPT = 2000             # of those 49152 pixels, about this many go into the fit
 RANGE = 255 / 219       # limited to full range
@@ -28,11 +31,21 @@ ROW = np.dtype([('t', 'u1', TAPS * TAPS), ('xx', 'f4'), ('yy', 'f4'), ('xy', 'f4
                 ('o', 'f4'), ('d', 'f4')])
 
 
-def sets():
+def sets(include_custom=False, include_motion_taa=False):
     """(name, clip file, source, bit rate, height, weight) of all picture sets"""
-    out = [(f'{name}_{source}_{rate}_{height}', path, source, rate, height, weight)
-           for rates, used in ((GAME_RATES, clips('training')), (FILM_RATES, {f'cam_{n}': f'clips/cam_{n}.y4m' for n in FILMS}))
-           for (rate, height), weight in rates.items() for name, path in used.items() for source in SOURCES]
+    sources = GAMEPLAY_SOURCES if include_motion_taa else SOURCES
+    groups = [(GAME_RATES, clips('training'), 1.0),
+              (FILM_RATES, {f'cam_{n}': f'clips/cam_{n}.y4m' for n in FILMS}, 1.0)]
+    if include_motion_taa:
+        groups.append((GAME_RATES, {n: f'clips/{n}.y4m' for n in GAMEPLAY_EXTRA_SCENES}, 1.25))
+        groups.append((GAME_RATES, {n: f'clips/{n}.y4m' for n in GAMEPLAY_MOTION_CLIPS}, 0.85))
+    if include_custom:
+        user_clips = custom_clips()
+        if user_clips:
+            groups.append((GAME_RATES, user_clips, 2.0))
+    out = [(f'{name}_{source}_{rate}_{height}', path, source, rate, height, weight * group_weight)
+           for rates, used, group_weight in groups
+           for (rate, height), weight in rates.items() for name, path in used.items() for source in sources]
     return sorted(out, key=lambda s: s[0].lower())
 
 
@@ -75,11 +88,17 @@ def by_position(rows):
 
 # ---- the pictures ----
 
-def pictures(path, height, bits, vf):
-    choose = 'select=' + '+'.join(f'eq(n\\,{n})' for n in FRAMES)
-    r = run(['-v', 'error', '-threads', '2', '-i', path, '-vf', f'{choose},{vf},extractplanes=y', '-fps_mode', 'passthrough',
-             '-f', 'rawvideo', '-'])
-    return np.frombuffer(r.stdout, '<u2' if bits == 10 else 'u1').reshape(len(FRAMES), height, height * 16 // 9)
+def pictures(path, height, bits, vf, frame_indices=FRAMES):
+    choose = 'select=' + '+'.join(f'eq(n\\,{n})' for n in frame_indices)
+    width = height * 16 // 9
+    scale_ref = f'scale={width}:{height}:flags=lanczos+accurate_rnd,' if height == H else ''
+    r = run(['-v', 'error', '-threads', '2', '-i', path, '-vf', f'{choose},{scale_ref}{vf},extractplanes=y',
+             '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'])
+    raw = np.frombuffer(r.stdout, '<u2' if bits == 10 else 'u1')
+    count = len(raw) // (height * width)
+    if count == 0:
+        raise SystemExit(f'{path}: no frames extracted for indices {frame_indices}')
+    return raw[:count * height * width].reshape(count, height, width)
 
 
 def pass2(y):
@@ -171,24 +190,31 @@ def fetch_films():
 
 
 def make(name, path, source, rate, height):
-    original = pictures(path, H, 10, reference_filter(source))
-    had = (WORK / f'sources/{name}.mkv').exists()
-    file = make_source(path, source, rate, height)
-    small = pictures(file, height, 8, 'format=yuv420p')
+    is_custom = name.startswith('custom_')
+    frame_indices = CUSTOM_FRAMES if is_custom else FRAMES
+    original = pictures(path, H, 10, reference_filter(source), frame_indices)
+    stem = name[:-len(f'_{source}_{rate}_{height}')]
+    expected_source = WORK / f'sources/{stem}_{source}_{rate}_{height}.mkv'
+    had = expected_source.exists()
+    file = make_source(path, source, rate, height, stem=stem)
+    small = pictures(file, height, 8, 'format=yuv420p', frame_indices[:len(original)])
     if rate == 'raw' and not had:
         (WORK / file).unlink()  # large, and quick to make again
-    rows = sample(small, original, zlib.crc32(name.encode()))
+    n = min(len(small), len(original))
+    rows = sample(small[:n], original[:n], zlib.crc32(name.encode()))
     kept, p = thin_out(rows, zlib.crc32(f's_{name}'.encode()))
     return dict(rows=kept, p=p, total=len(rows), error=plain_error(rows))
 
 
-def make_all(seconds):
+def make_all(seconds, include_custom=False, include_motion_taa=False):
     """Can be stopped and started again"""
     fetch('training')
     fetch_films()
+    if include_motion_taa:
+        fetch_gameplay_extras()
     (WORK / 'samples').mkdir(exist_ok=True)
     start = time.time()
-    for name, path, source, rate, height, _ in sets():
+    for name, path, source, rate, height, _ in sets(include_custom=include_custom, include_motion_taa=include_motion_taa):
         out = sample_file(name)
         if out.exists():
             continue

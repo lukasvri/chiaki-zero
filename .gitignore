@@ -49,5 +49,7 @@ site/
 /Chiaki-Zero-Setup.exe
 /*.tar.gz
 
-# Local agent / editor state
+# Local agent / editor / Python state
 .claude/
+__pycache__/
+*.pyc

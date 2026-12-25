@@ -7516,8 +7516,8 @@ void QmlMainWindow::render()
     static const struct pl_deband_params game_deband_params = []() {
         struct pl_deband_params p = pl_deband_default_params;
         p.iterations = 1;
-        p.threshold = 3.0f; // removes 8-bit sky banding while preserving fine game textures
-        p.radius = 16.0f;
+        p.threshold = 2.0f; // removes 8-bit sky banding while keeping TAA motion textures crisp
+        p.radius = 12.0f;
         p.grain = 0.0f;
         return p;
     }();

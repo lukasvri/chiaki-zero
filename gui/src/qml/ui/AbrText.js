@@ -38,7 +38,7 @@ function shortDate(iso) {
 
 // What a stream asks for when nothing is stored, see AbrStartKbps in adaptivebitrate.cpp.
 function startKbps(loc, cap) {
-    return isHome(loc) ? cap : Math.min(cap, 20000);
+    return isHome(loc) ? cap : Math.min(cap, 35000);
 }
 
 // True when the line has shown that it can take the maximum: stored so that Away does not start low again.

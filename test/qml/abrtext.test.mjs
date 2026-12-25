@@ -44,10 +44,10 @@ test("the start value is the one of the app", () => {
     assert.equal(A.startKbps("away", 8000), 8000);
     assert.equal(A.startKbps("home", 120000), 120000);
 });
-test("Away with nothing stored says 20, not the maximum", () => {
+test("Away with nothing stored says 35, not the maximum", () => {
     for (const last of [undefined, clean, { decision: "unchanged", seconds: 30, reason: "too short" }]) {
-        assert.match(A.status(away(null, last), "away"), /starts at 20 Mbps/);
-        assert.equal(A.shortStatus(away(null, last), "away"), "Next stream (Away): asks for 20 of 50 Mbps");
+        assert.match(A.status(away(null, last), "away"), /starts at 35 Mbps/);
+        assert.equal(A.shortStatus(away(null, last), "away"), "Next stream (Away): asks for 35 of 50 Mbps");
     }
     assert.equal(A.hasStored(away(null), "away"), false);
 });
@@ -71,12 +71,12 @@ test("a line that can take the maximum asks for it, with nothing to forget", () 
 test("a value that no longer counts starts over", () => {
     const old = new Date(Date.now() - 8 * 86400000).toISOString();
     for (const s of [away({ kbps: 50000, time: old }), away({ kbps: 26000, time: old }), away({ kbps: 50000 }, clean, 80000)]) {
-        assert.match(A.status(s, "away"), /20 Mbps/);
-        assert.match(A.shortStatus(s, "away"), /asks for 20 of/);
+        assert.match(A.status(s, "away"), /35 Mbps/);
+        assert.match(A.shortStatus(s, "away"), /asks for 35 of/);
     }
 });
 test("the button that forgets the value says where the next stream starts", () => {
-    assert.equal(A.forgetText(away({ kbps: 43940, reason: "raised after a clean stream" }), "away"), "Start over at 20 Mbps");
+    assert.equal(A.forgetText(away({ kbps: 45500, reason: "raised after a clean stream" }), "away"), "Start over at 35 Mbps");
     assert.equal(A.forgetText(home, "home"), "Start over at 120 Mbps");
 });
 test("Home starts at the maximum", () => {

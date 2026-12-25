@@ -24,7 +24,7 @@ function entry(key, loc) {
                  recommended: "H.265" };
     case "autoBitrate":
         return { title: qsTranslate("SettingText", "Adaptive bitrate"),
-                 help: qsTranslate("SettingText", "If a stream repeatedly loses packets, the next stream asks for a lower bitrate. After steady streams it goes back up step by step. Away from home it starts at 20 Mbps. The bitrate doesn't change during a stream."),
+                 help: qsTranslate("SettingText", "If a stream repeatedly loses packets, the next stream asks for a lower bitrate. After steady streams it goes back up step by step. Away from home it starts at 35 Mbps. The bitrate doesn't change during a stream."),
                  recommended: loc === "home" ? qsTranslate("SettingText", "Off") : qsTranslate("SettingText", "On") };
     case "pictureFilters":
         return { title: qsTranslate("SettingText", "Picture filters"),
