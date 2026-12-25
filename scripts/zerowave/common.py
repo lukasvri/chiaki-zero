@@ -39,6 +39,26 @@ FRAME_BYTES = len(b'FRAME\n') + W * H * 3 // 2
 # Public game clips: the table is fitted on these frames ...
 TRAINING = {'GTAV': 900, 'WITCHER3': 900, 'Fallout4': 900, 'CSGO': 900, 'RUST': 900, 'DOTA2': 0,
             'EuroTruckSimulator2': 0, 'Hearthstone': 0, 'MINECRAFT': 0, 'STARCRAFT': 0}
+# Extra motion scenes from the same 10 GB uncompressed Twitch game captures (well separated from
+# TRAINING=900, FRESH_FROM=2400 and FINAL_FROM=3360 so evaluation splits stay untouched).
+GAMEPLAY_EXTRA_SCENES = {
+    'GTAV_m1': ('GTAV', 300),
+    'GTAV_m2': ('GTAV', 1650),
+    'WITCHER3_m1': ('WITCHER3', 300),
+    'WITCHER3_m2': ('WITCHER3', 1650),
+    'Fallout4_m1': ('Fallout4', 1650),
+    'EuroTruckSimulator2_m1': ('EuroTruckSimulator2', 900),
+    'EuroTruckSimulator2_m2': ('EuroTruckSimulator2', 1650),
+    'CSGO_m1': ('CSGO', 1650),
+    'RUST_m1': ('RUST', 1650),
+}
+# Aerial flyover, sky rotation, and fast camera-pan 1080p Y4M clips from Xiph (Ace Combat / GTA motion stress tests)
+GAMEPLAY_MOTION_CLIPS = {
+    'motion_old_town_cross': ('old_town_cross_1080p50.y4m', 120),
+    'motion_blue_sky': ('blue_sky_1080p25.y4m', 40),
+    'motion_in_to_tree': ('in_to_tree_1080p50.y4m', 120),
+    'motion_park_joy': ('park_joy_1080p50.y4m', 120),
+}
 # ... and tested on later ones, and on two films it has never seen
 FRESH_FROM = 2400
 FILMS = {'BBB': 'BBB/BBB-1080-png/big_buck_bunny_%05d.png', 'ED': 'ED/ED-1080-png/%05d.png'}
@@ -134,6 +154,41 @@ def fetch(which):
                     f.write(data)
         part.replace(out)
         print('fetched', path, flush=True)
+
+
+def fetch_gameplay_extras():
+    """Download extra uncompressed game motion scenes & aerial/panning 1080p clips via HTTP byte-range."""
+    (WORK / 'clips').mkdir(parents=True, exist_ok=True)
+    for name, (game, first) in GAMEPLAY_EXTRA_SCENES.items():
+        out = WORK / f'clips/{name}.y4m'
+        if out.exists():
+            continue
+        part = out.with_suffix('.part')
+        with open(part, 'wb') as f:
+            f.write(Y4M_HEADER)
+            for i in range(first, first + FRAMES, 8):
+                data = _download(f'{URL}twitch/y4m/{game}.y4m', len(Y4M_HEADER) + i * FRAME_BYTES, 8 * FRAME_BYTES)
+                if not data.startswith(b'FRAME\n'):
+                    raise SystemExit(f'{name}: unexpected frame layout at {i}')
+                f.write(data)
+        part.replace(out)
+        print('fetched', out.name, flush=True)
+    for name, (filename, first) in GAMEPLAY_MOTION_CLIPS.items():
+        out = WORK / f'clips/{name}.y4m'
+        if out.exists():
+            continue
+        url = f'{URL}y4m/{filename}'
+        start = _download(url, 0, 200).index(b'\n') + 1
+        part = out.with_suffix('.part')
+        with open(part, 'wb') as f:
+            f.write(Y4M_HEADER)
+            for i in range(first, first + FRAMES, 8):
+                data = _download(url, start + i * FRAME_BYTES, 8 * FRAME_BYTES)
+                if not data.startswith(b'FRAME\n'):
+                    raise SystemExit(f'{name}: unexpected frame layout at {i}')
+                f.write(data)
+        part.replace(out)
+        print('fetched', out.name, flush=True)
 
 
 def reference_filter(source):

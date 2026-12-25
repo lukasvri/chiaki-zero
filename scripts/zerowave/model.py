@@ -82,7 +82,7 @@ def _set_multiplier(name, source, profile_cfg):
     m = profile_cfg['source_weights'].get(source, 1.0)
     if name.startswith('custom_'):
         m *= profile_cfg['custom_weight']
-    elif any(name.startswith(c + '_') for c in ACTION_3D_CLIPS):
+    elif name.startswith('motion_') or any(name.startswith(c + '_') for c in ACTION_3D_CLIPS):
         m *= profile_cfg['action_weight']
     elif name.startswith('Hearthstone_'):
         m *= profile_cfg['static_weight']

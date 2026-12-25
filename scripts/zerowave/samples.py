@@ -11,8 +11,9 @@ import zlib
 import numpy as np
 from scipy.ndimage import convolve1d, gaussian_filter
 
-from common import (FRAME_BYTES, GAMEPLAY_SOURCES, H, SOURCES, TRAINING, URL, W, WORK, Y4M_HEADER,
-                    _download, clips, custom_clips, fetch, make_source, reference_filter, run)
+from common import (FRAME_BYTES, GAMEPLAY_EXTRA_SCENES, GAMEPLAY_MOTION_CLIPS, GAMEPLAY_SOURCES, H, SOURCES,
+                    TRAINING, URL, W, WORK, Y4M_HEADER, _download, clips, custom_clips, fetch,
+                    fetch_gameplay_extras, make_source, reference_filter, run)
 
 FILMS = ('pedestrian_area', 'tractor', 'rush_hour')  # grainy camera films, not the one accept.py uses
 # bit rate, height of the small picture -> weight. 810 is 1080p to 1440p, 540 is 1080p to 4K.
@@ -35,6 +36,9 @@ def sets(include_custom=False, include_motion_taa=False):
     sources = GAMEPLAY_SOURCES if include_motion_taa else SOURCES
     groups = [(GAME_RATES, clips('training'), 1.0),
               (FILM_RATES, {f'cam_{n}': f'clips/cam_{n}.y4m' for n in FILMS}, 1.0)]
+    if include_motion_taa:
+        groups.append((GAME_RATES, {n: f'clips/{n}.y4m' for n in GAMEPLAY_EXTRA_SCENES}, 1.25))
+        groups.append((GAME_RATES, {n: f'clips/{n}.y4m' for n in GAMEPLAY_MOTION_CLIPS}, 0.85))
     if include_custom:
         user_clips = custom_clips()
         if user_clips:
@@ -206,6 +210,8 @@ def make_all(seconds, include_custom=False, include_motion_taa=False):
     """Can be stopped and started again"""
     fetch('training')
     fetch_films()
+    if include_motion_taa:
+        fetch_gameplay_extras()
     (WORK / 'samples').mkdir(exist_ok=True)
     start = time.time()
     for name, path, source, rate, height, _ in sets(include_custom=include_custom, include_motion_taa=include_motion_taa):
