@@ -1100,6 +1100,26 @@ FocusScope {
 
                     readonly property var presetIds: ["gaming", "classic", "custom"]
                     readonly property var presetNames: [qsTr("Gaming"), qsTr("Classic"), qsTr("Custom")]
+                    readonly property var edgePaddleActions: [
+                        qsTr("Controller profile"),
+                        qsTr("Cross"), qsTr("Circle"), qsTr("Square"), qsTr("Triangle"),
+                        qsTr("D-pad left"), qsTr("D-pad right"), qsTr("D-pad up"), qsTr("D-pad down"),
+                        "L1", "R1", "L3", "R3",
+                        qsTr("Options"), qsTr("Create"), qsTr("Touchpad"), qsTr("PS"),
+                        "L2", "R2",
+                        qsTr("Mic mute"), qsTr("Quick menu (F1)"),
+                        qsTr("Stats (F2)"), qsTr("Picture filters")
+                    ]
+                    readonly property var edgeStickCurves: [
+                        qsTr("Default"), qsTr("Quick"), qsTr("Precise"), qsTr("Steady"), qsTr("Digital"), qsTr("Dynamic")
+                    ]
+                    readonly property var edgeTriggerStopValues: [100, 55, 25]
+                    readonly property var edgeTriggerStopLabels: [qsTr("Full"), qsTr("Medium"), qsTr("Short")]
+                    function triggerStopIndex(pct) {
+                        if (pct <= 35) return 2;
+                        if (pct <= 75) return 1;
+                        return 0;
+                    }
                     readonly property bool aimOn: Chiaki.settings.keyboardEnabled && Chiaki.settings.mouseAimEnabled
                                                   && (Chiaki.settings.kbmPreset === "gaming" || Chiaki.settings.kbmPreset === "custom")
                     property string confirmPreset: ""
@@ -1166,6 +1186,78 @@ FocusScope {
                             Toggle {
                                 checked: Chiaki.settings.touchpadClicksOnly
                                 onToggled: { Chiaki.settings.touchpadClicksOnly = checked; panel.reloadInput(); }
+                            }
+                        }
+                    }
+
+                    SettingCard {
+                        title: qsTr("DualSense Edge")
+                        visible: Chiaki.dualSenseEdgeConnected
+
+                        InfoLabel {
+                            text: Chiaki.dualSenseEdgeStatus
+                            color: Theme.accent
+                        }
+                        PanelRow {
+                            title: qsTr("Left back paddle (LB)")
+                            controlWidth: 165 * Theme.s
+                            value: Chiaki.settings.edgePaddleLb
+                            defaultValue: 0
+                            onResetRequested: Chiaki.settings.edgePaddleLb = 0
+                            PanelCombo {
+                                model: controlsPage.edgePaddleActions
+                                boundIndex: Math.max(0, Math.min(controlsPage.edgePaddleActions.length - 1, Chiaki.settings.edgePaddleLb))
+                                onPicked: (i) => Chiaki.settings.edgePaddleLb = i
+                            }
+                        }
+                        PanelRow {
+                            title: qsTr("Right back paddle (RB)")
+                            controlWidth: 165 * Theme.s
+                            value: Chiaki.settings.edgePaddleRb
+                            defaultValue: 0
+                            onResetRequested: Chiaki.settings.edgePaddleRb = 0
+                            PanelCombo {
+                                model: controlsPage.edgePaddleActions
+                                boundIndex: Math.max(0, Math.min(controlsPage.edgePaddleActions.length - 1, Chiaki.settings.edgePaddleRb))
+                                onPicked: (i) => Chiaki.settings.edgePaddleRb = i
+                            }
+                        }
+                        PanelRow {
+                            title: qsTr("L2 trigger stop")
+                            wide: true
+                            value: Chiaki.settings.edgeL2TriggerMax
+                            defaultValue: 100
+                            onResetRequested: Chiaki.settings.edgeL2TriggerMax = 100
+                            SegmentedControl {
+                                width: parent.width
+                                model: controlsPage.edgeTriggerStopLabels
+                                currentIndex: controlsPage.triggerStopIndex(Chiaki.settings.edgeL2TriggerMax)
+                                onActivated: (i) => Chiaki.settings.edgeL2TriggerMax = controlsPage.edgeTriggerStopValues[i]
+                            }
+                        }
+                        PanelRow {
+                            title: qsTr("R2 trigger stop")
+                            wide: true
+                            value: Chiaki.settings.edgeR2TriggerMax
+                            defaultValue: 100
+                            onResetRequested: Chiaki.settings.edgeR2TriggerMax = 100
+                            SegmentedControl {
+                                width: parent.width
+                                model: controlsPage.edgeTriggerStopLabels
+                                currentIndex: controlsPage.triggerStopIndex(Chiaki.settings.edgeR2TriggerMax)
+                                onActivated: (i) => Chiaki.settings.edgeR2TriggerMax = controlsPage.edgeTriggerStopValues[i]
+                            }
+                        }
+                        PanelRow {
+                            title: qsTr("Right stick curve")
+                            controlWidth: 150 * Theme.s
+                            value: Chiaki.settings.edgeRightStickCurve
+                            defaultValue: 0
+                            onResetRequested: Chiaki.settings.edgeRightStickCurve = 0
+                            PanelCombo {
+                                model: controlsPage.edgeStickCurves
+                                boundIndex: Math.max(0, Math.min(controlsPage.edgeStickCurves.length - 1, Chiaki.settings.edgeRightStickCurve))
+                                onPicked: (i) => Chiaki.settings.edgeRightStickCurve = i
                             }
                         }
                     }

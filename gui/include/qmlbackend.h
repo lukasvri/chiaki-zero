@@ -105,6 +105,8 @@ class QmlBackend : public QObject
     // The console of the session by name, or by address if it has none
     Q_PROPERTY(QString sessionName READ sessionName NOTIFY sessionChanged)
     Q_PROPERTY(QList<QmlController*> controllers READ qmlControllers NOTIFY controllersChanged)
+    Q_PROPERTY(bool dualSenseEdgeConnected READ dualSenseEdgeConnected NOTIFY controllersChanged)
+    Q_PROPERTY(QString dualSenseEdgeStatus READ dualSenseEdgeStatus NOTIFY controllersChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
     Q_PROPERTY(QVariantList hiddenHosts READ hiddenHosts NOTIFY hiddenHostsChanged)
     Q_PROPERTY(bool autoConnect READ autoConnect NOTIFY autoConnectChanged)
@@ -169,6 +171,10 @@ public:
     StreamSession *qmlSession() const;
     QString sessionName() const;
     QList<QmlController*> qmlControllers() const;
+    bool dualSenseEdgeConnected() const;
+    QString dualSenseEdgeStatus() const;
+    void syncDualSenseEdgeConfig();
+    void handleEdgeAppAction(int action);
 
     // Whether the app looks for consoles on the local network now: always, except while streaming.
     bool discoveryActive() const;

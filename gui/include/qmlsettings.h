@@ -90,6 +90,17 @@ class QmlSettings : public QObject
     Q_PROPERTY(bool audioLowLatency READ audioLowLatency WRITE setAudioLowLatency NOTIFY audioLowLatencyChanged)
     Q_PROPERTY(bool btHaptics READ btHaptics WRITE setBtHaptics NOTIFY btHapticsChanged)
     Q_PROPERTY(bool touchpadClicksOnly READ touchpadClicksOnly WRITE setTouchpadClicksOnly NOTIFY touchpadClicksOnlyChanged)
+    Q_PROPERTY(int edgePaddleRb READ edgePaddleRb WRITE setEdgePaddleRb NOTIFY edgePaddleRbChanged)
+    Q_PROPERTY(int edgePaddleLb READ edgePaddleLb WRITE setEdgePaddleLb NOTIFY edgePaddleLbChanged)
+    Q_PROPERTY(int edgePaddleFnR READ edgePaddleFnR WRITE setEdgePaddleFnR NOTIFY edgePaddleFnRChanged)
+    Q_PROPERTY(int edgePaddleFnL READ edgePaddleFnL WRITE setEdgePaddleFnL NOTIFY edgePaddleFnLChanged)
+    Q_PROPERTY(int edgeL2TriggerMax READ edgeL2TriggerMax WRITE setEdgeL2TriggerMax NOTIFY edgeL2TriggerMaxChanged)
+    Q_PROPERTY(int edgeR2TriggerMax READ edgeR2TriggerMax WRITE setEdgeR2TriggerMax NOTIFY edgeR2TriggerMaxChanged)
+    Q_PROPERTY(int edgeTriggerDeadzone READ edgeTriggerDeadzone WRITE setEdgeTriggerDeadzone NOTIFY edgeTriggerDeadzoneChanged)
+    Q_PROPERTY(int edgeLeftStickDeadzone READ edgeLeftStickDeadzone WRITE setEdgeLeftStickDeadzone NOTIFY edgeLeftStickDeadzoneChanged)
+    Q_PROPERTY(int edgeLeftStickCurve READ edgeLeftStickCurve WRITE setEdgeLeftStickCurve NOTIFY edgeLeftStickCurveChanged)
+    Q_PROPERTY(int edgeRightStickDeadzone READ edgeRightStickDeadzone WRITE setEdgeRightStickDeadzone NOTIFY edgeRightStickDeadzoneChanged)
+    Q_PROPERTY(int edgeRightStickCurve READ edgeRightStickCurve WRITE setEdgeRightStickCurve NOTIFY edgeRightStickCurveChanged)
     Q_PROPERTY(bool pictureFilters READ pictureFilters WRITE setPictureFilters NOTIFY pictureFiltersChanged)
     Q_PROPERTY(int upscaleSharpness READ upscaleSharpness WRITE setUpscaleSharpness NOTIFY upscaleSharpnessChanged)
     Q_PROPERTY(int upscaleSharpnessDefault READ upscaleSharpnessDefault CONSTANT)
@@ -307,6 +318,28 @@ public:
     void setBtHaptics(bool enabled);
     bool touchpadClicksOnly() const;
     void setTouchpadClicksOnly(bool on);
+    int edgePaddleRb() const;
+    void setEdgePaddleRb(int action);
+    int edgePaddleLb() const;
+    void setEdgePaddleLb(int action);
+    int edgePaddleFnR() const;
+    void setEdgePaddleFnR(int action);
+    int edgePaddleFnL() const;
+    void setEdgePaddleFnL(int action);
+    int edgeL2TriggerMax() const;
+    void setEdgeL2TriggerMax(int pct);
+    int edgeR2TriggerMax() const;
+    void setEdgeR2TriggerMax(int pct);
+    int edgeTriggerDeadzone() const;
+    void setEdgeTriggerDeadzone(int pct);
+    int edgeLeftStickDeadzone() const;
+    void setEdgeLeftStickDeadzone(int pct);
+    int edgeLeftStickCurve() const;
+    void setEdgeLeftStickCurve(int curve);
+    int edgeRightStickDeadzone() const;
+    void setEdgeRightStickDeadzone(int pct);
+    int edgeRightStickCurve() const;
+    void setEdgeRightStickCurve(int curve);
     bool pictureFilters() const;
     void setPictureFilters(bool enabled);
     int upscaleSharpness() const;
@@ -450,6 +483,17 @@ signals:
     void audioLowLatencyChanged();
     void btHapticsChanged();
     void touchpadClicksOnlyChanged();
+    void edgePaddleRbChanged();
+    void edgePaddleLbChanged();
+    void edgePaddleFnRChanged();
+    void edgePaddleFnLChanged();
+    void edgeL2TriggerMaxChanged();
+    void edgeR2TriggerMaxChanged();
+    void edgeTriggerDeadzoneChanged();
+    void edgeLeftStickDeadzoneChanged();
+    void edgeLeftStickCurveChanged();
+    void edgeRightStickDeadzoneChanged();
+    void edgeRightStickCurveChanged();
     void pictureFiltersChanged();
     void upscaleSharpnessChanged();
     void kbmBindingsJsonChanged();

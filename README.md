@@ -25,7 +25,7 @@
 | **Input lag & smoothness** | **Ultra-low delay**, smooth 60 fps pacing, auto 120 Hz screen match | Occasional micro-stutter on 144 Hz screens | Smooth pacing |
 | **Sound sync** | **Tightly synced** with video, no sudden cutouts | Can lag slightly behind video | Good |
 | **Intel laptops & GPUs** | **Works smoothly out of the box** (no driver crashes) | Can crash with Intel Vulkan decode | Works well |
-| **Wireless DualSense haptics** | **Full Bluetooth haptics** + clean touchpad clicks | Basic rumble over Bluetooth (USB for full) | Basic rumble over Bluetooth (USB for full) |
+| **Wireless DualSense & Edge** | **Full Bluetooth haptics**, **DualSense Edge** paddles/Fn/trigger stops/stick curves + clean touchpad clicks | Basic rumble over Bluetooth (USB for full) | Basic rumble over Bluetooth (USB for full) |
 | **Playing away from home** | Over **PlayStation Network**, you only sign in. Up to **50 Mbps**, learns a bitrate that fits your internet | Slow PSN connect (~35 sec), manual tuning | Manual port forwarding or PSN relay |
 | **Updates** | **1-click update** inside the app | Manual download each time | Built-in updater |
 
